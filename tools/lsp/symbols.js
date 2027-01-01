@@ -104,6 +104,24 @@ function provideDocumentSymbols(analysis) {
     }));
   }
 
+  for (const svc of analysis.services || []) {
+    const svcChildren = (svc.methods || []).map(m => docSymbol({
+      name: m.name,
+      detail: m.signature,
+      kind: SymbolKind.Method,
+      range: m.range,
+      selectionRange: m.selectionRange,
+    }));
+    children.push(docSymbol({
+      name: svc.name,
+      detail: svc.keyword,
+      kind: SymbolKind.Interface,
+      range: svc.range,
+      selectionRange: svc.selectionRange,
+      children: svcChildren,
+    }));
+  }
+
   for (const col of analysis.collections) {
     children.push(docSymbol({
       name: col.name,
@@ -115,21 +133,29 @@ function provideDocumentSymbols(analysis) {
   }
 
   for (const tr of analysis.traits) {
-    const traitChildren = tr.methodToken
-      ? [docSymbol({
-          name: tr.methodName,
-          detail: '(Self, Self) -> Bool',
+    const traitChildren = (tr.methods && tr.methods.length > 0)
+      ? tr.methods.map(m => docSymbol({
+          name: m.name,
+          detail: m.signature,
           kind: SymbolKind.Method,
-          range: {
-            start: { line: tr.methodToken.line, character: tr.methodToken.character },
-            end: { line: tr.methodToken.line, character: tr.methodToken.endCharacter },
-          },
-          selectionRange: {
-            start: { line: tr.methodToken.line, character: tr.methodToken.character },
-            end: { line: tr.methodToken.line, character: tr.methodToken.endCharacter },
-          },
-        })]
-      : [];
+          range: m.range,
+          selectionRange: m.selectionRange,
+        }))
+      : tr.methodToken
+        ? [docSymbol({
+            name: tr.methodName,
+            detail: '(Self, Self) -> Bool',
+            kind: SymbolKind.Method,
+            range: {
+              start: { line: tr.methodToken.line, character: tr.methodToken.character },
+              end: { line: tr.methodToken.line, character: tr.methodToken.endCharacter },
+            },
+            selectionRange: {
+              start: { line: tr.methodToken.line, character: tr.methodToken.character },
+              end: { line: tr.methodToken.line, character: tr.methodToken.endCharacter },
+            },
+          })]
+        : [];
     children.push(docSymbol({
       name: tr.name,
       detail: 'trait',
@@ -141,12 +167,20 @@ function provideDocumentSymbols(analysis) {
   }
 
   for (const imp of analysis.impls) {
+    const impChildren = (imp.methods || []).map(m => docSymbol({
+      name: m.name,
+      detail: m.signature,
+      kind: SymbolKind.Method,
+      range: m.range,
+      selectionRange: m.selectionRange,
+    }));
     children.push(docSymbol({
-      name: `${imp.traitName} for ${imp.targetType}`,
-      detail: `${imp.keyword} = ${imp.fnName}`,
+      name: imp.traitName ? `${imp.traitName} for ${imp.targetType}` : imp.targetType,
+      detail: imp.braced ? imp.keyword : `${imp.keyword} = ${imp.fnName}`,
       kind: SymbolKind.Operator,
       range: imp.range,
       selectionRange: imp.selectionRange,
+      children: impChildren,
     }));
   }
 
@@ -178,6 +212,15 @@ function provideDocumentSymbols(analysis) {
         kind: SymbolKind.Variable,
         range: b.range,
         selectionRange: b.selectionRange,
+      }));
+    }
+    for (const tb of fn.tetherBindings || []) {
+      fnChildren.push(docSymbol({
+        name: tb.name,
+        detail: `${tb.keyword} ${tb.role}: ${tb.type}`,
+        kind: SymbolKind.Variable,
+        range: tb.range,
+        selectionRange: tb.selectionRange,
       }));
     }
     for (const c of fn.contracts) {
@@ -247,8 +290,8 @@ function provideDocumentSymbols(analysis) {
   // Sort children by source position
   children.sort((a, b) => posCompare(a.range.start, b.range.start));
 
-  // Wrap in top-level unit container for program/system/module/domain
-  if (['program', 'system', 'module', 'domain'].includes(analysis.unitKind)) {
+  // Wrap in top-level unit container for program/system/spell/module/domain
+  if (['program', 'system', 'spell', 'module', 'domain'].includes(analysis.unitKind)) {
     const rootName = analysis.unitName || fallbackUnitName(analysis.uri, analysis.unitKind);
     const selTok = analysis.unitNameToken || analysis.headerToken;
     const selRange = selTok
@@ -297,6 +340,10 @@ function provideWorkspaceSymbols(query, workspaceAnalyses, stdlibCatalog) {
         );
       }
       for (const c of a.constants) push(c.name, SymbolKind.Constant, container, uri, c.selectionRange);
+      for (const svc of a.services || []) {
+        push(svc.name, SymbolKind.Interface, container, uri, svc.selectionRange);
+        for (const m of svc.methods || []) push(m.name, SymbolKind.Method, svc.name, uri, m.selectionRange);
+      }
       for (const st of a.structs) {
         push(st.name, SymbolKind.Struct, container, uri, st.selectionRange);
         for (const f of st.fields) push(f.name, SymbolKind.Field, st.name, uri, f.selectionRange);
@@ -307,6 +354,9 @@ function provideWorkspaceSymbols(query, workspaceAnalyses, stdlibCatalog) {
       }
       for (const col of a.collections) push(col.name, SymbolKind.Array, container, uri, col.selectionRange);
       for (const tr of a.traits) push(tr.name, SymbolKind.Interface, container, uri, tr.selectionRange);
+      for (const imp of a.impls || []) {
+        for (const m of imp.methods || []) push(m.name, SymbolKind.Method, imp.targetType || container, uri, m.selectionRange);
+      }
       for (const ext of a.externs || []) push(ext.name, SymbolKind.Function, container, uri, ext.selectionRange);
       for (const fn of a.functions) push(fn.name, SymbolKind.Function, container, uri, fn.selectionRange);
       for (const wv of a.weaves) push(wv.name, SymbolKind.Function, container, uri, wv.selectionRange);

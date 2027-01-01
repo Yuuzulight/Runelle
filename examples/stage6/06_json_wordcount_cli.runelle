@@ -1,0 +1,241 @@
+// Runelle 2.0 (Stage-6) Showcase 06: Standalone JSON & UTF-8 Word-Count CLI
+//
+// Practical standalone systems CLI compiled with rc6_3 (depends ONLY on libc.so.6):
+//   - No arguments: analyzes a built-in UTF-8 JSON sample payload deterministically.
+//   - `--text <payload>`: analyzes the provided UTF-8 argument directly.
+//   - `<filepath>`: reads the file via `r6_file_read` and analyzes it.
+//
+// Scans the buffer in a single zero-copy `tether` pass (`ptr_get8`), computes
+// bytes, UTF-8 codepoints, lines, words, and JSON structural tokens into a
+// 5-field `sret` struct, formats a compact JSON output line in a vheap buffer,
+// and exits with 0 leaked handles (`r6_vheap_live_handles() == 0`).
+
+program
+
+struct ScanStats {
+  bytes: i64,
+  codepoints: i64,
+  lines: i64,
+  words: i64,
+  json_tokens: i64,
+}
+
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_file_read(path_h: Handle) -> Handle
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_write_handle(data_h: Handle) -> i64
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+fn is_space_byte(b: i64) -> Bool {
+  return b == 32i64 || b == 9i64 || b == 10i64 || b == 13i64
+}
+
+fn is_json_punct(b: i64) -> Bool {
+  // '{' '}' '[' ']' ':' ','
+  return b == 123i64 || b == 125i64 || b == 91i64 || b == 93i64 || b == 58i64 || b == 44i64
+}
+
+fn scan_buffer(buf: Handle) -> ScanStats {
+  let mut bytes: i64 = 0i64
+  let mut codepoints: i64 = 0i64
+  let mut lines: i64 = 0i64
+  let mut words: i64 = 0i64
+  let mut json_tokens: i64 = 0i64
+  let mut in_word: i64 = 0i64
+  let mut in_str: i64 = 0i64
+  let mut escaped: i64 = 0i64
+
+  tether buf as p, n {
+    bytes = i64(n)
+    let mut i: u64 = 0u64
+    while i < n {
+      let b: i64 = ptr_get8(p, i, n)
+      // Count non-continuation bytes as UTF-8 codepoints ((b & 0xC0) != 0x80)
+      if (b & 192i64) != 128i64 {
+        codepoints = codepoints + 1i64
+      }
+      if b == 10i64 {
+        lines = lines + 1i64
+      }
+      if is_space_byte(b) {
+        in_word = 0i64
+      } else {
+        if in_word == 0i64 {
+          words = words + 1i64
+          in_word = 1i64
+        }
+      }
+
+      if in_str != 0i64 {
+        if escaped != 0i64 {
+          escaped = 0i64
+        } else if b == 92i64 {
+          escaped = 1i64
+        } else if b == 34i64 {
+          in_str = 0i64
+        }
+      } else {
+        if b == 34i64 {
+          in_str = 1i64
+          json_tokens = json_tokens + 1i64
+        } else if is_json_punct(b) {
+          json_tokens = json_tokens + 1i64
+        }
+      }
+      i = i + 1u64
+    }
+  }
+  return ScanStats {
+    bytes: bytes,
+    codepoints: codepoints,
+    lines: lines,
+    words: words,
+    json_tokens: json_tokens,
+  }
+}
+
+fn append_str(out_p: u64, cap: u64, pos: u64, s: str) -> u64 {
+  let mut cur: u64 = pos
+  tether s as sp, sn {
+    let mut i: u64 = 0u64
+    while i < sn {
+      ptr_set8(out_p, cur, cap, ptr_get8(sp, i, sn))
+      cur = cur + 1u64
+      i = i + 1u64
+    }
+  }
+  return cur
+}
+
+fn append_i64(out_p: u64, cap: u64, pos: u64, v: i64) -> u64 {
+  let mut cur: u64 = pos
+  let mut n: i64 = v
+  if n == 0i64 {
+    ptr_set8(out_p, cur, cap, 48i64)
+    return cur + 1u64
+  }
+  if n < 0i64 {
+    ptr_set8(out_p, cur, cap, 45i64)
+    cur = cur + 1u64
+    n = -n
+  }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut dcnt: u64 = 0u64
+  tether tmp as tp, tcap {
+    while n > 0i64 {
+      let digit: i64 = n % 10i64
+      ptr_set8(tp, dcnt, tcap, 48i64 + digit)
+      dcnt = dcnt + 1u64
+      n = n / 10i64
+    }
+    let mut k: u64 = dcnt
+    while k > 0u64 {
+      k = k - 1u64
+      ptr_set8(out_p, cur, cap, ptr_get8(tp, k, tcap))
+      cur = cur + 1u64
+    }
+  }
+  r6_free(tmp)
+  return cur
+}
+
+fn emit_stats_json(st: ScanStats, live_after: u64) -> i64 {
+  let out: Handle = r6_alloc(256u64)
+  let k_bytes: str = "{\"bytes\":"
+  let k_cp: str = ",\"codepoints\":"
+  let k_lines: str = ",\"lines\":"
+  let k_words: str = ",\"words\":"
+  let k_jtok: str = ",\"json_tokens\":"
+  let k_live: str = ",\"live_handles\":"
+  let k_end: str = "}\n"
+
+  let mut len: u64 = 0u64
+  tether out as op, cap {
+    len = append_str(op, cap, len, k_bytes)
+    len = append_i64(op, cap, len, st.bytes)
+    len = append_str(op, cap, len, k_cp)
+    len = append_i64(op, cap, len, st.codepoints)
+    len = append_str(op, cap, len, k_lines)
+    len = append_i64(op, cap, len, st.lines)
+    len = append_str(op, cap, len, k_words)
+    len = append_i64(op, cap, len, st.words)
+    len = append_str(op, cap, len, k_jtok)
+    len = append_i64(op, cap, len, st.json_tokens)
+    len = append_str(op, cap, len, k_live)
+    len = append_i64(op, cap, len, i64(live_after))
+    len = append_str(op, cap, len, k_end)
+  }
+
+  // Copy exact slice into tightly sized handle for clean write_handle output
+  let trimmed: Handle = r6_alloc(len)
+  tether out as op, ocap {
+    tether trimmed as tp, tcap {
+      let mut i: u64 = 0u64
+      while i < len {
+        ptr_set8(tp, i, tcap, ptr_get8(op, i, ocap))
+        i = i + 1u64
+      }
+    }
+  }
+  r6_write_handle(trimmed)
+
+  r6_free(trimmed)
+  r6_free(out)
+  r6_free(k_bytes)
+  r6_free(k_cp)
+  r6_free(k_lines)
+  r6_free(k_words)
+  r6_free(k_jtok)
+  r6_free(k_live)
+  r6_free(k_end)
+  return 0i64
+}
+
+fn main() -> i64 {
+  let argc: i64 = r6_argc()
+  let mut payload: Handle = Handle(0u64)
+
+  if argc >= 3i64 {
+    let flag: Handle = r6_argv(1i64)
+    let want: str = "--text"
+    let is_text: i64 = r6_str_eq(flag, want)
+    r6_free(want)
+    if is_text != 0i64 {
+      r6_free(flag)
+      payload = r6_argv(2i64)
+    } else {
+      payload = r6_file_read(flag)
+      r6_free(flag)
+    }
+  } else if argc == 2i64 {
+    let path_h: Handle = r6_argv(1i64)
+    payload = r6_file_read(path_h)
+    r6_free(path_h)
+  } else {
+    // Built-in deterministic UTF-8 JSON sample ("café" has 2-byte UTF-8 sequence)
+    payload = "{\"lang\":\"Runelle 2.0\",\"note\":\"café\",\"ok\":true}\n{\"items\":[1, 2, 3]}\n"
+  }
+
+  if u64(payload) == 0u64 {
+    let err: str = "error: unable to read input"
+    r6_print_str(err)
+    r6_free(err)
+    geis r6_vheap_live_handles() == 0u64
+    return 1i64
+  }
+
+  let st: ScanStats = scan_buffer(payload)
+  r6_free(payload)
+  geis r6_vheap_live_handles() == 0u64
+
+  emit_stats_json(st, r6_vheap_live_handles())
+
+  let live: u64 = r6_vheap_live_handles()
+  geis live == 0u64
+  return 0i64
+}

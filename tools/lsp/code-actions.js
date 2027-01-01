@@ -9,15 +9,21 @@ const {
 
 const SPELL_TO_STANDARD = Object.freeze({
   system: 'program',
+  spell: 'program',
   domain: 'module',
   art: 'fn',
   form: 'struct',
   element: 'enum',
+  foundation: 'service',
+  channel: 'provide',
+  anchor: 'tether',
+  manifest: 'export',
   rune: 'const',
   bind: 'let',
   access: 'import',
   grant: 'impl',
   geis: 'requires',
+  ward: 'geis',
   release: 'drop',
 });
 
@@ -27,6 +33,9 @@ const STANDARD_TO_SPELL = Object.freeze({
   fn: 'art',
   struct: 'form',
   enum: 'element',
+  service: 'foundation',
+  provide: 'channel',
+  tether: 'anchor',
   const: 'rune',
   let: 'bind',
   import: 'access',

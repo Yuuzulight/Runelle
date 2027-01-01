@@ -1,0 +1,794 @@
+module s6_html
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// ---------------------------------------------------------------------------
+// Internal Byte Buffer & Character Classification Helpers
+// ---------------------------------------------------------------------------
+
+fn html_priv_buf_new(init_cap: i64) -> Handle {
+  let cap: i64 = if init_cap < 32i64 { 32i64 } else { init_cap }
+  let b: Handle = r6_alloc(24u64)
+  let d: Handle = r6_alloc(u64(cap))
+  r6_set64(b, 0u64, i64(u64(d)))
+  r6_set64(b, 1u64, 0i64)
+  r6_set64(b, 2u64, cap)
+  return b
+}
+
+fn html_priv_buf_ensure(b: Handle, extra: i64) -> i64 {
+  let cur: i64 = r6_get64(b, 1u64)
+  let mut cap: i64 = r6_get64(b, 2u64)
+  let need: i64 = cur + extra
+  if need <= cap { return 0i64 }
+  while cap < need { cap = cap * 2i64 }
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let nd: Handle = r6_realloc(d, u64(cap))
+  r6_set64(b, 0u64, i64(u64(nd)))
+  r6_set64(b, 2u64, cap)
+  return 0i64
+}
+
+fn html_priv_buf_push(b: Handle, ch: i64) -> i64 {
+  html_priv_buf_ensure(b, 1i64)
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_set8(d, u64(cur), ch & 255i64)
+  r6_set64(b, 1u64, cur + 1i64)
+  return 0i64
+}
+
+fn html_priv_buf_len(b: Handle) -> i64 {
+  return r6_get64(b, 1u64)
+}
+
+fn html_priv_buf_last(b: Handle) -> i64 {
+  let cur: i64 = r6_get64(b, 1u64)
+  if cur <= 0i64 { return -1i64 }
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  return r6_get8(d, u64(cur - 1i64))
+}
+
+fn html_priv_buf_trim_end_space(b: Handle) -> i64 {
+  let mut cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  while cur > 0i64 && r6_get8(d, u64(cur - 1i64)) == 32i64 {
+    cur = cur - 1i64
+  }
+  r6_set64(b, 1u64, cur)
+  return 0i64
+}
+
+fn html_priv_buf_finish(b: Handle) -> Handle {
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let out: Handle = r6_realloc(d, u64(cur))
+  r6_free(b)
+  return out
+}
+
+fn html_priv_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 || c == 12i64 { return 1i64 }
+  return 0i64
+}
+
+fn html_priv_lower(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c + 32i64 }
+  return c
+}
+
+fn html_priv_is_name_char(c: i64) -> i64 {
+  if (c >= 65i64 && c <= 90i64) || (c >= 97i64 && c <= 122i64) || (c >= 48i64 && c <= 57i64) {
+    return 1i64
+  }
+  if c == 45i64 || c == 95i64 || c == 58i64 { return 1i64 }
+  return 0i64
+}
+
+fn html_priv_slice_eq_ci_h(src: Handle, s0: i64, s1: i64, target: Handle) -> i64 {
+  if u64(target) == 0u64 { return 0i64 }
+  let tlen: i64 = i64(r6_len(target))
+  if s1 - s0 != tlen { return 0i64 }
+  let mut i: i64 = 0i64
+  while i < tlen {
+    if html_priv_lower(r6_get8(src, u64(s0 + i))) != html_priv_lower(r6_get8(target, u64(i))) {
+      return 0i64
+    }
+    i = i + 1i64
+  }
+  return 1i64
+}
+
+fn html_priv_slice_eq_ci_slice(src: Handle, a0: i64, a1: i64, b0: i64, b1: i64) -> i64 {
+  if a1 - a0 != b1 - b0 { return 0i64 }
+  let len: i64 = a1 - a0
+  let mut i: i64 = 0i64
+  while i < len {
+    if html_priv_lower(r6_get8(src, u64(a0 + i))) != html_priv_lower(r6_get8(src, u64(b0 + i))) {
+      return 0i64
+    }
+    i = i + 1i64
+  }
+  return 1i64
+}
+
+fn html_priv_h_eq(a: Handle, b: Handle) -> i64 {
+  if u64(a) == 0u64 || u64(b) == 0u64 { return 0i64 }
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  if la != lb { return 0i64 }
+  let mut i: u64 = 0u64
+  while i < la {
+    if r6_get8(a, i) != r6_get8(b, i) { return 0i64 }
+    i = i + 1u64
+  }
+  return 1i64
+}
+
+fn html_priv_eq_lit_ci(src: Handle, s0: i64, s1: i64, lit: Handle) -> i64 {
+  let ok: i64 = html_priv_slice_eq_ci_h(src, s0, s1, lit)
+  r6_free(lit)
+  return ok
+}
+
+fn html_priv_is_script_tag(src: Handle, t0: i64, t1: i64) -> i64 {
+  if t1 - t0 != 6i64 { return 0i64 }
+  return html_priv_eq_lit_ci(src, t0, t1, "script")
+}
+
+fn html_priv_is_style_tag(src: Handle, t0: i64, t1: i64) -> i64 {
+  if t1 - t0 != 5i64 { return 0i64 }
+  return html_priv_eq_lit_ci(src, t0, t1, "style")
+}
+
+fn html_priv_is_block_tag(src: Handle, t0: i64, t1: i64) -> i64 {
+  let len: i64 = t1 - t0
+  if len == 1i64 {
+    if html_priv_lower(r6_get8(src, u64(t0))) == 112i64 { return 1i64 } // p
+    return 0i64
+  }
+  if len == 2i64 {
+    let c0: i64 = html_priv_lower(r6_get8(src, u64(t0)))
+    let c1: i64 = html_priv_lower(r6_get8(src, u64(t0 + 1i64)))
+    if c0 == 104i64 && c1 >= 49i64 && c1 <= 54i64 { return 1i64 } // h1..h6
+    if (c0 == 98i64 && c1 == 114i64) || (c0 == 104i64 && c1 == 114i64) { return 1i64 } // br, hr
+    if (c0 == 108i64 && c1 == 105i64) || (c0 == 117i64 && c1 == 108i64) || (c0 == 111i64 && c1 == 108i64) { return 1i64 } // li, ul, ol
+    if (c0 == 116i64 && c1 == 114i64) || (c0 == 116i64 && c1 == 100i64) || (c0 == 116i64 && c1 == 104i64) { return 1i64 } // tr, td, th
+    if (c0 == 100i64 && c1 == 116i64) || (c0 == 100i64 && c1 == 100i64) { return 1i64 } // dt, dd
+    return 0i64
+  }
+  if len == 3i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "div") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "nav") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "pre") != 0i64 { return 1i64 }
+    return 0i64
+  }
+  if len == 4i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "main") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "form") != 0i64 { return 1i64 }
+    return 0i64
+  }
+  if len == 5i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "title") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "table") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "aside") != 0i64 { return 1i64 }
+    return 0i64
+  }
+  if len == 6i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "header") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "footer") != 0i64 { return 1i64 }
+    return 0i64
+  }
+  if len == 7i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "section") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "article") != 0i64 { return 1i64 }
+    return 0i64
+  }
+  if len == 10i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "blockquote") != 0i64 { return 1i64 }
+  }
+  return 0i64
+}
+
+fn html_priv_is_void_tag(src: Handle, t0: i64, t1: i64) -> i64 {
+  let len: i64 = t1 - t0
+  if len == 2i64 {
+    let c0: i64 = html_priv_lower(r6_get8(src, u64(t0)))
+    let c1: i64 = html_priv_lower(r6_get8(src, u64(t0 + 1i64)))
+    if (c0 == 98i64 && c1 == 114i64) || (c0 == 104i64 && c1 == 114i64) { return 1i64 }
+    return 0i64
+  }
+  if len == 3i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "img") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "col") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "wbr") != 0i64 { return 1i64 }
+    return 0i64
+  }
+  if len == 4i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "meta") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "link") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "area") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "base") != 0i64 { return 1i64 }
+    return 0i64
+  }
+  if len == 5i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "input") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "embed") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "param") != 0i64 { return 1i64 }
+    if html_priv_eq_lit_ci(src, t0, t1, "track") != 0i64 { return 1i64 }
+    return 0i64
+  }
+  if len == 6i64 {
+    if html_priv_eq_lit_ci(src, t0, t1, "source") != 0i64 { return 1i64 }
+  }
+  return 0i64
+}
+
+// ---------------------------------------------------------------------------
+// Tag, Comment, Rawtext (<script>/<style>) & Entity Helpers
+// ---------------------------------------------------------------------------
+
+fn html_priv_skip_comment(src: Handle, lt_pos: i64, n: i64) -> i64 {
+  // Assumes src[lt_pos..lt_pos+4] == "<!--"
+  let mut i: i64 = lt_pos + 4i64
+  while i + 2i64 < n {
+    if r6_get8(src, u64(i)) == 45i64 &&
+       r6_get8(src, u64(i + 1i64)) == 45i64 &&
+       r6_get8(src, u64(i + 2i64)) == 62i64 {
+      return i + 3i64
+    }
+    i = i + 1i64
+  }
+  return n
+}
+
+fn html_priv_find_tag_end(src: Handle, start_pos: i64, n: i64) -> i64 {
+  let mut i: i64 = start_pos
+  let mut quote: i64 = 0i64
+  while i < n {
+    let c: i64 = r6_get8(src, u64(i))
+    if quote == 0i64 {
+      if c == 34i64 || c == 39i64 {
+        quote = c
+      } else if c == 62i64 {
+        return i
+      }
+    } else {
+      if c == quote { quote = 0i64 }
+    }
+    i = i + 1i64
+  }
+  return n
+}
+
+fn html_priv_skip_raw_block(src: Handle, pos: i64, n: i64, is_script: i64) -> i64 {
+  let mut i: i64 = pos
+  let tag_len: i64 = if is_script != 0i64 { 6i64 } else { 5i64 }
+  while i + 2i64 + tag_len <= n {
+    if r6_get8(src, u64(i)) == 60i64 && r6_get8(src, u64(i + 1i64)) == 47i64 {
+      let n0: i64 = i + 2i64
+      let n1: i64 = n0 + tag_len
+      let matched: i64 = if is_script != 0i64 {
+        html_priv_is_script_tag(src, n0, n1)
+      } else {
+        html_priv_is_style_tag(src, n0, n1)
+      }
+      if matched != 0i64 {
+        if n1 == n || html_priv_is_ws(r6_get8(src, u64(n1))) != 0i64 || r6_get8(src, u64(n1)) == 62i64 || r6_get8(src, u64(n1)) == 47i64 {
+          let gt: i64 = html_priv_find_tag_end(src, n1, n)
+          return if gt < n { gt + 1i64 } else { n }
+        }
+      }
+    }
+    i = i + 1i64
+  }
+  return n
+}
+
+fn html_priv_hex_digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return c - 48i64 }
+  if c >= 65i64 && c <= 70i64 { return c - 55i64 }
+  if c >= 97i64 && c <= 102i64 { return c - 87i64 }
+  return -1i64
+}
+
+// Decodes HTML entity starting at '&' (src[pos] == 38).
+// Returns decoded ASCII byte (1..127), or -1 if unrecognized.
+// Caller advances past ';' when return >= 0.
+fn html_priv_decode_entity_val(src: Handle, e0: i64, e1: i64) -> i64 {
+  let len: i64 = e1 - e0
+  if len <= 0i64 { return -1i64 }
+  if r6_get8(src, u64(e0)) == 35i64 {
+    // Numeric entity &#NNN; or &#xHH;
+    if len >= 3i64 && (r6_get8(src, u64(e0 + 1i64)) == 120i64 || r6_get8(src, u64(e0 + 1i64)) == 88i64) {
+      let mut acc: i64 = 0i64
+      let mut k: i64 = e0 + 2i64
+      while k < e1 {
+        let hv: i64 = html_priv_hex_digit(r6_get8(src, u64(k)))
+        if hv < 0i64 { return -1i64 }
+        acc = acc * 16i64 + hv
+        if acc > 127i64 { return -1i64 }
+        k = k + 1i64
+      }
+      if acc > 0i64 && acc <= 127i64 { return acc }
+      return -1i64
+    }
+    let mut acc: i64 = 0i64
+    let mut k: i64 = e0 + 1i64
+    if k >= e1 { return -1i64 }
+    while k < e1 {
+      let d: i64 = r6_get8(src, u64(k)) - 48i64
+      if d < 0i64 || d > 9i64 { return -1i64 }
+      acc = acc * 10i64 + d
+      if acc > 127i64 { return -1i64 }
+      k = k + 1i64
+    }
+    if acc > 0i64 && acc <= 127i64 { return acc }
+    return -1i64
+  }
+  if len == 2i64 {
+    if html_priv_eq_lit_ci(src, e0, e1, "lt") != 0i64 { return 60i64 }
+    if html_priv_eq_lit_ci(src, e0, e1, "gt") != 0i64 { return 62i64 }
+    return -1i64
+  }
+  if len == 3i64 {
+    if html_priv_eq_lit_ci(src, e0, e1, "amp") != 0i64 { return 38i64 }
+    return -1i64
+  }
+  if len == 4i64 {
+    if html_priv_eq_lit_ci(src, e0, e1, "quot") != 0i64 { return 34i64 }
+    if html_priv_eq_lit_ci(src, e0, e1, "apos") != 0i64 { return 39i64 }
+    if html_priv_eq_lit_ci(src, e0, e1, "nbsp") != 0i64 { return 32i64 }
+  }
+  return -1i64
+}
+
+fn html_priv_decode_entities_slice(src: Handle, s0: i64, s1: i64) -> Handle {
+  let b: Handle = html_priv_buf_new(if s1 > s0 { s1 - s0 } else { 16i64 })
+  let mut i: i64 = s0
+  while i < s1 {
+    let c: i64 = r6_get8(src, u64(i))
+    if c == 38i64 {
+      let mut semi: i64 = i + 1i64
+      let lim: i64 = if i + 12i64 < s1 { i + 12i64 } else { s1 }
+      while semi < lim && r6_get8(src, u64(semi)) != 59i64 {
+        semi = semi + 1i64
+      }
+      if semi < lim && r6_get8(src, u64(semi)) == 59i64 {
+        let dec: i64 = html_priv_decode_entity_val(src, i + 1i64, semi)
+        if dec >= 0i64 {
+          html_priv_buf_push(b, dec)
+          i = semi + 1i64
+          continue
+        }
+      }
+    }
+    html_priv_buf_push(b, c)
+    i = i + 1i64
+  }
+  return html_priv_buf_finish(b)
+}
+
+fn html_priv_push_collapsed(b: Handle, c: i64) -> i64 {
+  if html_priv_is_ws(c) != 0i64 {
+    let cur: i64 = html_priv_buf_len(b)
+    if cur > 0i64 && html_priv_buf_last(b) != 32i64 {
+      html_priv_buf_push(b, 32i64)
+    }
+    return 0i64
+  }
+  return html_priv_buf_push(b, c)
+}
+
+fn html_priv_extract_text_range(html: Handle, start_pos: i64, end_pos: i64) -> Handle {
+  let span: i64 = if end_pos > start_pos { end_pos - start_pos } else { 0i64 }
+  let b: Handle = html_priv_buf_new(if span < 32i64 { 32i64 } else { span })
+  let mut i: i64 = start_pos
+
+  while i < end_pos {
+    let c: i64 = r6_get8(html, u64(i))
+    if c == 60i64 {
+      // Comment <!-- ... -->
+      if i + 3i64 < end_pos &&
+         r6_get8(html, u64(i + 1i64)) == 33i64 &&
+         r6_get8(html, u64(i + 2i64)) == 45i64 &&
+         r6_get8(html, u64(i + 3i64)) == 45i64 {
+        i = html_priv_skip_comment(html, i, end_pos)
+        continue
+      }
+      // Declaration <! ... > or processing instruction <? ... >
+      if i + 1i64 < end_pos && (r6_get8(html, u64(i + 1i64)) == 33i64 || r6_get8(html, u64(i + 1i64)) == 63i64) {
+        let gt: i64 = html_priv_find_tag_end(html, i + 2i64, end_pos)
+        i = if gt < end_pos { gt + 1i64 } else { end_pos }
+        continue
+      }
+      // Opening or closing tag
+      let mut p: i64 = i + 1i64
+      let mut is_close: i64 = 0i64
+      if p < end_pos && r6_get8(html, u64(p)) == 47i64 {
+        is_close = 1i64
+        p = p + 1i64
+      }
+      while p < end_pos && html_priv_is_ws(r6_get8(html, u64(p))) != 0i64 { p = p + 1i64 }
+      let t0: i64 = p
+      while p < end_pos && html_priv_is_name_char(r6_get8(html, u64(p))) != 0i64 { p = p + 1i64 }
+      let t1: i64 = p
+      if t1 == t0 {
+        // Stray '<' literal in text
+        html_priv_push_collapsed(b, 60i64)
+        i = i + 1i64
+        continue
+      }
+      let gt: i64 = html_priv_find_tag_end(html, p, end_pos)
+      let after_tag: i64 = if gt < end_pos { gt + 1i64 } else { end_pos }
+      if is_close == 0i64 && html_priv_is_script_tag(html, t0, t1) != 0i64 {
+        i = html_priv_skip_raw_block(html, after_tag, end_pos, 1i64)
+        continue
+      }
+      if is_close == 0i64 && html_priv_is_style_tag(html, t0, t1) != 0i64 {
+        i = html_priv_skip_raw_block(html, after_tag, end_pos, 0i64)
+        continue
+      }
+      if html_priv_is_block_tag(html, t0, t1) != 0i64 {
+        html_priv_push_collapsed(b, 32i64)
+      }
+      i = after_tag
+      continue
+    }
+
+    if c == 38i64 {
+      let mut semi: i64 = i + 1i64
+      let lim: i64 = if i + 12i64 < end_pos { i + 12i64 } else { end_pos }
+      while semi < lim && r6_get8(html, u64(semi)) != 59i64 {
+        semi = semi + 1i64
+      }
+      if semi < lim && r6_get8(html, u64(semi)) == 59i64 {
+        let dec: i64 = html_priv_decode_entity_val(html, i + 1i64, semi)
+        if dec >= 0i64 {
+          html_priv_push_collapsed(b, dec)
+          i = semi + 1i64
+          continue
+        }
+      }
+    }
+
+    html_priv_push_collapsed(b, c)
+    i = i + 1i64
+  }
+
+  html_priv_buf_trim_end_space(b)
+  return html_priv_buf_finish(b)
+}
+
+fn html_priv_extract_attr_in_tag(src: Handle, attr_start: i64, tag_end: i64, want_attr: Handle) -> Handle {
+  let mut p: i64 = attr_start
+  while p < tag_end {
+    while p < tag_end && (html_priv_is_ws(r6_get8(src, u64(p))) != 0i64 || r6_get8(src, u64(p)) == 47i64) {
+      p = p + 1i64
+    }
+    if p >= tag_end { break }
+    let k0: i64 = p
+    while p < tag_end {
+      let ch: i64 = r6_get8(src, u64(p))
+      if html_priv_is_ws(ch) != 0i64 || ch == 61i64 || ch == 47i64 || ch == 62i64 { break }
+      p = p + 1i64
+    }
+    let k1: i64 = p
+    if k1 == k0 {
+      p = p + 1i64
+      continue
+    }
+    while p < tag_end && html_priv_is_ws(r6_get8(src, u64(p))) != 0i64 { p = p + 1i64 }
+    if p < tag_end && r6_get8(src, u64(p)) == 61i64 {
+      p = p + 1i64
+      while p < tag_end && html_priv_is_ws(r6_get8(src, u64(p))) != 0i64 { p = p + 1i64 }
+      let mut v0: i64 = p
+      let mut v1: i64 = p
+      if p < tag_end && (r6_get8(src, u64(p)) == 34i64 || r6_get8(src, u64(p)) == 39i64) {
+        let q: i64 = r6_get8(src, u64(p))
+        p = p + 1i64
+        v0 = p
+        while p < tag_end && r6_get8(src, u64(p)) != q { p = p + 1i64 }
+        v1 = p
+        if p < tag_end { p = p + 1i64 }
+      } else {
+        v0 = p
+        while p < tag_end && html_priv_is_ws(r6_get8(src, u64(p))) == 0i64 && r6_get8(src, u64(p)) != 47i64 {
+          p = p + 1i64
+        }
+        v1 = p
+      }
+      if html_priv_slice_eq_ci_h(src, k0, k1, want_attr) != 0i64 {
+        return html_priv_decode_entities_slice(src, v0, v1)
+      }
+    } else {
+      if html_priv_slice_eq_ci_h(src, k0, k1, want_attr) != 0i64 {
+        return r6_alloc(0u64)
+      }
+    }
+  }
+  return Handle(0u64)
+}
+
+fn html_priv_is_self_closing(src: Handle, tag_start: i64, tag_end: i64) -> i64 {
+  let mut p: i64 = tag_end - 1i64
+  while p >= tag_start && html_priv_is_ws(r6_get8(src, u64(p))) != 0i64 { p = p - 1i64 }
+  if p >= tag_start && r6_get8(src, u64(p)) == 47i64 { return 1i64 }
+  return 0i64
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+export fn html_extract_text(html: Handle) -> Handle {
+  if u64(html) == 0u64 { return r6_alloc(0u64) }
+  let n: i64 = i64(r6_len(html))
+  return html_priv_extract_text_range(html, 0i64, n)
+}
+
+export fn html_count_tag(html: Handle, tag: Handle) -> i64 {
+  if u64(html) == 0u64 || u64(tag) == 0u64 { return 0i64 }
+  if r6_len(tag) == 0u64 { return 0i64 }
+  let n: i64 = i64(r6_len(html))
+  let mut i: i64 = 0i64
+  let mut count: i64 = 0i64
+
+  while i < n {
+    if r6_get8(html, u64(i)) != 60i64 {
+      i = i + 1i64
+      continue
+    }
+    if i + 3i64 < n &&
+       r6_get8(html, u64(i + 1i64)) == 33i64 &&
+       r6_get8(html, u64(i + 2i64)) == 45i64 &&
+       r6_get8(html, u64(i + 3i64)) == 45i64 {
+      i = html_priv_skip_comment(html, i, n)
+      continue
+    }
+    if i + 1i64 < n && (r6_get8(html, u64(i + 1i64)) == 33i64 || r6_get8(html, u64(i + 1i64)) == 63i64) {
+      let gt: i64 = html_priv_find_tag_end(html, i + 2i64, n)
+      i = if gt < n { gt + 1i64 } else { n }
+      continue
+    }
+    let mut p: i64 = i + 1i64
+    let mut is_close: i64 = 0i64
+    if p < n && r6_get8(html, u64(p)) == 47i64 {
+      is_close = 1i64
+      p = p + 1i64
+    }
+    while p < n && html_priv_is_ws(r6_get8(html, u64(p))) != 0i64 { p = p + 1i64 }
+    let t0: i64 = p
+    while p < n && html_priv_is_name_char(r6_get8(html, u64(p))) != 0i64 { p = p + 1i64 }
+    let t1: i64 = p
+    if t1 == t0 {
+      i = i + 1i64
+      continue
+    }
+    let gt: i64 = html_priv_find_tag_end(html, p, n)
+    let after_tag: i64 = if gt < n { gt + 1i64 } else { n }
+
+    if is_close == 0i64 {
+      if html_priv_slice_eq_ci_h(html, t0, t1, tag) != 0i64 {
+        count = count + 1i64
+      }
+      if html_priv_is_script_tag(html, t0, t1) != 0i64 {
+        i = html_priv_skip_raw_block(html, after_tag, n, 1i64)
+        continue
+      }
+      if html_priv_is_style_tag(html, t0, t1) != 0i64 {
+        i = html_priv_skip_raw_block(html, after_tag, n, 0i64)
+        continue
+      }
+    }
+    i = after_tag
+  }
+  return count
+}
+
+export fn html_find_attr(html: Handle, tag: Handle, attr: Handle, index: i64) -> Handle {
+  if u64(html) == 0u64 || u64(tag) == 0u64 || u64(attr) == 0u64 || index < 0i64 {
+    return Handle(0u64)
+  }
+  if r6_len(tag) == 0u64 || r6_len(attr) == 0u64 { return Handle(0u64) }
+  let n: i64 = i64(r6_len(html))
+  let mut i: i64 = 0i64
+  let mut seen: i64 = 0i64
+
+  while i < n {
+    if r6_get8(html, u64(i)) != 60i64 {
+      i = i + 1i64
+      continue
+    }
+    if i + 3i64 < n &&
+       r6_get8(html, u64(i + 1i64)) == 33i64 &&
+       r6_get8(html, u64(i + 2i64)) == 45i64 &&
+       r6_get8(html, u64(i + 3i64)) == 45i64 {
+      i = html_priv_skip_comment(html, i, n)
+      continue
+    }
+    if i + 1i64 < n && (r6_get8(html, u64(i + 1i64)) == 33i64 || r6_get8(html, u64(i + 1i64)) == 63i64) {
+      let gt: i64 = html_priv_find_tag_end(html, i + 2i64, n)
+      i = if gt < n { gt + 1i64 } else { n }
+      continue
+    }
+    let mut p: i64 = i + 1i64
+    let mut is_close: i64 = 0i64
+    if p < n && r6_get8(html, u64(p)) == 47i64 {
+      is_close = 1i64
+      p = p + 1i64
+    }
+    while p < n && html_priv_is_ws(r6_get8(html, u64(p))) != 0i64 { p = p + 1i64 }
+    let t0: i64 = p
+    while p < n && html_priv_is_name_char(r6_get8(html, u64(p))) != 0i64 { p = p + 1i64 }
+    let t1: i64 = p
+    if t1 == t0 {
+      i = i + 1i64
+      continue
+    }
+    let gt: i64 = html_priv_find_tag_end(html, p, n)
+    let after_tag: i64 = if gt < n { gt + 1i64 } else { n }
+
+    if is_close == 0i64 {
+      if html_priv_slice_eq_ci_h(html, t0, t1, tag) != 0i64 {
+        let val_h: Handle = html_priv_extract_attr_in_tag(html, t1, gt, attr)
+        if u64(val_h) != 0u64 {
+          if seen == index {
+            return val_h
+          }
+          r6_free(val_h)
+          seen = seen + 1i64
+        }
+      }
+      if html_priv_is_script_tag(html, t0, t1) != 0i64 {
+        i = html_priv_skip_raw_block(html, after_tag, n, 1i64)
+        continue
+      }
+      if html_priv_is_style_tag(html, t0, t1) != 0i64 {
+        i = html_priv_skip_raw_block(html, after_tag, n, 0i64)
+        continue
+      }
+    }
+    i = after_tag
+  }
+  return Handle(0u64)
+}
+
+fn html_priv_find_by_id_inner(html: Handle, id: Handle, id_attr: Handle) -> Handle {
+  let n: i64 = i64(r6_len(html))
+  let mut i: i64 = 0i64
+
+  while i < n {
+    if r6_get8(html, u64(i)) != 60i64 {
+      i = i + 1i64
+      continue
+    }
+    if i + 3i64 < n &&
+       r6_get8(html, u64(i + 1i64)) == 33i64 &&
+       r6_get8(html, u64(i + 2i64)) == 45i64 &&
+       r6_get8(html, u64(i + 3i64)) == 45i64 {
+      i = html_priv_skip_comment(html, i, n)
+      continue
+    }
+    if i + 1i64 < n && (r6_get8(html, u64(i + 1i64)) == 33i64 || r6_get8(html, u64(i + 1i64)) == 63i64) {
+      let gt: i64 = html_priv_find_tag_end(html, i + 2i64, n)
+      i = if gt < n { gt + 1i64 } else { n }
+      continue
+    }
+    let mut p: i64 = i + 1i64
+    let mut is_close: i64 = 0i64
+    if p < n && r6_get8(html, u64(p)) == 47i64 {
+      is_close = 1i64
+      p = p + 1i64
+    }
+    while p < n && html_priv_is_ws(r6_get8(html, u64(p))) != 0i64 { p = p + 1i64 }
+    let t0: i64 = p
+    while p < n && html_priv_is_name_char(r6_get8(html, u64(p))) != 0i64 { p = p + 1i64 }
+    let t1: i64 = p
+    if t1 == t0 {
+      i = i + 1i64
+      continue
+    }
+    let gt: i64 = html_priv_find_tag_end(html, p, n)
+    let after_tag: i64 = if gt < n { gt + 1i64 } else { n }
+
+    if is_close == 0i64 {
+      let found_id: Handle = html_priv_extract_attr_in_tag(html, t1, gt, id_attr)
+      if u64(found_id) != 0u64 {
+        let eq: i64 = html_priv_h_eq(found_id, id)
+        r6_free(found_id)
+        if eq != 0i64 {
+          if html_priv_is_self_closing(html, t1, gt) != 0i64 || html_priv_is_void_tag(html, t0, t1) != 0i64 {
+            return r6_alloc(0u64)
+          }
+          // Walk forward until matching closing tag (respecting nested same-name tags)
+          let inner_start: i64 = after_tag
+          let mut inner_end: i64 = n
+          let mut depth: i64 = 1i64
+          let mut j: i64 = inner_start
+          while j < n && depth > 0i64 {
+            if r6_get8(html, u64(j)) != 60i64 {
+              j = j + 1i64
+              continue
+            }
+            if j + 3i64 < n &&
+               r6_get8(html, u64(j + 1i64)) == 33i64 &&
+               r6_get8(html, u64(j + 2i64)) == 45i64 &&
+               r6_get8(html, u64(j + 3i64)) == 45i64 {
+              j = html_priv_skip_comment(html, j, n)
+              continue
+            }
+            if j + 1i64 < n && (r6_get8(html, u64(j + 1i64)) == 33i64 || r6_get8(html, u64(j + 1i64)) == 63i64) {
+              let g2: i64 = html_priv_find_tag_end(html, j + 2i64, n)
+              j = if g2 < n { g2 + 1i64 } else { n }
+              continue
+            }
+            let mut q: i64 = j + 1i64
+            let mut sub_close: i64 = 0i64
+            if q < n && r6_get8(html, u64(q)) == 47i64 {
+              sub_close = 1i64
+              q = q + 1i64
+            }
+            while q < n && html_priv_is_ws(r6_get8(html, u64(q))) != 0i64 { q = q + 1i64 }
+            let nt0: i64 = q
+            while q < n && html_priv_is_name_char(r6_get8(html, u64(q))) != 0i64 { q = q + 1i64 }
+            let nt1: i64 = q
+            if nt1 == nt0 {
+              j = j + 1i64
+              continue
+            }
+            let g2: i64 = html_priv_find_tag_end(html, q, n)
+            let after2: i64 = if g2 < n { g2 + 1i64 } else { n }
+            if html_priv_slice_eq_ci_slice(html, t0, t1, nt0, nt1) != 0i64 {
+              if sub_close != 0i64 {
+                depth = depth - 1i64
+                if depth == 0i64 {
+                  inner_end = j
+                  break
+                }
+              } else if html_priv_is_self_closing(html, nt1, g2) == 0i64 {
+                depth = depth + 1i64
+              }
+            } else if sub_close == 0i64 {
+              if html_priv_is_script_tag(html, nt0, nt1) != 0i64 {
+                j = html_priv_skip_raw_block(html, after2, n, 1i64)
+                continue
+              }
+              if html_priv_is_style_tag(html, nt0, nt1) != 0i64 {
+                j = html_priv_skip_raw_block(html, after2, n, 0i64)
+                continue
+              }
+            }
+            j = after2
+          }
+          return html_priv_extract_text_range(html, inner_start, inner_end)
+        }
+      }
+      if html_priv_is_script_tag(html, t0, t1) != 0i64 {
+        i = html_priv_skip_raw_block(html, after_tag, n, 1i64)
+        continue
+      }
+      if html_priv_is_style_tag(html, t0, t1) != 0i64 {
+        i = html_priv_skip_raw_block(html, after_tag, n, 0i64)
+        continue
+      }
+    }
+    i = after_tag
+  }
+  return Handle(0u64)
+}
+
+export fn html_find_by_id_text(html: Handle, id: Handle) -> Handle {
+  if u64(html) == 0u64 || u64(id) == 0u64 { return Handle(0u64) }
+  let id_attr: Handle = "id"
+  let res: Handle = html_priv_find_by_id_inner(html, id, id_attr)
+  r6_free(id_attr)
+  return res
+}

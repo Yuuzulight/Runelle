@@ -1,0 +1,505 @@
+// Runelle Stage-6d Standard Library: Numerical Analysis, Quadrature, RK4 ODE & Cubic Splines
+// Pure IEEE-754 f64 with zero external math library (zero libm) dependencies.
+module s6_numeric
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+
+// 4-field sret result for root-finding routines (ok=1 on convergence, 0 otherwise).
+export struct RootResult { root: f64, fval: f64, iters: i64, ok: i64 }
+
+// Simultaneous polynomial value and first derivative.
+export struct PolyEval { val: f64, deriv: f64 }
+
+// Coupled 2-component ODE state vector.
+export struct OdeState2 { y0: f64, y1: f64 }
+
+fn _s6num_abs(x: f64) -> f64 {
+  if x < 0.0 { return -x }
+  return x
+}
+
+// ============================================================================
+// 1. Root Finding: Bisection & Newton-Raphson
+// ============================================================================
+
+export fn bisect_root(f: fn(f64) -> f64, a_in: f64, b_in: f64, tol: f64, max_iter: i64) -> RootResult {
+  geis tol > 0.0 && max_iter > 0i64
+  let mut a: f64 = a_in
+  let mut b: f64 = b_in
+  let mut fa: f64 = f(a)
+  let fb: f64 = f(b)
+  if _s6num_abs(fa) <= tol {
+    return RootResult { root: a, fval: fa, iters: 0i64, ok: 1i64 }
+  }
+  if _s6num_abs(fb) <= tol {
+    return RootResult { root: b, fval: fb, iters: 0i64, ok: 1i64 }
+  }
+  if (fa > 0.0 && fb > 0.0) || (fa < 0.0 && fb < 0.0) {
+    return RootResult { root: 0.0, fval: 0.0, iters: 0i64, ok: 0i64 }
+  }
+  let mut it: i64 = 0i64
+  let mut mid: f64 = a
+  let mut fm: f64 = fa
+  while it < max_iter {
+    it = it + 1i64
+    mid = a + (b - a) * 0.5
+    fm = f(mid)
+    if _s6num_abs(fm) <= tol || _s6num_abs(b - a) * 0.5 <= tol {
+      return RootResult { root: mid, fval: fm, iters: it, ok: 1i64 }
+    }
+    if (fa > 0.0 && fm > 0.0) || (fa < 0.0 && fm < 0.0) {
+      a = mid
+      fa = fm
+    } else {
+      b = mid
+    }
+  }
+  return RootResult { root: mid, fval: fm, iters: it, ok: 0i64 }
+}
+
+export fn newton_root(f: fn(f64) -> f64, df: fn(f64) -> f64, x0: f64, tol: f64, max_iter: i64) -> RootResult {
+  geis tol > 0.0 && max_iter > 0i64
+  let mut x: f64 = x0
+  let mut fx: f64 = f(x)
+  if _s6num_abs(fx) <= tol {
+    return RootResult { root: x, fval: fx, iters: 0i64, ok: 1i64 }
+  }
+  let mut it: i64 = 0i64
+  while it < max_iter {
+    it = it + 1i64
+    let dfx: f64 = df(x)
+    if _s6num_abs(dfx) < 1.0e-15 {
+      return RootResult { root: x, fval: fx, iters: it, ok: 0i64 }
+    }
+    let step: f64 = fx / dfx
+    x = x - step
+    fx = f(x)
+    if _s6num_abs(fx) <= tol || _s6num_abs(step) <= tol {
+      return RootResult { root: x, fval: fx, iters: it, ok: 1i64 }
+    }
+  }
+  return RootResult { root: x, fval: fx, iters: it, ok: 0i64 }
+}
+
+// ============================================================================
+// 2. Numerical Quadrature: Composite Simpson 1/3 & 5-Point Gauss-Legendre
+// ============================================================================
+
+export fn quad_simpson(f: fn(f64) -> f64, a: f64, b: f64, n_in: i64) -> f64 {
+  geis n_in >= 2i64
+  let n: i64 = if (n_in & 1i64) != 0i64 { n_in + 1i64 } else { n_in }
+  let h: f64 = (b - a) / f64(n)
+  let mut sum: f64 = f(a) + f(b)
+  let mut i: i64 = 1i64
+  while i < n {
+    let x: f64 = a + f64(i) * h
+    let w: f64 = if (i & 1i64) != 0i64 { 4.0 } else { 2.0 }
+    sum = sum + w * f(x)
+    i = i + 1i64
+  }
+  return sum * (h / 3.0)
+}
+
+// Composite 5-point Gauss-Legendre quadrature (exact on degree <= 9 polynomials per panel).
+export fn quad_gauss_legendre(f: fn(f64) -> f64, a: f64, b: f64, panels: i64) -> f64 {
+  geis panels >= 1i64
+  let x1: f64 = 0.53846931010568309104
+  let x2: f64 = 0.90617984593866399280
+  let w0: f64 = 0.56888888888888888889
+  let w1: f64 = 0.47862867049936646804
+  let w2: f64 = 0.23692688505618908751
+  let h: f64 = (b - a) / f64(panels)
+  let half: f64 = h * 0.5
+  let d1: f64 = half * x1
+  let d2: f64 = half * x2
+  let mut total: f64 = 0.0
+  let mut p: i64 = 0i64
+  while p < panels {
+    let mid: f64 = a + (f64(p) + 0.5) * h
+    let lo1: f64 = mid - d1
+    let hi1: f64 = mid + d1
+    let lo2: f64 = mid - d2
+    let hi2: f64 = mid + d2
+    let f0: f64 = f(mid)
+    let f1a: f64 = f(lo1)
+    let f1b: f64 = f(hi1)
+    let f2a: f64 = f(lo2)
+    let f2b: f64 = f(hi2)
+    let s0: f64 = w0 * f0
+    let s1: f64 = w1 * (f1a + f1b)
+    let s2: f64 = w2 * (f2a + f2b)
+    total = total + half * (s0 + s1 + s2)
+    p = p + 1i64
+  }
+  return total
+}
+
+// ============================================================================
+// 3. Classical 4th-Order Runge-Kutta (RK4) ODE Integrators
+// ============================================================================
+
+export fn rk4_step(f: fn(f64, f64) -> f64, t: f64, y: f64, h: f64) -> f64 {
+  let half: f64 = h * 0.5
+  let t_mid: f64 = t + half
+  let t_end: f64 = t + h
+  let k1: f64 = f(t, y)
+  let y2: f64 = y + half * k1
+  let k2: f64 = f(t_mid, y2)
+  let y3: f64 = y + half * k2
+  let k3: f64 = f(t_mid, y3)
+  let y4: f64 = y + h * k3
+  let k4: f64 = f(t_end, y4)
+  return y + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+}
+
+export fn rk4_integrate(f: fn(f64, f64) -> f64, t0: f64, y0: f64, t1: f64, steps: i64) -> f64 {
+  geis steps > 0i64
+  let h: f64 = (t1 - t0) / f64(steps)
+  let mut y: f64 = y0
+  let mut i: i64 = 0i64
+  while i < steps {
+    let t: f64 = t0 + f64(i) * h
+    y = rk4_step(f, t, y, h)
+    i = i + 1i64
+  }
+  return y
+}
+
+export fn rk4_integrate_trace(f: fn(f64, f64) -> f64, t0: f64, y0: f64, t1: f64, steps: i64) -> Handle {
+  geis steps > 0i64
+  let h: f64 = (t1 - t0) / f64(steps)
+  let out: Handle = r6_alloc(u64(steps + 1i64) * 8u64)
+  tether out as po, bo {
+    let cap: u64 = bo / 8u64
+    let mut y: f64 = y0
+    ptr_setf64(po, 0u64, cap, y)
+    let mut i: i64 = 0i64
+    while i < steps {
+      let t: f64 = t0 + f64(i) * h
+      y = rk4_step(f, t, y, h)
+      ptr_setf64(po, u64(i + 1i64), cap, y)
+      i = i + 1i64
+    }
+  }
+  return out
+}
+
+// Coupled 2-variable RK4 integrator: dy0/dt = f0(t, y0, y1), dy1/dt = f1(t, y0, y1).
+export fn rk4_integrate_sys2(
+  f0: fn(f64, f64, f64) -> f64,
+  f1: fn(f64, f64, f64) -> f64,
+  t0: f64,
+  y0_in: f64,
+  y1_in: f64,
+  t1: f64,
+  steps: i64
+) -> OdeState2 {
+  geis steps > 0i64
+  let h: f64 = (t1 - t0) / f64(steps)
+  let half: f64 = h * 0.5
+  let mut y0: f64 = y0_in
+  let mut y1: f64 = y1_in
+  let mut i: i64 = 0i64
+  while i < steps {
+    let t: f64 = t0 + f64(i) * h
+    let t_mid: f64 = t + half
+    let t_end: f64 = t + h
+    let k1_0: f64 = f0(t, y0, y1)
+    let k1_1: f64 = f1(t, y0, y1)
+    let y0_2: f64 = y0 + half * k1_0
+    let y1_2: f64 = y1 + half * k1_1
+    let k2_0: f64 = f0(t_mid, y0_2, y1_2)
+    let k2_1: f64 = f1(t_mid, y0_2, y1_2)
+    let y0_3: f64 = y0 + half * k2_0
+    let y1_3: f64 = y1 + half * k2_1
+    let k3_0: f64 = f0(t_mid, y0_3, y1_3)
+    let k3_1: f64 = f1(t_mid, y0_3, y1_3)
+    let y0_4: f64 = y0 + h * k3_0
+    let y1_4: f64 = y1 + h * k3_1
+    let k4_0: f64 = f0(t_end, y0_4, y1_4)
+    let k4_1: f64 = f1(t_end, y0_4, y1_4)
+    y0 = y0 + (h / 6.0) * (k1_0 + 2.0 * k2_0 + 2.0 * k3_0 + k4_0)
+    y1 = y1 + (h / 6.0) * (k1_1 + 2.0 * k2_1 + 2.0 * k3_1 + k4_1)
+    i = i + 1i64
+  }
+  return OdeState2 { y0: y0, y1: y1 }
+}
+
+// ============================================================================
+// 4. Natural Cubic Spline Interpolation (O(n) Tridiagonal Thomas Solver)
+// Header (48 bytes): [0]=n, [1]=xs_h, [2]=a_h, [3]=b_h, [4]=c_h, [5]=d_h
+// ============================================================================
+
+export fn spline_new(xs: Handle, ys: Handle, n: i64) -> Handle {
+  geis n >= 2i64
+  let bytes_n: u64 = u64(n) * 8u64
+  geis r6_len(xs) >= bytes_n && r6_len(ys) >= bytes_n
+
+  let xs_c: Handle = r6_alloc(bytes_n)
+  let a_h: Handle = r6_alloc(bytes_n)
+  let b_h: Handle = r6_alloc(bytes_n)
+  let c_h: Handle = r6_alloc(bytes_n)
+  let d_h: Handle = r6_alloc(bytes_n)
+  r6_copy(xs_c, 0u64, xs, 0u64, bytes_n)
+  r6_copy(a_h, 0u64, ys, 0u64, bytes_n)
+
+  let h_arr: Handle = r6_alloc(bytes_n)
+  let alpha: Handle = r6_alloc(bytes_n)
+  let l_arr: Handle = r6_alloc(bytes_n)
+  let mu_arr: Handle = r6_alloc(bytes_n)
+  let z_arr: Handle = r6_alloc(bytes_n)
+
+  tether xs_c as px, bx {
+    tether a_h as pa, ba {
+      tether h_arr as ph, bh {
+        let cx: u64 = bx / 8u64
+        let ca: u64 = ba / 8u64
+        let ch: u64 = bh / 8u64
+        let mut i: i64 = 0i64
+        while i < n - 1i64 {
+          let dx: f64 = ptr_getf64(px, u64(i + 1i64), cx) - ptr_getf64(px, u64(i), cx)
+          geis dx > 0.0
+          ptr_setf64(ph, u64(i), ch, dx)
+          i = i + 1i64
+        }
+        tether alpha as pal, bal {
+          let cal: u64 = bal / 8u64
+          i = 1i64
+          while i < n - 1i64 {
+            let hi_1: f64 = ptr_getf64(ph, u64(i - 1i64), ch)
+            let hi: f64 = ptr_getf64(ph, u64(i), ch)
+            let ai_1: f64 = ptr_getf64(pa, u64(i - 1i64), ca)
+            let ai: f64 = ptr_getf64(pa, u64(i), ca)
+            let ai1: f64 = ptr_getf64(pa, u64(i + 1i64), ca)
+            let rhs: f64 = (3.0 / hi) * (ai1 - ai) - (3.0 / hi_1) * (ai - ai_1)
+            ptr_setf64(pal, u64(i), cal, rhs)
+            i = i + 1i64
+          }
+        }
+      }
+    }
+  }
+
+  // Forward sweep of Thomas algorithm with natural boundaries c[0] = c[n-1] = 0.
+  tether xs_c as px, bx {
+    tether h_arr as ph, bh {
+      tether alpha as pal, bal {
+        tether l_arr as pl, bl {
+          tether mu_arr as pmu, bmu {
+            tether z_arr as pz, bz {
+              let cx: u64 = bx / 8u64
+              let ch: u64 = bh / 8u64
+              let cal: u64 = bal / 8u64
+              let cl: u64 = bl / 8u64
+              let cmu: u64 = bmu / 8u64
+              let cz: u64 = bz / 8u64
+              ptr_setf64(pl, 0u64, cl, 1.0)
+              ptr_setf64(pmu, 0u64, cmu, 0.0)
+              ptr_setf64(pz, 0u64, cz, 0.0)
+              let mut i: i64 = 1i64
+              while i < n - 1i64 {
+                let hi_1: f64 = ptr_getf64(ph, u64(i - 1i64), ch)
+                let hi: f64 = ptr_getf64(ph, u64(i), ch)
+                let span: f64 = ptr_getf64(px, u64(i + 1i64), cx) - ptr_getf64(px, u64(i - 1i64), cx)
+                let li: f64 = 2.0 * span - hi_1 * ptr_getf64(pmu, u64(i - 1i64), cmu)
+                ptr_setf64(pl, u64(i), cl, li)
+                ptr_setf64(pmu, u64(i), cmu, hi / li)
+                let zi: f64 = (ptr_getf64(pal, u64(i), cal) - hi_1 * ptr_getf64(pz, u64(i - 1i64), cz)) / li
+                ptr_setf64(pz, u64(i), cz, zi)
+                i = i + 1i64
+              }
+              ptr_setf64(pl, u64(n - 1i64), cl, 1.0)
+              ptr_setf64(pz, u64(n - 1i64), cz, 0.0)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Back-substitution for c, b, d coefficients.
+  tether a_h as pa, ba {
+    tether b_h as pb, bb {
+      tether c_h as pc, bc {
+        tether d_h as pd, bd {
+          tether h_arr as ph, bh {
+            tether mu_arr as pmu, bmu {
+              tether z_arr as pz, bz {
+                let ca: u64 = ba / 8u64
+                let cb: u64 = bb / 8u64
+                let cc: u64 = bc / 8u64
+                let cd: u64 = bd / 8u64
+                let ch: u64 = bh / 8u64
+                let cmu: u64 = bmu / 8u64
+                let cz: u64 = bz / 8u64
+                ptr_setf64(pc, u64(n - 1i64), cc, 0.0)
+                let mut j: i64 = n - 2i64
+                while j >= 0i64 {
+                  let cj1: f64 = ptr_getf64(pc, u64(j + 1i64), cc)
+                  let cj: f64 = ptr_getf64(pz, u64(j), cz) - ptr_getf64(pmu, u64(j), cmu) * cj1
+                  ptr_setf64(pc, u64(j), cc, cj)
+                  let hj: f64 = ptr_getf64(ph, u64(j), ch)
+                  let da: f64 = ptr_getf64(pa, u64(j + 1i64), ca) - ptr_getf64(pa, u64(j), ca)
+                  let bj: f64 = da / hj - hj * (cj1 + 2.0 * cj) / 3.0
+                  let dj: f64 = (cj1 - cj) / (3.0 * hj)
+                  ptr_setf64(pb, u64(j), cb, bj)
+                  ptr_setf64(pd, u64(j), cd, dj)
+                  j = j - 1i64
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  r6_free(h_arr)
+  r6_free(alpha)
+  r6_free(l_arr)
+  r6_free(mu_arr)
+  r6_free(z_arr)
+
+  let sp: Handle = r6_alloc(48u64)
+  r6_set64(sp, 0u64, n)
+  r6_set64(sp, 1u64, i64(u64(xs_c)))
+  r6_set64(sp, 2u64, i64(u64(a_h)))
+  r6_set64(sp, 3u64, i64(u64(b_h)))
+  r6_set64(sp, 4u64, i64(u64(c_h)))
+  r6_set64(sp, 5u64, i64(u64(d_h)))
+  return sp
+}
+
+export fn spline_free(sp: Handle) -> i64 {
+  r6_free(Handle(u64(r6_get64(sp, 1u64))))
+  r6_free(Handle(u64(r6_get64(sp, 2u64))))
+  r6_free(Handle(u64(r6_get64(sp, 3u64))))
+  r6_free(Handle(u64(r6_get64(sp, 4u64))))
+  r6_free(Handle(u64(r6_get64(sp, 5u64))))
+  return r6_free(sp)
+}
+
+fn _s6num_spline_interval(px: u64, cx: u64, n: i64, x: f64) -> i64 {
+  if x <= ptr_getf64(px, 0u64, cx) {
+    return 0i64
+  }
+  if x >= ptr_getf64(px, u64(n - 1i64), cx) {
+    return n - 2i64
+  }
+  let mut lo: i64 = 0i64
+  let mut hi: i64 = n - 2i64
+  while lo < hi {
+    let mid: i64 = lo + (hi - lo + 1i64) / 2i64
+    if ptr_getf64(px, u64(mid), cx) <= x {
+      lo = mid
+    } else {
+      hi = mid - 1i64
+    }
+  }
+  return lo
+}
+
+export fn spline_eval(sp: Handle, x: f64) -> f64 {
+  let n: i64 = r6_get64(sp, 0u64)
+  let xs: Handle = Handle(u64(r6_get64(sp, 1u64)))
+  let a_h: Handle = Handle(u64(r6_get64(sp, 2u64)))
+  let b_h: Handle = Handle(u64(r6_get64(sp, 3u64)))
+  let c_h: Handle = Handle(u64(r6_get64(sp, 4u64)))
+  let d_h: Handle = Handle(u64(r6_get64(sp, 5u64)))
+  let mut out: f64 = 0.0
+  tether xs as px, bx {
+    let cx: u64 = bx / 8u64
+    let idx: i64 = _s6num_spline_interval(px, cx, n, x)
+    let t: f64 = x - ptr_getf64(px, u64(idx), cx)
+    tether a_h as pa, ba {
+      tether b_h as pb, bb {
+        tether c_h as pc, bc {
+          tether d_h as pd, bd {
+            let iu: u64 = u64(idx)
+            let av: f64 = ptr_getf64(pa, iu, ba / 8u64)
+            let bv: f64 = ptr_getf64(pb, iu, bb / 8u64)
+            let cv: f64 = ptr_getf64(pc, iu, bc / 8u64)
+            let dv: f64 = ptr_getf64(pd, iu, bd / 8u64)
+            out = av + t * (bv + t * (cv + t * dv))
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+export fn spline_deriv(sp: Handle, x: f64) -> f64 {
+  let n: i64 = r6_get64(sp, 0u64)
+  let xs: Handle = Handle(u64(r6_get64(sp, 1u64)))
+  let b_h: Handle = Handle(u64(r6_get64(sp, 3u64)))
+  let c_h: Handle = Handle(u64(r6_get64(sp, 4u64)))
+  let d_h: Handle = Handle(u64(r6_get64(sp, 5u64)))
+  let mut out: f64 = 0.0
+  tether xs as px, bx {
+    let cx: u64 = bx / 8u64
+    let idx: i64 = _s6num_spline_interval(px, cx, n, x)
+    let t: f64 = x - ptr_getf64(px, u64(idx), cx)
+    tether b_h as pb, bb {
+      tether c_h as pc, bc {
+        tether d_h as pd, bd {
+          let iu: u64 = u64(idx)
+          let bv: f64 = ptr_getf64(pb, iu, bb / 8u64)
+          let cv: f64 = ptr_getf64(pc, iu, bc / 8u64)
+          let dv: f64 = ptr_getf64(pd, iu, bd / 8u64)
+          out = bv + t * (2.0 * cv + 3.0 * t * dv)
+        }
+      }
+    }
+  }
+  return out
+}
+
+// ============================================================================
+// 5. Horner Polynomial Evaluation & Derivative
+// Coefficients in ascending degree order: coeffs[0] + coeffs[1]*x + ... + coeffs[n-1]*x^(n-1)
+// ============================================================================
+
+export fn poly_eval(coeffs: Handle, n: i64, x: f64) -> f64 {
+  geis n >= 0i64
+  if n == 0i64 {
+    return 0.0
+  }
+  geis r6_len(coeffs) >= u64(n) * 8u64
+  let mut acc: f64 = 0.0
+  tether coeffs as p, bytes {
+    let cap: u64 = bytes / 8u64
+    let mut i: i64 = n - 1i64
+    while i >= 0i64 {
+      acc = acc * x + ptr_getf64(p, u64(i), cap)
+      i = i - 1i64
+    }
+  }
+  return acc
+}
+
+export fn poly_eval_deriv(coeffs: Handle, n: i64, x: f64) -> PolyEval {
+  geis n >= 0i64
+  if n == 0i64 {
+    return PolyEval { val: 0.0, deriv: 0.0 }
+  }
+  geis r6_len(coeffs) >= u64(n) * 8u64
+  let mut pval: f64 = 0.0
+  let mut dval: f64 = 0.0
+  tether coeffs as p, bytes {
+    let cap: u64 = bytes / 8u64
+    pval = ptr_getf64(p, u64(n - 1i64), cap)
+    let mut i: i64 = n - 2i64
+    while i >= 0i64 {
+      dval = dval * x + pval
+      pval = pval * x + ptr_getf64(p, u64(i), cap)
+      i = i - 1i64
+    }
+  }
+  return PolyEval { val: pval, deriv: dval }
+}

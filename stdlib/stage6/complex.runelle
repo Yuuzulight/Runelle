@@ -1,0 +1,282 @@
+// Runelle Stage-6d Standard Library: IEEE-754 Complex64 Arithmetic & Quadratic Roots
+// Pure Stage-6 f64 with zero libm dependencies.
+module s6_complex
+
+extern fn r6_f64_to_bits(v: f64) -> u64
+extern fn r6_bits_to_f64(bits: u64) -> f64
+
+export struct Complex64 { re: f64, im: f64 }
+
+// 4-field sret ABI struct carrying both complex roots of a*z^2 + b*z + c = 0.
+export struct QuadRoots { r1_re: f64, r1_im: f64, r2_re: f64, r2_im: f64 }
+
+const C64_PI: f64 = 3.14159265358979323846
+const C64_TWO_PI: f64 = 6.28318530717958647692
+const C64_HALF_PI: f64 = 1.57079632679489661923
+const C64_LN2: f64 = 0.69314718055994530942
+const C64_LN2_HI: f64 = 0.69314718036912381649
+const C64_LN2_LO: f64 = 1.90821492927058770002e-10
+const C64_INV_LN2: f64 = 1.44269504088896340736
+const C64_SQRT2: f64 = 1.41421356237309504880
+
+fn _s6c_abs_f64(x: f64) -> f64 {
+  if x < 0.0 { return -x }
+  return x
+}
+
+fn _s6c_sin_f64(x: f64) -> f64 {
+  let k: i64 = i64_from_f64(x / C64_TWO_PI)
+  let mut r: f64 = x - f64(k) * C64_TWO_PI
+  while r > C64_PI { r = r - C64_TWO_PI }
+  while r < -C64_PI { r = r + C64_TWO_PI }
+  if r > C64_HALF_PI {
+    r = C64_PI - r
+  } else if r < -C64_HALF_PI {
+    r = -C64_PI - r
+  }
+  let r2: f64 = r * r
+  let mut p: f64 = 1.0 / 355687428096000.0
+  p = (1.0 / 1307674368000.0) - r2 * p
+  p = (1.0 / 6227020800.0) - r2 * p
+  p = (1.0 / 39916800.0) - r2 * p
+  p = (1.0 / 362880.0) - r2 * p
+  p = (1.0 / 5040.0) - r2 * p
+  p = (1.0 / 120.0) - r2 * p
+  p = (1.0 / 6.0) - r2 * p
+  return r * (1.0 - r2 * p)
+}
+
+fn _s6c_cos_f64(x: f64) -> f64 {
+  return _s6c_sin_f64(x + C64_HALF_PI)
+}
+
+fn _s6c_atan_unit(u: f64) -> f64 {
+  let t: f64 = u / (1.0 + sqrt(1.0 + u * u))
+  let s: f64 = t / (1.0 + sqrt(1.0 + t * t))
+  let s2: f64 = s * s
+  let mut p: f64 = 1.0 / 17.0
+  p = (1.0 / 15.0) - s2 * p
+  p = (1.0 / 13.0) - s2 * p
+  p = (1.0 / 11.0) - s2 * p
+  p = (1.0 / 9.0) - s2 * p
+  p = (1.0 / 7.0) - s2 * p
+  p = (1.0 / 5.0) - s2 * p
+  p = (1.0 / 3.0) - s2 * p
+  return 4.0 * s * (1.0 - s2 * p)
+}
+
+fn _s6c_atan_f64(x: f64) -> f64 {
+  let neg: i64 = if x < 0.0 { 1i64 } else { 0i64 }
+  let ax: f64 = if neg != 0i64 { -x } else { x }
+  let res: f64 = if ax > 1.0 {
+    C64_HALF_PI - _s6c_atan_unit(1.0 / ax)
+  } else {
+    _s6c_atan_unit(ax)
+  }
+  if neg != 0i64 { return -res }
+  return res
+}
+
+fn _s6c_atan2_f64(y: f64, x: f64) -> f64 {
+  if x > 0.0 { return _s6c_atan_f64(y / x) }
+  if x < 0.0 {
+    if y >= 0.0 { return _s6c_atan_f64(y / x) + C64_PI }
+    return _s6c_atan_f64(y / x) - C64_PI
+  }
+  if y > 0.0 { return C64_HALF_PI }
+  if y < 0.0 { return -C64_HALF_PI }
+  return 0.0
+}
+
+// Pure IEEE-754 exp(x) via Cody-Waite ln(2) reduction + 12-term Taylor + exact 2^k scaling.
+fn _s6c_exp_f64(x: f64) -> f64 {
+  if x > 709.78 { return r6_bits_to_f64(0x7FF0000000000000u64) }
+  if x < -745.0 { return 0.0 }
+  let scaled: f64 = x * C64_INV_LN2
+  let k: i64 = i64_from_f64(if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 })
+  let kf: f64 = f64(k)
+  let r: f64 = (x - kf * C64_LN2_HI) - kf * C64_LN2_LO
+  let mut p: f64 = 1.0 / 479001600.0
+  p = (1.0 / 39916800.0) + r * p
+  p = (1.0 / 3628800.0) + r * p
+  p = (1.0 / 362880.0) + r * p
+  p = (1.0 / 40320.0) + r * p
+  p = (1.0 / 5040.0) + r * p
+  p = (1.0 / 720.0) + r * p
+  p = (1.0 / 120.0) + r * p
+  p = (1.0 / 24.0) + r * p
+  p = (1.0 / 6.0) + r * p
+  p = 0.5 + r * p
+  p = 1.0 + r * p
+  let er: f64 = 1.0 + r * p
+  if k >= -1022i64 {
+    let pow2k: f64 = r6_bits_to_f64(u64(k + 1023i64) << 52u64)
+    return er * pow2k
+  }
+  // Subnormal scaling path for -1074 <= k < -1022
+  let pow2a: f64 = r6_bits_to_f64(u64(k + 512i64 + 1023i64) << 52u64)
+  let pow2b: f64 = r6_bits_to_f64(u64(-512i64 + 1023i64) << 52u64)
+  return (er * pow2a) * pow2b
+}
+
+// Pure IEEE-754 ln(x) for x > 0 via bit decomposition + atanh series (< 1e-14 error).
+fn _s6c_ln_f64(x: f64) -> f64 {
+  geis x > 0.0
+  let mut bits: u64 = r6_f64_to_bits(x)
+  let mut e_raw: i64 = i64((bits >> 52u64) & 2047u64)
+  let mut e: i64 = 0i64
+  if e_raw == 0i64 {
+    // Normalize subnormal by scaling up by 2^54
+    bits = r6_f64_to_bits(x * 18014398509481984.0)
+    e_raw = i64((bits >> 52u64) & 2047u64)
+    e = e_raw - 1023i64 - 54i64
+  } else {
+    e = e_raw - 1023i64
+  }
+  let mut m: f64 = r6_bits_to_f64((bits & 0x000FFFFFFFFFFFFFu64) | 0x3FF0000000000000u64)
+  if m > C64_SQRT2 {
+    m = m * 0.5
+    e = e + 1i64
+  }
+  let t: f64 = (m - 1.0) / (m + 1.0)
+  let t2: f64 = t * t
+  let mut s: f64 = 1.0 / 15.0
+  s = (1.0 / 13.0) + t2 * s
+  s = (1.0 / 11.0) + t2 * s
+  s = (1.0 / 9.0) + t2 * s
+  s = (1.0 / 7.0) + t2 * s
+  s = (1.0 / 5.0) + t2 * s
+  s = (1.0 / 3.0) + t2 * s
+  let lnm: f64 = 2.0 * t * (1.0 + t2 * s)
+  return f64(e) * C64_LN2 + lnm
+}
+
+// ============================================================================
+// Complex64 Operations
+// ============================================================================
+
+export fn c64_make(re: f64, im: f64) -> Complex64 {
+  return Complex64 { re: re, im: im }
+}
+
+export fn c64_add(a: Complex64, b: Complex64) -> Complex64 {
+  return Complex64 { re: a.re + b.re, im: a.im + b.im }
+}
+
+export fn c64_sub(a: Complex64, b: Complex64) -> Complex64 {
+  return Complex64 { re: a.re - b.re, im: a.im - b.im }
+}
+
+export fn c64_mul(a: Complex64, b: Complex64) -> Complex64 {
+  return Complex64 {
+    re: a.re * b.re - a.im * b.im,
+    im: a.re * b.im + a.im * b.re,
+  }
+}
+
+// Smith's overflow-safe complex division.
+export fn c64_div(a: Complex64, b: Complex64) -> Complex64 {
+  let abr: f64 = _s6c_abs_f64(b.re)
+  let abi: f64 = _s6c_abs_f64(b.im)
+  geis abr > 0.0 || abi > 0.0
+  if abr >= abi {
+    let r: f64 = b.im / b.re
+    let d: f64 = b.re + b.im * r
+    return Complex64 {
+      re: (a.re + a.im * r) / d,
+      im: (a.im - a.re * r) / d,
+    }
+  }
+  let r: f64 = b.re / b.im
+  let d: f64 = b.im + b.re * r
+  return Complex64 {
+    re: (a.re * r + a.im) / d,
+    im: (a.im * r - a.re) / d,
+  }
+}
+
+export fn c64_conj(z: Complex64) -> Complex64 {
+  return Complex64 { re: z.re, im: -z.im }
+}
+
+export fn c64_abs(z: Complex64) -> f64 {
+  let ar: f64 = _s6c_abs_f64(z.re)
+  let ai: f64 = _s6c_abs_f64(z.im)
+  let m: f64 = if ar > ai { ar } else { ai }
+  if m == 0.0 {
+    return 0.0
+  }
+  let sr: f64 = ar / m
+  let si: f64 = ai / m
+  return m * sqrt(sr * sr + si * si)
+}
+
+export fn c64_arg(z: Complex64) -> f64 {
+  return _s6c_atan2_f64(z.im, z.re)
+}
+
+export fn c64_exp(z: Complex64) -> Complex64 {
+  let er: f64 = _s6c_exp_f64(z.re)
+  return Complex64 {
+    re: er * _s6c_cos_f64(z.im),
+    im: er * _s6c_sin_f64(z.im),
+  }
+}
+
+export fn c64_ln(z: Complex64) -> Complex64 {
+  let r: f64 = c64_abs(z)
+  geis r > 0.0
+  return Complex64 {
+    re: _s6c_ln_f64(r),
+    im: _s6c_atan2_f64(z.im, z.re),
+  }
+}
+
+// Numerically stable principal complex square root (Re(sqrt(z)) >= 0).
+export fn c64_sqrt(z: Complex64) -> Complex64 {
+  let r: f64 = c64_abs(z)
+  if r == 0.0 {
+    return Complex64 { re: 0.0, im: 0.0 }
+  }
+  if z.re >= 0.0 {
+    let t: f64 = sqrt(0.5 * (r + z.re))
+    return Complex64 { re: t, im: 0.5 * z.im / t }
+  }
+  let t: f64 = sqrt(0.5 * (r - z.re))
+  let im: f64 = if z.im >= 0.0 { t } else { -t }
+  let re: f64 = 0.5 * _s6c_abs_f64(z.im) / t
+  return Complex64 { re: re, im: im }
+}
+
+// Principal branch complex power: base^exp = exp(exp * ln(base)).
+export fn c64_pow(base: Complex64, exp: Complex64) -> Complex64 {
+  if base.re == 0.0 && base.im == 0.0 {
+    if exp.re == 0.0 && exp.im == 0.0 {
+      return Complex64 { re: 1.0, im: 0.0 }
+    }
+    return Complex64 { re: 0.0, im: 0.0 }
+  }
+  return c64_exp(c64_mul(exp, c64_ln(base)))
+}
+
+// Solve a*z^2 + b*z + c = 0 over C, returning both roots via 4-field sret QuadRoots.
+export fn c64_quad_roots(a: Complex64, b: Complex64, c: Complex64) -> QuadRoots {
+  geis c64_abs(a) > 0.0
+  let disc: Complex64 = c64_sub(c64_mul(b, b), c64_mul(c64_make(4.0, 0.0), c64_mul(a, c)))
+  let sd: Complex64 = c64_sqrt(disc)
+  let two_a: Complex64 = c64_mul(c64_make(2.0, 0.0), a)
+  let neg_b: Complex64 = Complex64 { re: -b.re, im: -b.im }
+  let r1: Complex64 = c64_div(c64_add(neg_b, sd), two_a)
+  let r2: Complex64 = c64_div(c64_sub(neg_b, sd), two_a)
+  return QuadRoots {
+    r1_re: r1.re,
+    r1_im: r1.im,
+    r2_re: r2.re,
+    r2_im: r2.im,
+  }
+}
+
+// Solve real-coefficient quadratic a*z^2 + b*z + c = 0 over C (returning QuadRoots via sret).
+export fn quad_roots_real(a: f64, b: f64, c: f64) -> QuadRoots {
+  return c64_quad_roots(c64_make(a, 0.0), c64_make(b, 0.0), c64_make(c, 0.0))
+}

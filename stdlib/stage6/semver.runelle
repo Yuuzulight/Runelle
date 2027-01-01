@@ -1,0 +1,482 @@
+// Runelle Stage-6 Stdlib: Strict SemVer 2.0.0 Parser, Comparator & Range Matcher
+//
+// Features:
+// - Strict SemVer 2.0.0 parsing (major.minor.patch[-prerelease][+build])
+// - Exact §11 precedence comparison (numeric vs lexical pre-release ids, build ignored)
+// - Range matching supporting ^, ~, >=, <=, >, <, =, *, space/comma AND, || OR,
+//   and SemVer pre-release range isolation
+// - Version bumping (major, minor, patch)
+//
+// Pure Stage-6c Runelle, zero external dependencies, zero vheap leaks.
+module s6_semver
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+
+// 5-field sret ABI parsed SemVer summary.
+export struct SemVer {
+  major: i64,
+  minor: i64,
+  patch: i64,
+  has_pre: i64,
+  valid: i64,
+}
+
+fn sv_is_digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  return 0i64
+}
+
+fn sv_is_ident_char(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  if c >= 65i64 && c <= 90i64 { return 1i64 }
+  if c >= 97i64 && c <= 122i64 { return 1i64 }
+  if c == 45i64 { return 1i64 } // '-'
+  return 0i64
+}
+
+fn sv_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 { return 1i64 }
+  return 0i64
+}
+
+// Validates non-empty dot-separated identifiers in [s, e).
+// If strict_num_no_lz != 0 (pre-release), numeric-only identifiers must not have leading zeros.
+fn sv_validate_dotted(p: u64, n: u64, s: u64, e: u64, strict_num_no_lz: i64) -> i64 {
+  if e <= s { return 0i64 }
+  let mut pos: u64 = s
+  while pos < e {
+    let seg_s: u64 = pos
+    let mut all_dig: i64 = 1i64
+    while pos < e && ptr_get8(p, pos, n) != 46i64 {
+      let c: i64 = ptr_get8(p, pos, n)
+      if sv_is_ident_char(c) == 0i64 { return 0i64 }
+      if sv_is_digit(c) == 0i64 { all_dig = 0i64 }
+      pos = pos + 1u64
+    }
+    let seg_len: u64 = pos - seg_s
+    if seg_len == 0u64 { return 0i64 }
+    if strict_num_no_lz != 0i64 && all_dig != 0i64 && seg_len > 1u64 && ptr_get8(p, seg_s, n) == 48i64 {
+      return 0i64
+    }
+    if pos < e {
+      // Must not end with trailing '.'
+      pos = pos + 1u64
+      if pos >= e { return 0i64 }
+    }
+  }
+  return 1i64
+}
+
+// Parses strict non-negative integer without leading zeros (unless "0") from [s, e).
+// Returns parsed value >= 0, or -1 on invalid/overflow.
+fn sv_parse_num_strict(p: u64, n: u64, s: u64, e: u64) -> i64 {
+  if e <= s { return -1i64 }
+  let len: u64 = e - s
+  if len > 1u64 && ptr_get8(p, s, n) == 48i64 { return -1i64 }
+  if len > 18u64 { return -1i64 }
+  let mut acc: i64 = 0i64
+  let mut i: u64 = s
+  while i < e {
+    let c: i64 = ptr_get8(p, i, n)
+    if sv_is_digit(c) == 0i64 { return -1i64 }
+    acc = acc * 10i64 + (c - 48i64)
+    i = i + 1u64
+  }
+  return acc
+}
+
+// Parses a SemVer slice [s, e) inside tethered buffer (p, n).
+fn sv_parse_slice(p: u64, n: u64, s: u64, e: u64) -> SemVer {
+  if e <= s {
+    return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+  }
+  // Find core end ('-' or '+' or e)
+  let mut core_end: u64 = s
+  while core_end < e && ptr_get8(p, core_end, n) != 45i64 && ptr_get8(p, core_end, n) != 43i64 {
+    core_end = core_end + 1u64
+  }
+  // Split core into major.minor.patch
+  let mut dot1: u64 = s
+  while dot1 < core_end && ptr_get8(p, dot1, n) != 46i64 { dot1 = dot1 + 1u64 }
+  if dot1 >= core_end {
+    return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+  }
+  let mut dot2: u64 = dot1 + 1u64
+  while dot2 < core_end && ptr_get8(p, dot2, n) != 46i64 { dot2 = dot2 + 1u64 }
+  if dot2 >= core_end {
+    return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+  }
+  let maj: i64 = sv_parse_num_strict(p, n, s, dot1)
+  let min: i64 = sv_parse_num_strict(p, n, dot1 + 1u64, dot2)
+  let pat: i64 = sv_parse_num_strict(p, n, dot2 + 1u64, core_end)
+  if maj < 0i64 || min < 0i64 || pat < 0i64 {
+    return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+  }
+  let mut pos: u64 = core_end
+  let mut has_pre: i64 = 0i64
+  if pos < e && ptr_get8(p, pos, n) == 45i64 {
+    let pre_s: u64 = pos + 1u64
+    let mut pre_e: u64 = pre_s
+    while pre_e < e && ptr_get8(p, pre_e, n) != 43i64 { pre_e = pre_e + 1u64 }
+    if sv_validate_dotted(p, n, pre_s, pre_e, 1i64) == 0i64 {
+      return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+    }
+    has_pre = 1i64
+    pos = pre_e
+  }
+  if pos < e && ptr_get8(p, pos, n) == 43i64 {
+    let bld_s: u64 = pos + 1u64
+    if sv_validate_dotted(p, n, bld_s, e, 0i64) == 0i64 {
+      return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+    }
+  }
+  return SemVer { major: maj, minor: min, patch: pat, has_pre: has_pre, valid: 1i64 }
+}
+
+export fn semver_parse(s: str) -> SemVer {
+  tether s as p, n {
+    return sv_parse_slice(p, n, 0u64, n)
+  }
+  return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+}
+
+export fn semver_is_valid(s: str) -> i64 {
+  let v: SemVer = semver_parse(s)
+  return v.valid
+}
+
+// Finds pre-release slice bounds (start << 32) | end inside [s, e), or 0 if no pre-release.
+fn sv_pre_bounds(p: u64, n: u64, s: u64, e: u64) -> u64 {
+  let mut i: u64 = s
+  while i < e && ptr_get8(p, i, n) != 45i64 && ptr_get8(p, i, n) != 43i64 {
+    i = i + 1u64
+  }
+  if i >= e || ptr_get8(p, i, n) != 45i64 { return 0u64 }
+  let ps: u64 = i + 1u64
+  let mut pe: u64 = ps
+  while pe < e && ptr_get8(p, pe, n) != 43i64 { pe = pe + 1u64 }
+  return shl(ps, 32u64) | pe
+}
+
+fn sv_ident_all_digits(p: u64, n: u64, s: u64, e: u64) -> i64 {
+  if e <= s { return 0i64 }
+  let mut i: u64 = s
+  while i < e {
+    if sv_is_digit(ptr_get8(p, i, n)) == 0i64 { return 0i64 }
+    i = i + 1u64
+  }
+  return 1i64
+}
+
+fn sv_cmp_pre_slices(pa: u64, na: u64, as0: u64, ae0: u64, pb: u64, nb: u64, bs0: u64, be0: u64) -> i64 {
+  let mut ia: u64 = as0
+  let mut ib: u64 = bs0
+  while ia < ae0 && ib < be0 {
+    let mut ea: u64 = ia
+    while ea < ae0 && ptr_get8(pa, ea, na) != 46i64 { ea = ea + 1u64 }
+    let mut eb: u64 = ib
+    while eb < be0 && ptr_get8(pb, eb, nb) != 46i64 { eb = eb + 1u64 }
+    let da: i64 = sv_ident_all_digits(pa, na, ia, ea)
+    let db: i64 = sv_ident_all_digits(pb, nb, ib, eb)
+    if da != 0i64 && db != 0i64 {
+      // Compare positive decimal strings by length then lexicographically (no leading zeros)
+      let la: u64 = ea - ia
+      let lb: u64 = eb - ib
+      if la < lb { return -1i64 }
+      if la > lb { return 1i64 }
+      let mut k: u64 = 0u64
+      while k < la {
+        let ca: i64 = ptr_get8(pa, ia + k, na)
+        let cb: i64 = ptr_get8(pb, ib + k, nb)
+        if ca < cb { return -1i64 }
+        if ca > cb { return 1i64 }
+        k = k + 1u64
+      }
+    } else if da != 0i64 && db == 0i64 {
+      // Numeric always has lower precedence than non-numeric (SemVer §11.4.3)
+      return -1i64
+    } else if da == 0i64 && db != 0i64 {
+      return 1i64
+    } else {
+      // ASCII lexical compare
+      let la: u64 = ea - ia
+      let lb: u64 = eb - ib
+      let m: u64 = if la < lb { la } else { lb }
+      let mut k: u64 = 0u64
+      while k < m {
+        let ca: i64 = ptr_get8(pa, ia + k, na)
+        let cb: i64 = ptr_get8(pb, ib + k, nb)
+        if ca < cb { return -1i64 }
+        if ca > cb { return 1i64 }
+        k = k + 1u64
+      }
+      if la < lb { return -1i64 }
+      if la > lb { return 1i64 }
+    }
+    ia = if ea < ae0 { ea + 1u64 } else { ae0 }
+    ib = if eb < be0 { eb + 1u64 } else { be0 }
+  }
+  if ia < ae0 { return 1i64 }
+  if ib < be0 { return -1i64 }
+  return 0i64
+}
+
+fn sv_cmp_slices(pa: u64, na: u64, as0: u64, ae0: u64, pb: u64, nb: u64, bs0: u64, be0: u64) -> i64 {
+  let va: SemVer = sv_parse_slice(pa, na, as0, ae0)
+  let vb: SemVer = sv_parse_slice(pb, nb, bs0, be0)
+  if va.valid == 0i64 || vb.valid == 0i64 { return -2i64 }
+  if va.major != vb.major { return if va.major < vb.major { -1i64 } else { 1i64 } }
+  if va.minor != vb.minor { return if va.minor < vb.minor { -1i64 } else { 1i64 } }
+  if va.patch != vb.patch { return if va.patch < vb.patch { -1i64 } else { 1i64 } }
+  if va.has_pre == 0i64 && vb.has_pre == 0i64 { return 0i64 }
+  if va.has_pre != 0i64 && vb.has_pre == 0i64 { return -1i64 }
+  if va.has_pre == 0i64 && vb.has_pre != 0i64 { return 1i64 }
+  let ba: u64 = sv_pre_bounds(pa, na, as0, ae0)
+  let bb: u64 = sv_pre_bounds(pb, nb, bs0, be0)
+  let pas: u64 = shr(ba, 32u64)
+  let pae: u64 = ba & 4294967295u64
+  let pbs: u64 = shr(bb, 32u64)
+  let pbe: u64 = bb & 4294967295u64
+  return sv_cmp_pre_slices(pa, na, pas, pae, pb, nb, pbs, pbe)
+}
+
+// Strict SemVer 2.0.0 precedence comparison: -1 (a<b), 0 (a==b), 1 (a>b), -2 (invalid).
+export fn semver_compare(a: str, b: str) -> i64 {
+  tether a as pa, na {
+    tether b as pb, nb {
+      return sv_cmp_slices(pa, na, 0u64, na, pb, nb, 0u64, nb)
+    }
+  }
+  return -2i64
+}
+
+fn sv_cmp_tuple(maj1: i64, min1: i64, pat1: i64, has_pre1: i64, maj2: i64, min2: i64, pat2: i64) -> i64 {
+  if maj1 != maj2 { return if maj1 < maj2 { -1i64 } else { 1i64 } }
+  if min1 != min2 { return if min1 < min2 { -1i64 } else { 1i64 } }
+  if pat1 != pat2 { return if pat1 < pat2 { -1i64 } else { 1i64 } }
+  if has_pre1 != 0i64 { return -1i64 }
+  return 0i64
+}
+
+// Parses partial or full version (X, X.Y, or X.Y.Z[-pre][+build]) for range comparators.
+// Returns SemVer where valid encodes component count: 0=invalid, 1=major, 2=major.minor, 3=full.
+fn sv_parse_range_ver(p: u64, n: u64, s: u64, e: u64) -> SemVer {
+  if e <= s {
+    return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+  }
+  let mut core_end: u64 = s
+  while core_end < e && ptr_get8(p, core_end, n) != 45i64 && ptr_get8(p, core_end, n) != 43i64 {
+    core_end = core_end + 1u64
+  }
+  let mut d1: u64 = s
+  while d1 < core_end && ptr_get8(p, d1, n) != 46i64 { d1 = d1 + 1u64 }
+  let maj: i64 = sv_parse_num_strict(p, n, s, d1)
+  if maj < 0i64 {
+    return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+  }
+  if d1 >= core_end {
+    if core_end < e { return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 } }
+    return SemVer { major: maj, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 1i64 }
+  }
+  let mut d2: u64 = d1 + 1u64
+  while d2 < core_end && ptr_get8(p, d2, n) != 46i64 { d2 = d2 + 1u64 }
+  let min: i64 = sv_parse_num_strict(p, n, d1 + 1u64, d2)
+  if min < 0i64 {
+    return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 }
+  }
+  if d2 >= core_end {
+    if core_end < e { return SemVer { major: 0i64, minor: 0i64, patch: 0i64, has_pre: 0i64, valid: 0i64 } }
+    return SemVer { major: maj, minor: min, patch: 0i64, has_pre: 0i64, valid: 2i64 }
+  }
+  let full: SemVer = sv_parse_slice(p, n, s, e)
+  if full.valid == 0i64 { return full }
+  return SemVer { major: full.major, minor: full.minor, patch: full.patch, has_pre: full.has_pre, valid: 3i64 }
+}
+
+// Evaluates a single comparator token [cs, ce) against parsed version v in (vp, vn).
+// Returns: 2=match with same-[maj,min,pat] pre-release, 1=match, 0=no match, -1=syntax error.
+fn sv_match_comp(vp: u64, vn: u64, v: SemVer, rp: u64, rn: u64, cs: u64, ce: u64) -> i64 {
+  if ce <= cs { return 1i64 }
+  // Wildcard '*'
+  if ce - cs == 1u64 && ptr_get8(rp, cs, rn) == 42i64 {
+    return 1i64
+  }
+  let c0: i64 = ptr_get8(rp, cs, rn)
+  let c1: i64 = if cs + 1u64 < ce { ptr_get8(rp, cs + 1u64, rn) } else { 0i64 }
+  // op codes: 0="=", 1=">=", 2="<=", 3=">", 4="<", 5="^", 6="~"
+  let mut op: i64 = 0i64
+  let mut vs: u64 = cs
+  if c0 == 62i64 && c1 == 61i64 { op = 1i64 vs = cs + 2u64 }
+  else if c0 == 60i64 && c1 == 61i64 { op = 2i64 vs = cs + 2u64 }
+  else if c0 == 62i64 { op = 3i64 vs = cs + 1u64 }
+  else if c0 == 60i64 { op = 4i64 vs = cs + 1u64 }
+  else if c0 == 94i64 { op = 5i64 vs = cs + 1u64 }
+  else if c0 == 126i64 { op = 6i64 vs = cs + 1u64 }
+  else if c0 == 61i64 { op = 0i64 vs = cs + 1u64 }
+  while vs < ce && sv_is_ws(ptr_get8(rp, vs, rn)) != 0i64 { vs = vs + 1u64 }
+
+  let rv: SemVer = sv_parse_range_ver(rp, rn, vs, ce)
+  if rv.valid == 0i64 { return -1i64 }
+
+  let same_pre_tuple: i64 = if rv.has_pre != 0i64 && v.major == rv.major && v.minor == rv.minor && v.patch == rv.patch {
+    1i64
+  } else {
+    0i64
+  }
+  let ok_ret: i64 = if same_pre_tuple != 0i64 { 2i64 } else { 1i64 }
+
+  let cmp: i64 = if rv.valid == 3i64 {
+    sv_cmp_slices(vp, vn, 0u64, vn, rp, rn, vs, ce)
+  } else {
+    sv_cmp_tuple(v.major, v.minor, v.patch, v.has_pre, rv.major, rv.minor, rv.patch)
+  }
+
+  if op == 0i64 {
+    if rv.valid == 1i64 { return if v.major == rv.major { ok_ret } else { 0i64 } }
+    if rv.valid == 2i64 { return if v.major == rv.major && v.minor == rv.minor { ok_ret } else { 0i64 } }
+    return if cmp == 0i64 { ok_ret } else { 0i64 }
+  }
+  if op == 1i64 { return if cmp >= 0i64 { ok_ret } else { 0i64 } }
+  if op == 2i64 { return if cmp <= 0i64 { ok_ret } else { 0i64 } }
+  if op == 3i64 { return if cmp > 0i64 { ok_ret } else { 0i64 } }
+  if op == 4i64 { return if cmp < 0i64 { ok_ret } else { 0i64 } }
+
+  if op == 5i64 {
+    // Caret ^: >= rv AND < upper bound
+    if cmp < 0i64 { return 0i64 }
+    let mut u_maj: i64 = rv.major
+    let mut u_min: i64 = rv.minor
+    let mut u_pat: i64 = rv.patch
+    if rv.major > 0i64 || rv.valid == 1i64 {
+      u_maj = rv.major + 1i64
+      u_min = 0i64
+      u_pat = 0i64
+    } else if rv.minor > 0i64 || rv.valid == 2i64 {
+      u_min = rv.minor + 1i64
+      u_pat = 0i64
+    } else {
+      u_pat = rv.patch + 1i64
+    }
+    return if sv_cmp_tuple(v.major, v.minor, v.patch, v.has_pre, u_maj, u_min, u_pat) < 0i64 { ok_ret } else { 0i64 }
+  }
+
+  // Tilde ~: >= rv AND < next minor (or < next major if only major given)
+  if cmp < 0i64 { return 0i64 }
+  let u_maj: i64 = if rv.valid == 1i64 { rv.major + 1i64 } else { rv.major }
+  let u_min: i64 = if rv.valid == 1i64 { 0i64 } else { rv.minor + 1i64 }
+  return if sv_cmp_tuple(v.major, v.minor, v.patch, v.has_pre, u_maj, u_min, 0i64) < 0i64 { ok_ret } else { 0i64 }
+}
+
+// Evaluates a single AND-clause [bs, be) (space or comma separated comparators).
+// Enforces SemVer pre-release isolation at the clause level: a pre-release version matches
+// iff all comparators match AND at least one comparator specifies a pre-release on [maj,min,pat].
+fn sv_match_clause(vp: u64, vn: u64, v: SemVer, rp: u64, rn: u64, bs: u64, be: u64) -> i64 {
+  let mut pos: u64 = bs
+  let mut count: i64 = 0i64
+  let mut has_matching_pre_tuple: i64 = 0i64
+  while pos < be {
+    while pos < be && (sv_is_ws(ptr_get8(rp, pos, rn)) != 0i64 || ptr_get8(rp, pos, rn) == 44i64) {
+      pos = pos + 1u64
+    }
+    if pos >= be { break }
+    let ts: u64 = pos
+    while pos < be && sv_is_ws(ptr_get8(rp, pos, rn)) == 0i64 && ptr_get8(rp, pos, rn) != 44i64 {
+      pos = pos + 1u64
+    }
+    count = count + 1i64
+    let r: i64 = sv_match_comp(vp, vn, v, rp, rn, ts, pos)
+    if r <= 0i64 { return 0i64 }
+    if r == 2i64 { has_matching_pre_tuple = 1i64 }
+  }
+  if count == 0i64 { return 0i64 }
+  if v.has_pre != 0i64 && has_matching_pre_tuple == 0i64 { return 0i64 }
+  return 1i64
+}
+
+// Matches a strict SemVer 2.0.0 string against a range expression (^, ~, >=, <=, >, <, =, *, ||).
+export fn semver_satisfies(ver: str, range: str) -> i64 {
+  tether ver as vp, vn {
+    let v: SemVer = sv_parse_slice(vp, vn, 0u64, vn)
+    if v.valid == 0i64 { return 0i64 }
+    tether range as rp, rn {
+      if rn == 0u64 { return 0i64 }
+      let mut pos: u64 = 0u64
+      while pos < rn {
+        let mut br_end: u64 = pos
+        while br_end < rn {
+          if br_end + 1u64 < rn && ptr_get8(rp, br_end, rn) == 124i64 && ptr_get8(rp, br_end + 1u64, rn) == 124i64 {
+            break
+          }
+          br_end = br_end + 1u64
+        }
+        if sv_match_clause(vp, vn, v, rp, rn, pos, br_end) != 0i64 {
+          return 1i64
+        }
+        pos = if br_end + 1u64 < rn { br_end + 2u64 } else { rn }
+      }
+    }
+  }
+  return 0i64
+}
+
+fn sv_write_u64_digits(buf: Handle, off: u64, val: i64) -> u64 {
+  if val == 0i64 {
+    r6_set8(buf, off, 48i64)
+    return off + 1u64
+  }
+  let tmp: Handle = r6_alloc(24u64)
+  let mut v: i64 = val
+  let mut n: u64 = 0u64
+  while v > 0i64 {
+    r6_set8(tmp, n, 48i64 + (v % 10i64))
+    v = v / 10i64
+    n = n + 1u64
+  }
+  let mut i: u64 = 0u64
+  while i < n {
+    r6_set8(buf, off + i, r6_get8(tmp, n - 1u64 - i))
+    i = i + 1u64
+  }
+  r6_free(tmp)
+  return off + n
+}
+
+fn sv_format_triple(maj: i64, min: i64, pat: i64) -> String {
+  let tmp: Handle = r6_alloc(64u64)
+  let mut p: u64 = 0u64
+  p = sv_write_u64_digits(tmp, p, maj)
+  r6_set8(tmp, p, 46i64) p = p + 1u64
+  p = sv_write_u64_digits(tmp, p, min)
+  r6_set8(tmp, p, 46i64) p = p + 1u64
+  p = sv_write_u64_digits(tmp, p, pat)
+  let out: Handle = r6_alloc(p)
+  let mut i: u64 = 0u64
+  while i < p {
+    r6_set8(out, i, r6_get8(tmp, i))
+    i = i + 1u64
+  }
+  r6_free(tmp)
+  return out
+}
+
+export fn semver_bump_major(s: str) -> String {
+  let v: SemVer = semver_parse(s)
+  if v.valid == 0i64 { return r6_alloc(0u64) }
+  return sv_format_triple(v.major + 1i64, 0i64, 0i64)
+}
+
+export fn semver_bump_minor(s: str) -> String {
+  let v: SemVer = semver_parse(s)
+  if v.valid == 0i64 { return r6_alloc(0u64) }
+  return sv_format_triple(v.major, v.minor + 1i64, 0i64)
+}
+
+export fn semver_bump_patch(s: str) -> String {
+  let v: SemVer = semver_parse(s)
+  if v.valid == 0i64 { return r6_alloc(0u64) }
+  return sv_format_triple(v.major, v.minor, v.patch + 1i64)
+}

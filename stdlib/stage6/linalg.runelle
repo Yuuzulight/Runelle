@@ -1,0 +1,682 @@
+module s6_linalg
+
+// Runelle Stage-6 Linear Algebra Library (v2f64 SIMD)
+// Row-major f64 matrices stored in generational vheap Handles (rows * cols * 8 bytes).
+// Provides transpose, matmul, matvec, LU solve (partial pivoting), determinant,
+// Gauss-Jordan inverse, Cholesky (A = L * L^T), and Modified Gram-Schmidt QR (A = Q * R).
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+
+const LA_EPS: f64 = 1.0e-14
+
+fn la_abs(x: f64) -> f64 {
+  return if x < 0.0 { -x } else { x }
+}
+
+// Matrix transpose: out[cols x rows] = A[rows x cols]^T.
+export fn linalg_transpose(a: Handle, out: Handle, rows: i64, cols: i64) -> i64 {
+  if rows <= 0i64 || cols <= 0i64 {
+    return -1i64
+  }
+  let ur: u64 = u64(rows)
+  let uc: u64 = u64(cols)
+  tether a as pa, na {
+    tether out as po, no {
+      let cap_a: u64 = na / 8u64
+      let cap_o: u64 = no / 8u64
+      geis ur * uc <= cap_a
+      geis ur * uc <= cap_o
+      let mut r: u64 = 0u64
+      while r < ur {
+        let a_row: u64 = r * uc
+        let mut c: u64 = 0u64
+        while c < uc {
+          ptr_setf64(po, c * ur + r, cap_o, ptr_getf64(pa, a_row + c, cap_a))
+          c = c + 1u64
+        }
+        r = r + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+// Row-major matrix-vector product y[rows] = A[rows x cols] * x[cols] (v2f64 SIMD).
+export fn linalg_matvec(a: Handle, x: Handle, out: Handle, rows: i64, cols: i64) -> i64 {
+  if rows <= 0i64 || cols <= 0i64 {
+    return -1i64
+  }
+  let ur: u64 = u64(rows)
+  let uc: u64 = u64(cols)
+  tether a as pa, na {
+    tether x as px, nx {
+      tether out as po, no {
+        let cap_a: u64 = na / 8u64
+        let cap_x: u64 = nx / 8u64
+        let cap_o: u64 = no / 8u64
+        geis ur * uc <= cap_a
+        geis uc <= cap_x
+        geis ur <= cap_o
+        let mut r: u64 = 0u64
+        while r < ur {
+          let row_off: u64 = r * uc
+          let mut acc: v2f64 = v2f64_splat(0.0)
+          let mut c: u64 = 0u64
+          while c + 2u64 <= uc {
+            let va: v2f64 = v2f64_make(ptr_getf64(pa, row_off + c, cap_a), ptr_getf64(pa, row_off + c + 1u64, cap_a))
+            let vx: v2f64 = v2f64_make(ptr_getf64(px, c, cap_x), ptr_getf64(px, c + 1u64, cap_x))
+            acc = acc + va * vx
+            c = c + 2u64
+          }
+          let mut sum: f64 = v2f64_hsum(acc)
+          while c < uc {
+            sum = sum + ptr_getf64(pa, row_off + c, cap_a) * ptr_getf64(px, c, cap_x)
+            c = c + 1u64
+          }
+          ptr_setf64(po, r, cap_o, sum)
+          r = r + 1u64
+        }
+      }
+    }
+  }
+  return 0i64
+}
+
+// Row-major matrix multiply out[m x n] = A[m x k] * B[k x n] (i-p-j v2f64 SIMD).
+export fn linalg_matmul(a: Handle, b: Handle, out: Handle, m: i64, n: i64, k: i64) -> i64 {
+  if m <= 0i64 || n <= 0i64 || k <= 0i64 {
+    return -1i64
+  }
+  let um: u64 = u64(m)
+  let un: u64 = u64(n)
+  let uk: u64 = u64(k)
+  tether a as pa, na {
+    tether b as pb, nb {
+      tether out as po, no {
+        let cap_a: u64 = na / 8u64
+        let cap_b: u64 = nb / 8u64
+        let cap_o: u64 = no / 8u64
+        geis um * uk <= cap_a
+        geis uk * un <= cap_b
+        geis um * un <= cap_o
+        let total: u64 = um * un
+        let mut zi: u64 = 0u64
+        while zi < total {
+          ptr_setf64(po, zi, cap_o, 0.0)
+          zi = zi + 1u64
+        }
+        let mut i: u64 = 0u64
+        while i < um {
+          let a_row: u64 = i * uk
+          let o_row: u64 = i * un
+          let mut p: u64 = 0u64
+          while p < uk {
+            let a_ip: f64 = ptr_getf64(pa, a_row + p, cap_a)
+            let va: v2f64 = v2f64_splat(a_ip)
+            let b_row: u64 = p * un
+            let mut j: u64 = 0u64
+            while j + 2u64 <= un {
+              let vb: v2f64 = v2f64_make(ptr_getf64(pb, b_row + j, cap_b), ptr_getf64(pb, b_row + j + 1u64, cap_b))
+              let vo: v2f64 = v2f64_make(ptr_getf64(po, o_row + j, cap_o), ptr_getf64(po, o_row + j + 1u64, cap_o))
+              let vr: v2f64 = vo + va * vb
+              ptr_setf64(po, o_row + j, cap_o, v2f64_lo(vr))
+              ptr_setf64(po, o_row + j + 1u64, cap_o, v2f64_hi(vr))
+              j = j + 2u64
+            }
+            while j < un {
+              ptr_setf64(po, o_row + j, cap_o, ptr_getf64(po, o_row + j, cap_o) + a_ip * ptr_getf64(pb, b_row + j, cap_b))
+              j = j + 1u64
+            }
+            p = p + 1u64
+          }
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return 0i64
+}
+
+// Solve linear system A * x = b (n x n) via LU elimination with partial pivoting (v2f64 SIMD).
+// Does not modify A or b. Returns 0 on success, -1 if singular or invalid n.
+export fn linalg_lu_solve(a: Handle, b: Handle, x: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  let nn: u64 = un * un
+  let lu: Handle = r6_alloc(nn * 8u64)
+  let rhs: Handle = r6_alloc(un * 8u64)
+  let mut status: i64 = 0i64
+
+  tether a as pa, na {
+    tether b as pb, nb {
+      tether x as px, nx {
+        tether lu as plu, nlu {
+          tether rhs as prhs, nrhs {
+            let cap_a: u64 = na / 8u64
+            let cap_b: u64 = nb / 8u64
+            let cap_x: u64 = nx / 8u64
+            let cap_lu: u64 = nlu / 8u64
+            let cap_rhs: u64 = nrhs / 8u64
+            geis nn <= cap_a
+            geis un <= cap_b
+            geis un <= cap_x
+
+            // Copy A -> lu and b -> rhs
+            let mut ci: u64 = 0u64
+            while ci < nn {
+              ptr_setf64(plu, ci, cap_lu, ptr_getf64(pa, ci, cap_a))
+              ci = ci + 1u64
+            }
+            ci = 0u64
+            while ci < un {
+              ptr_setf64(prhs, ci, cap_rhs, ptr_getf64(pb, ci, cap_b))
+              ci = ci + 1u64
+            }
+
+            // Forward elimination with partial pivoting
+            let mut k: u64 = 0u64
+            while k < un && status == 0i64 {
+              let mut piv: u64 = k
+              let mut max_v: f64 = la_abs(ptr_getf64(plu, k * un + k, cap_lu))
+              let mut r: u64 = k + 1u64
+              while r < un {
+                let av: f64 = la_abs(ptr_getf64(plu, r * un + k, cap_lu))
+                if av > max_v {
+                  max_v = av
+                  piv = r
+                }
+                r = r + 1u64
+              }
+              if max_v < LA_EPS {
+                status = -1i64
+              } else {
+                if piv != k {
+                  let rk: u64 = k * un
+                  let rp: u64 = piv * un
+                  let mut c: u64 = k
+                  while c < un {
+                    let tmp: f64 = ptr_getf64(plu, rk + c, cap_lu)
+                    ptr_setf64(plu, rk + c, cap_lu, ptr_getf64(plu, rp + c, cap_lu))
+                    ptr_setf64(plu, rp + c, cap_lu, tmp)
+                    c = c + 1u64
+                  }
+                  let tb: f64 = ptr_getf64(prhs, k, cap_rhs)
+                  ptr_setf64(prhs, k, cap_rhs, ptr_getf64(prhs, piv, cap_rhs))
+                  ptr_setf64(prhs, piv, cap_rhs, tb)
+                }
+
+                let diag: f64 = ptr_getf64(plu, k * un + k, cap_lu)
+                let k_row: u64 = k * un
+                let rhs_k: f64 = ptr_getf64(prhs, k, cap_rhs)
+                let mut i: u64 = k + 1u64
+                while i < un {
+                  let i_row: u64 = i * un
+                  let factor: f64 = ptr_getf64(plu, i_row + k, cap_lu) / diag
+                  ptr_setf64(plu, i_row + k, cap_lu, 0.0)
+                  let vf: v2f64 = v2f64_splat(factor)
+                  let mut j: u64 = k + 1u64
+                  while j + 2u64 <= un {
+                    let vi: v2f64 = v2f64_make(ptr_getf64(plu, i_row + j, cap_lu), ptr_getf64(plu, i_row + j + 1u64, cap_lu))
+                    let vk: v2f64 = v2f64_make(ptr_getf64(plu, k_row + j, cap_lu), ptr_getf64(plu, k_row + j + 1u64, cap_lu))
+                    let vr: v2f64 = vi - vf * vk
+                    ptr_setf64(plu, i_row + j, cap_lu, v2f64_lo(vr))
+                    ptr_setf64(plu, i_row + j + 1u64, cap_lu, v2f64_hi(vr))
+                    j = j + 2u64
+                  }
+                  while j < un {
+                    ptr_setf64(plu, i_row + j, cap_lu, ptr_getf64(plu, i_row + j, cap_lu) - factor * ptr_getf64(plu, k_row + j, cap_lu))
+                    j = j + 1u64
+                  }
+                  ptr_setf64(prhs, i, cap_rhs, ptr_getf64(prhs, i, cap_rhs) - factor * rhs_k)
+                  i = i + 1u64
+                }
+              }
+              k = k + 1u64
+            }
+
+            // Back substitution
+            if status == 0i64 {
+              let mut bi: i64 = n - 1i64
+              while bi >= 0i64 {
+                let ui: u64 = u64(bi)
+                let i_row: u64 = ui * un
+                let mut acc: v2f64 = v2f64_splat(0.0)
+                let mut j: u64 = ui + 1u64
+                while j + 2u64 <= un {
+                  let vl: v2f64 = v2f64_make(ptr_getf64(plu, i_row + j, cap_lu), ptr_getf64(plu, i_row + j + 1u64, cap_lu))
+                  let vx: v2f64 = v2f64_make(ptr_getf64(px, j, cap_x), ptr_getf64(px, j + 1u64, cap_x))
+                  acc = acc + vl * vx
+                  j = j + 2u64
+                }
+                let mut sum: f64 = v2f64_hsum(acc)
+                while j < un {
+                  sum = sum + ptr_getf64(plu, i_row + j, cap_lu) * ptr_getf64(px, j, cap_x)
+                  j = j + 1u64
+                }
+                let xi: f64 = (ptr_getf64(prhs, ui, cap_rhs) - sum) / ptr_getf64(plu, i_row + ui, cap_lu)
+                ptr_setf64(px, ui, cap_x, xi)
+                bi = bi - 1i64
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  r6_free(lu)
+  r6_free(rhs)
+  return status
+}
+
+// Determinant of n x n matrix A via partial-pivoted LU elimination.
+export fn linalg_det(a: Handle, n: i64) -> f64 {
+  if n <= 0i64 {
+    return 0.0
+  }
+  let un: u64 = u64(n)
+  let nn: u64 = un * un
+  let lu: Handle = r6_alloc(nn * 8u64)
+  let mut det: f64 = 1.0
+
+  tether a as pa, na {
+    tether lu as plu, nlu {
+      let cap_a: u64 = na / 8u64
+      let cap_lu: u64 = nlu / 8u64
+      geis nn <= cap_a
+      let mut ci: u64 = 0u64
+      while ci < nn {
+        ptr_setf64(plu, ci, cap_lu, ptr_getf64(pa, ci, cap_a))
+        ci = ci + 1u64
+      }
+
+      let mut singular: i64 = 0i64
+      let mut k: u64 = 0u64
+      while k < un && singular == 0i64 {
+        let mut piv: u64 = k
+        let mut max_v: f64 = la_abs(ptr_getf64(plu, k * un + k, cap_lu))
+        let mut r: u64 = k + 1u64
+        while r < un {
+          let av: f64 = la_abs(ptr_getf64(plu, r * un + k, cap_lu))
+          if av > max_v {
+            max_v = av
+            piv = r
+          }
+          r = r + 1u64
+        }
+        if max_v < LA_EPS {
+          det = 0.0
+          singular = 1i64
+        } else {
+          if piv != k {
+            det = -det
+            let rk: u64 = k * un
+            let rp: u64 = piv * un
+            let mut c: u64 = k
+            while c < un {
+              let tmp: f64 = ptr_getf64(plu, rk + c, cap_lu)
+              ptr_setf64(plu, rk + c, cap_lu, ptr_getf64(plu, rp + c, cap_lu))
+              ptr_setf64(plu, rp + c, cap_lu, tmp)
+              c = c + 1u64
+            }
+          }
+          let diag: f64 = ptr_getf64(plu, k * un + k, cap_lu)
+          det = det * diag
+          let k_row: u64 = k * un
+          let mut i: u64 = k + 1u64
+          while i < un {
+            let i_row: u64 = i * un
+            let factor: f64 = ptr_getf64(plu, i_row + k, cap_lu) / diag
+            let vf: v2f64 = v2f64_splat(factor)
+            let mut j: u64 = k + 1u64
+            while j + 2u64 <= un {
+              let vi: v2f64 = v2f64_make(ptr_getf64(plu, i_row + j, cap_lu), ptr_getf64(plu, i_row + j + 1u64, cap_lu))
+              let vk: v2f64 = v2f64_make(ptr_getf64(plu, k_row + j, cap_lu), ptr_getf64(plu, k_row + j + 1u64, cap_lu))
+              let vr: v2f64 = vi - vf * vk
+              ptr_setf64(plu, i_row + j, cap_lu, v2f64_lo(vr))
+              ptr_setf64(plu, i_row + j + 1u64, cap_lu, v2f64_hi(vr))
+              j = j + 2u64
+            }
+            while j < un {
+              ptr_setf64(plu, i_row + j, cap_lu, ptr_getf64(plu, i_row + j, cap_lu) - factor * ptr_getf64(plu, k_row + j, cap_lu))
+              j = j + 1u64
+            }
+            i = i + 1u64
+          }
+        }
+        k = k + 1u64
+      }
+    }
+  }
+
+  r6_free(lu)
+  return det
+}
+
+// Matrix inverse out = A^(-1) (n x n) via Gauss-Jordan with partial pivoting (v2f64 SIMD).
+// Returns 0 on success, -1 if singular or invalid n.
+export fn linalg_inv(a: Handle, out: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  let nn: u64 = un * un
+  let work: Handle = r6_alloc(nn * 8u64)
+  let mut status: i64 = 0i64
+
+  tether a as pa, na {
+    tether out as po, no {
+      tether work as pw, nw {
+        let cap_a: u64 = na / 8u64
+        let cap_o: u64 = no / 8u64
+        let cap_w: u64 = nw / 8u64
+        geis nn <= cap_a
+        geis nn <= cap_o
+
+        // Copy A -> work and initialize out = I_n
+        let mut ci: u64 = 0u64
+        while ci < nn {
+          ptr_setf64(pw, ci, cap_w, ptr_getf64(pa, ci, cap_a))
+          ptr_setf64(po, ci, cap_o, 0.0)
+          ci = ci + 1u64
+        }
+        let mut di: u64 = 0u64
+        while di < un {
+          ptr_setf64(po, di * un + di, cap_o, 1.0)
+          di = di + 1u64
+        }
+
+        let mut col: u64 = 0u64
+        while col < un && status == 0i64 {
+          let mut piv: u64 = col
+          let mut max_v: f64 = la_abs(ptr_getf64(pw, col * un + col, cap_w))
+          let mut r: u64 = col + 1u64
+          while r < un {
+            let av: f64 = la_abs(ptr_getf64(pw, r * un + col, cap_w))
+            if av > max_v {
+              max_v = av
+              piv = r
+            }
+            r = r + 1u64
+          }
+          if max_v < LA_EPS {
+            status = -1i64
+          } else {
+            let c_row: u64 = col * un
+            if piv != col {
+              let p_row: u64 = piv * un
+              let mut j: u64 = 0u64
+              while j < un {
+                let tw: f64 = ptr_getf64(pw, c_row + j, cap_w)
+                ptr_setf64(pw, c_row + j, cap_w, ptr_getf64(pw, p_row + j, cap_w))
+                ptr_setf64(pw, p_row + j, cap_w, tw)
+                let to: f64 = ptr_getf64(po, c_row + j, cap_o)
+                ptr_setf64(po, c_row + j, cap_o, ptr_getf64(po, p_row + j, cap_o))
+                ptr_setf64(po, p_row + j, cap_o, to)
+                j = j + 1u64
+              }
+            }
+
+            let inv_diag: f64 = 1.0 / ptr_getf64(pw, c_row + col, cap_w)
+            let vinv: v2f64 = v2f64_splat(inv_diag)
+            let mut j: u64 = 0u64
+            while j + 2u64 <= un {
+              let vw: v2f64 = v2f64_make(ptr_getf64(pw, c_row + j, cap_w), ptr_getf64(pw, c_row + j + 1u64, cap_w)) * vinv
+              ptr_setf64(pw, c_row + j, cap_w, v2f64_lo(vw))
+              ptr_setf64(pw, c_row + j + 1u64, cap_w, v2f64_hi(vw))
+              let vo: v2f64 = v2f64_make(ptr_getf64(po, c_row + j, cap_o), ptr_getf64(po, c_row + j + 1u64, cap_o)) * vinv
+              ptr_setf64(po, c_row + j, cap_o, v2f64_lo(vo))
+              ptr_setf64(po, c_row + j + 1u64, cap_o, v2f64_hi(vo))
+              j = j + 2u64
+            }
+            while j < un {
+              ptr_setf64(pw, c_row + j, cap_w, ptr_getf64(pw, c_row + j, cap_w) * inv_diag)
+              ptr_setf64(po, c_row + j, cap_o, ptr_getf64(po, c_row + j, cap_o) * inv_diag)
+              j = j + 1u64
+            }
+
+            let mut row: u64 = 0u64
+            while row < un {
+              if row != col {
+                let r_row: u64 = row * un
+                let factor: f64 = ptr_getf64(pw, r_row + col, cap_w)
+                if factor != 0.0 {
+                  let vf: v2f64 = v2f64_splat(factor)
+                  let mut jj: u64 = 0u64
+                  while jj + 2u64 <= un {
+                    let wr: v2f64 = v2f64_make(ptr_getf64(pw, r_row + jj, cap_w), ptr_getf64(pw, r_row + jj + 1u64, cap_w))
+                    let wc: v2f64 = v2f64_make(ptr_getf64(pw, c_row + jj, cap_w), ptr_getf64(pw, c_row + jj + 1u64, cap_w))
+                    let wn: v2f64 = wr - vf * wc
+                    ptr_setf64(pw, r_row + jj, cap_w, v2f64_lo(wn))
+                    ptr_setf64(pw, r_row + jj + 1u64, cap_w, v2f64_hi(wn))
+
+                    let orv: v2f64 = v2f64_make(ptr_getf64(po, r_row + jj, cap_o), ptr_getf64(po, r_row + jj + 1u64, cap_o))
+                    let ocv: v2f64 = v2f64_make(ptr_getf64(po, c_row + jj, cap_o), ptr_getf64(po, c_row + jj + 1u64, cap_o))
+                    let onv: v2f64 = orv - vf * ocv
+                    ptr_setf64(po, r_row + jj, cap_o, v2f64_lo(onv))
+                    ptr_setf64(po, r_row + jj + 1u64, cap_o, v2f64_hi(onv))
+                    jj = jj + 2u64
+                  }
+                  while jj < un {
+                    ptr_setf64(pw, r_row + jj, cap_w, ptr_getf64(pw, r_row + jj, cap_w) - factor * ptr_getf64(pw, c_row + jj, cap_w))
+                    ptr_setf64(po, r_row + jj, cap_o, ptr_getf64(po, r_row + jj, cap_o) - factor * ptr_getf64(po, c_row + jj, cap_o))
+                    jj = jj + 1u64
+                  }
+                }
+              }
+              row = row + 1u64
+            }
+          }
+          col = col + 1u64
+        }
+      }
+    }
+  }
+
+  r6_free(work)
+  return status
+}
+
+// Cholesky decomposition A = L * L^T for symmetric positive-definite n x n matrix A (v2f64 SIMD).
+// Writes lower-triangular L into out_l. Returns 0 on success, -1 if not SPD.
+export fn linalg_cholesky(a: Handle, out_l: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  let nn: u64 = un * un
+  let mut status: i64 = 0i64
+
+  tether a as pa, na {
+    tether out_l as pl, nl {
+      let cap_a: u64 = na / 8u64
+      let cap_l: u64 = nl / 8u64
+      geis nn <= cap_a
+      geis nn <= cap_l
+
+      let mut zi: u64 = 0u64
+      while zi < nn {
+        ptr_setf64(pl, zi, cap_l, 0.0)
+        zi = zi + 1u64
+      }
+
+      let mut i: u64 = 0u64
+      while i < un && status == 0i64 {
+        let i_row: u64 = i * un
+        let mut j: u64 = 0u64
+        while j <= i && status == 0i64 {
+          let j_row: u64 = j * un
+          let mut acc: v2f64 = v2f64_splat(0.0)
+          let mut k: u64 = 0u64
+          while k + 2u64 <= j {
+            let vi: v2f64 = v2f64_make(ptr_getf64(pl, i_row + k, cap_l), ptr_getf64(pl, i_row + k + 1u64, cap_l))
+            let vj: v2f64 = v2f64_make(ptr_getf64(pl, j_row + k, cap_l), ptr_getf64(pl, j_row + k + 1u64, cap_l))
+            acc = acc + vi * vj
+            k = k + 2u64
+          }
+          let mut sum: f64 = v2f64_hsum(acc)
+          while k < j {
+            sum = sum + ptr_getf64(pl, i_row + k, cap_l) * ptr_getf64(pl, j_row + k, cap_l)
+            k = k + 1u64
+          }
+
+          if i == j {
+            let diag: f64 = ptr_getf64(pa, i_row + i, cap_a) - sum
+            if diag <= 0.0 {
+              status = -1i64
+            } else {
+              ptr_setf64(pl, i_row + i, cap_l, sqrt(diag))
+            }
+          } else {
+            let ljj: f64 = ptr_getf64(pl, j_row + j, cap_l)
+            ptr_setf64(pl, i_row + j, cap_l, (ptr_getf64(pa, i_row + j, cap_a) - sum) / ljj)
+          }
+          j = j + 1u64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return status
+}
+
+// Thin Modified Gram-Schmidt QR decomposition: A[m x n] = Q[m x n] * R[n x n] (m >= n > 0).
+// Operates on transposed column-contiguous buffer using 2-wide v2f64 SIMD.
+// Returns 0 on success, -1 if rank-deficient or invalid dimensions.
+export fn linalg_qr(a: Handle, out_q: Handle, out_r: Handle, m: i64, n: i64) -> i64 {
+  if m <= 0i64 || n <= 0i64 || m < n {
+    return -1i64
+  }
+  let um: u64 = u64(m)
+  let un: u64 = u64(n)
+  let qt: Handle = r6_alloc(un * um * 8u64)
+  let mut status: i64 = 0i64
+
+  tether a as pa, na {
+    tether out_q as pq, nq {
+      tether out_r as pr, nr {
+        tether qt as pqt, nqt {
+          let cap_a: u64 = na / 8u64
+          let cap_q: u64 = nq / 8u64
+          let cap_r: u64 = nr / 8u64
+          let cap_qt: u64 = nqt / 8u64
+          geis um * un <= cap_a
+          geis um * un <= cap_q
+          geis un * un <= cap_r
+
+          // Zero R and transpose A -> qt[n x m] so columns are contiguous
+          let nn: u64 = un * un
+          let mut zi: u64 = 0u64
+          while zi < nn {
+            ptr_setf64(pr, zi, cap_r, 0.0)
+            zi = zi + 1u64
+          }
+          let mut r: u64 = 0u64
+          while r < um {
+            let a_row: u64 = r * un
+            let mut c: u64 = 0u64
+            while c < un {
+              ptr_setf64(pqt, c * um + r, cap_qt, ptr_getf64(pa, a_row + c, cap_a))
+              c = c + 1u64
+            }
+            r = r + 1u64
+          }
+
+          // Modified Gram-Schmidt with v2f64 SIMD inner products & axpy
+          let mut j: u64 = 0u64
+          while j < un && status == 0i64 {
+            let j_off: u64 = j * um
+            let mut acc_n: v2f64 = v2f64_splat(0.0)
+            let mut i: u64 = 0u64
+            while i + 2u64 <= um {
+              let v: v2f64 = v2f64_make(ptr_getf64(pqt, j_off + i, cap_qt), ptr_getf64(pqt, j_off + i + 1u64, cap_qt))
+              acc_n = acc_n + v * v
+              i = i + 2u64
+            }
+            let mut nsq: f64 = v2f64_hsum(acc_n)
+            while i < um {
+              let x: f64 = ptr_getf64(pqt, j_off + i, cap_qt)
+              nsq = nsq + x * x
+              i = i + 1u64
+            }
+            let rjj: f64 = sqrt(nsq)
+            if rjj < LA_EPS {
+              status = -1i64
+            } else {
+              ptr_setf64(pr, j * un + j, cap_r, rjj)
+              let inv_r: f64 = 1.0 / rjj
+              let vinv: v2f64 = v2f64_splat(inv_r)
+              i = 0u64
+              while i + 2u64 <= um {
+                let v: v2f64 = v2f64_make(ptr_getf64(pqt, j_off + i, cap_qt), ptr_getf64(pqt, j_off + i + 1u64, cap_qt)) * vinv
+                ptr_setf64(pqt, j_off + i, cap_qt, v2f64_lo(v))
+                ptr_setf64(pqt, j_off + i + 1u64, cap_qt, v2f64_hi(v))
+                i = i + 2u64
+              }
+              while i < um {
+                ptr_setf64(pqt, j_off + i, cap_qt, ptr_getf64(pqt, j_off + i, cap_qt) * inv_r)
+                i = i + 1u64
+              }
+
+              let mut k: u64 = j + 1u64
+              while k < un {
+                let k_off: u64 = k * um
+                let mut acc_d: v2f64 = v2f64_splat(0.0)
+                i = 0u64
+                while i + 2u64 <= um {
+                  let vj: v2f64 = v2f64_make(ptr_getf64(pqt, j_off + i, cap_qt), ptr_getf64(pqt, j_off + i + 1u64, cap_qt))
+                  let vk: v2f64 = v2f64_make(ptr_getf64(pqt, k_off + i, cap_qt), ptr_getf64(pqt, k_off + i + 1u64, cap_qt))
+                  acc_d = acc_d + vj * vk
+                  i = i + 2u64
+                }
+                let mut rjk: f64 = v2f64_hsum(acc_d)
+                while i < um {
+                  rjk = rjk + ptr_getf64(pqt, j_off + i, cap_qt) * ptr_getf64(pqt, k_off + i, cap_qt)
+                  i = i + 1u64
+                }
+                ptr_setf64(pr, j * un + k, cap_r, rjk)
+
+                let vrjk: v2f64 = v2f64_splat(rjk)
+                i = 0u64
+                while i + 2u64 <= um {
+                  let vj: v2f64 = v2f64_make(ptr_getf64(pqt, j_off + i, cap_qt), ptr_getf64(pqt, j_off + i + 1u64, cap_qt))
+                  let vk: v2f64 = v2f64_make(ptr_getf64(pqt, k_off + i, cap_qt), ptr_getf64(pqt, k_off + i + 1u64, cap_qt))
+                  let vn: v2f64 = vk - vrjk * vj
+                  ptr_setf64(pqt, k_off + i, cap_qt, v2f64_lo(vn))
+                  ptr_setf64(pqt, k_off + i + 1u64, cap_qt, v2f64_hi(vn))
+                  i = i + 2u64
+                }
+                while i < um {
+                  ptr_setf64(pqt, k_off + i, cap_qt, ptr_getf64(pqt, k_off + i, cap_qt) - rjk * ptr_getf64(pqt, j_off + i, cap_qt))
+                  i = i + 1u64
+                }
+                k = k + 1u64
+              }
+            }
+            j = j + 1u64
+          }
+
+          // Transpose qt[n x m] -> out_q[m x n]
+          if status == 0i64 {
+            r = 0u64
+            while r < um {
+              let q_row: u64 = r * un
+              let mut c: u64 = 0u64
+              while c < un {
+                ptr_setf64(pq, q_row + c, cap_q, ptr_getf64(pqt, c * um + r, cap_qt))
+                c = c + 1u64
+              }
+              r = r + 1u64
+            }
+          }
+        }
+      }
+    }
+  }
+
+  r6_free(qt)
+  return status
+}

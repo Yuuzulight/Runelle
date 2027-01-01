@@ -1,0 +1,931 @@
+// Runelle 2.0 (Stage-6) Stdlib: Embeddable Pratt Parser, Bytecode Compiler & Stack VM
+module s6_expr
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_str_eq(a: str, b: str) -> i64
+
+// 4-field sret ABI evaluation result
+export struct ExprResult {
+  ok: i64,
+  value: i64,
+  err_code: i64,
+  err_pos: u64,
+}
+
+// Bytecode opcodes (each instruction is 2 x i64 = 16 bytes: [op, arg])
+const OP_PUSH_IMM: i64 = 1
+const OP_LOAD_VAR: i64 = 2
+const OP_STORE_LOCAL: i64 = 3
+const OP_LOAD_LOCAL: i64 = 4
+const OP_NEG: i64 = 5
+const OP_NOT: i64 = 6
+const OP_ADD: i64 = 7
+const OP_SUB: i64 = 8
+const OP_MUL: i64 = 9
+const OP_DIV: i64 = 10
+const OP_MOD: i64 = 11
+const OP_EQ: i64 = 12
+const OP_NE: i64 = 13
+const OP_LT: i64 = 14
+const OP_LE: i64 = 15
+const OP_GT: i64 = 16
+const OP_GE: i64 = 17
+const OP_JMP: i64 = 18
+const OP_JMP_IF_FALSE: i64 = 19
+const OP_JMP_IF_FALSE_KEEP: i64 = 20
+const OP_JMP_IF_TRUE_KEEP: i64 = 21
+const OP_HALT: i64 = 22
+
+// Token kinds (internal Pratt scanner)
+const TK_EOF: i64 = 0
+const TK_INT: i64 = 1
+const TK_IDENT: i64 = 2
+const TK_IF: i64 = 3
+const TK_THEN: i64 = 4
+const TK_ELSE: i64 = 5
+const TK_LET: i64 = 6
+const TK_TRUE: i64 = 7
+const TK_FALSE: i64 = 8
+const TK_LPAREN: i64 = 10
+const TK_RPAREN: i64 = 11
+const TK_LBRACE: i64 = 12
+const TK_RBRACE: i64 = 13
+const TK_SEMI: i64 = 14
+const TK_ASSIGN: i64 = 15
+const TK_PLUS: i64 = 20
+const TK_MINUS: i64 = 21
+const TK_STAR: i64 = 22
+const TK_SLASH: i64 = 23
+const TK_PERCENT: i64 = 24
+const TK_BANG: i64 = 25
+const TK_EQEQ: i64 = 30
+const TK_NEQ: i64 = 31
+const TK_LT: i64 = 32
+const TK_LE: i64 = 33
+const TK_GT: i64 = 34
+const TK_GE: i64 = 35
+const TK_ANDAND: i64 = 36
+const TK_OROR: i64 = 37
+const TK_BAD: i64 = 99
+
+// Error codes
+const E_SYNTAX: i64 = 101
+const E_UNEXPECTED_TOK: i64 = 102
+const E_EXPECT_CLOSE: i64 = 103
+const E_DIV_ZERO: i64 = 201
+const E_UNDEF_VAR: i64 = 202
+const E_STACK_ERR: i64 = 203
+const E_STEP_BUDGET: i64 = 204
+
+fn ex_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 { return 1i64 }
+  return 0i64
+}
+
+fn ex_is_alpha(c: i64) -> i64 {
+  if (c >= 65i64 && c <= 90i64) || (c >= 97i64 && c <= 122i64) || c == 95i64 { return 1i64 }
+  return 0i64
+}
+
+fn ex_is_digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  return 0i64
+}
+
+fn ex_clone_slice(src: str, st: u64, slen: u64) -> String {
+  let out: Handle = r6_alloc(slen)
+  if slen == 0u64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, i, dn, ptr_get8(sp, st + i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// --- Variable Environment: header 24B [0]=cnt, [1]=cap, [2]=entries_h (2 i64/entry: name_h, val) ---
+
+export fn expr_env_new() -> Handle {
+  let env: Handle = r6_alloc(24u64)
+  let entries: Handle = r6_alloc(16u64 * 16u64)
+  tether env as ep, en {
+    let slots: u64 = en / 8u64
+    ptr_set64(ep, 0u64, slots, 0i64)
+    ptr_set64(ep, 1u64, slots, 16i64)
+    ptr_set64(ep, 2u64, slots, i64(u64(entries)))
+  }
+  return env
+}
+
+export fn expr_env_free(env: Handle) -> i64 {
+  if u64(env) == 0u64 { return 0i64 }
+  let mut cnt: u64 = 0u64
+  let mut ent_u: u64 = 0u64
+  tether env as ep, en {
+    let slots: u64 = en / 8u64
+    cnt = u64(ptr_get64(ep, 0u64, slots))
+    ent_u = u64(ptr_get64(ep, 2u64, slots))
+  }
+  let ent_h: Handle = Handle(ent_u)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let mut name_u: u64 = 0u64
+    tether ent_h as tp, tn {
+      name_u = u64(ptr_get64(tp, i * 2u64, tn / 8u64))
+    }
+    if name_u != 0u64 { r6_free(Handle(name_u)) }
+    i = i + 1u64
+  }
+  if ent_u != 0u64 { r6_free(ent_h) }
+  r6_free(env)
+  return 0i64
+}
+
+export fn expr_env_set(env: Handle, name: str, val: i64) -> i64 {
+  let mut cnt: u64 = 0u64
+  let mut cap: u64 = 0u64
+  let mut ent_u: u64 = 0u64
+  tether env as ep, en {
+    let slots: u64 = en / 8u64
+    cnt = u64(ptr_get64(ep, 0u64, slots))
+    cap = u64(ptr_get64(ep, 1u64, slots))
+    ent_u = u64(ptr_get64(ep, 2u64, slots))
+  }
+  let mut ent_h: Handle = Handle(ent_u)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let mut existing_u: u64 = 0u64
+    tether ent_h as tp, tn {
+      existing_u = u64(ptr_get64(tp, i * 2u64, tn / 8u64))
+    }
+    if existing_u != 0u64 && r6_str_eq(Handle(existing_u), name) != 0i64 {
+      tether ent_h as tp, tn {
+        ptr_set64(tp, i * 2u64 + 1u64, tn / 8u64, val)
+      }
+      return 0i64
+    }
+    i = i + 1u64
+  }
+  if cnt >= cap {
+    let ncap: u64 = cap * 2u64
+    ent_h = r6_realloc(ent_h, ncap * 16u64)
+    tether env as ep, en {
+      let slots: u64 = en / 8u64
+      ptr_set64(ep, 1u64, slots, i64(ncap))
+      ptr_set64(ep, 2u64, slots, i64(u64(ent_h)))
+    }
+  }
+  let nclone: String = ex_clone_slice(name, 0u64, r6_len(name))
+  tether ent_h as tp, tn {
+    let slots: u64 = tn / 8u64
+    ptr_set64(tp, cnt * 2u64, slots, i64(u64(nclone)))
+    ptr_set64(tp, cnt * 2u64 + 1u64, slots, val)
+  }
+  tether env as ep, en {
+    ptr_set64(ep, 0u64, en / 8u64, i64(cnt + 1u64))
+  }
+  return 0i64
+}
+
+fn env_lookup_found(env: Handle, name: str) -> i64 {
+  if u64(env) == 0u64 { return -1i64 }
+  let mut cnt: u64 = 0u64
+  let mut ent_u: u64 = 0u64
+  tether env as ep, en {
+    let slots: u64 = en / 8u64
+    cnt = u64(ptr_get64(ep, 0u64, slots))
+    ent_u = u64(ptr_get64(ep, 2u64, slots))
+  }
+  let ent_h: Handle = Handle(ent_u)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let mut existing_u: u64 = 0u64
+    tether ent_h as tp, tn {
+      existing_u = u64(ptr_get64(tp, i * 2u64, tn / 8u64))
+    }
+    if existing_u != 0u64 && r6_str_eq(Handle(existing_u), name) != 0i64 {
+      return i64(i)
+    }
+    i = i + 1u64
+  }
+  return -1i64
+}
+
+export fn expr_env_get(env: Handle, name: str, def_val: i64) -> i64 {
+  let idx: i64 = env_lookup_found(env, name)
+  if idx < 0i64 { return def_val }
+  let mut ent_u: u64 = 0u64
+  tether env as ep, en {
+    ent_u = u64(ptr_get64(ep, 2u64, en / 8u64))
+  }
+  let ent_h: Handle = Handle(ent_u)
+  let mut out: i64 = def_val
+  tether ent_h as tp, tn {
+    out = ptr_get64(tp, u64(idx) * 2u64 + 1u64, tn / 8u64)
+  }
+  return out
+}
+
+// --- Compiled Program Layout (64 bytes = 8 i64s) ---
+//   [0]=ok (1/0), [1]=err_code, [2]=err_pos
+//   [3]=code_len (instr count), [4]=code_cap, [5]=code_h (2 i64 per instr)
+//   [6]=vars_cnt, [7]=vars_h (cap=64, stores owned var name Handle per ext var id)
+//
+// Compiler state (88 bytes = 11 i64s):
+//   [0]=src_h, [1]=src_len, [2]=pos
+//   [3]=tok_kind, [4]=tok_off, [5]=tok_len, [6]=tok_int
+//   [7]=prog_h, [8]=loc_cnt, [9]=loc_names_h (cap=64), [10]=depth
+
+fn cs_get(st: Handle, idx: u64) -> i64 {
+  let mut v: i64 = 0i64
+  tether st as p, n { v = ptr_get64(p, idx, n / 8u64) }
+  return v
+}
+
+fn cs_set(st: Handle, idx: u64, v: i64) -> i64 {
+  tether st as p, n { ptr_set64(p, idx, n / 8u64, v) }
+  return 0i64
+}
+
+fn cs_fail(st: Handle, code: i64, pos: u64) -> i64 {
+  let prog: Handle = Handle(u64(cs_get(st, 7u64)))
+  tether prog as pp, pn {
+    let slots: u64 = pn / 8u64
+    if ptr_get64(pp, 0u64, slots) != 0i64 {
+      ptr_set64(pp, 0u64, slots, 0i64)
+      ptr_set64(pp, 1u64, slots, code)
+      ptr_set64(pp, 2u64, slots, i64(pos))
+    }
+  }
+  return 0i64
+}
+
+fn cs_has_err(st: Handle) -> i64 {
+  let prog: Handle = Handle(u64(cs_get(st, 7u64)))
+  let mut ok: i64 = 0i64
+  tether prog as pp, pn { ok = ptr_get64(pp, 0u64, pn / 8u64) }
+  return if ok == 0i64 { 1i64 } else { 0i64 }
+}
+
+fn cs_emit(st: Handle, op: i64, arg: i64) -> i64 {
+  let prog: Handle = Handle(u64(cs_get(st, 7u64)))
+  let mut clen: u64 = 0u64
+  let mut ccap: u64 = 0u64
+  let mut code_u: u64 = 0u64
+  tether prog as pp, pn {
+    let slots: u64 = pn / 8u64
+    clen = u64(ptr_get64(pp, 3u64, slots))
+    ccap = u64(ptr_get64(pp, 4u64, slots))
+    code_u = u64(ptr_get64(pp, 5u64, slots))
+  }
+  let mut ch: Handle = Handle(code_u)
+  if clen >= ccap {
+    let ncap: u64 = ccap * 2u64
+    ch = r6_realloc(ch, ncap * 16u64)
+    tether prog as pp, pn {
+      let slots: u64 = pn / 8u64
+      ptr_set64(pp, 4u64, slots, i64(ncap))
+      ptr_set64(pp, 5u64, slots, i64(u64(ch)))
+    }
+  }
+  tether ch as cp, cn {
+    let slots: u64 = cn / 8u64
+    ptr_set64(cp, clen * 2u64, slots, op)
+    ptr_set64(cp, clen * 2u64 + 1u64, slots, arg)
+  }
+  tether prog as pp, pn {
+    ptr_set64(pp, 3u64, pn / 8u64, i64(clen + 1u64))
+  }
+  return i64(clen)
+}
+
+fn cs_patch(st: Handle, pc: i64, new_arg: i64) -> i64 {
+  let prog: Handle = Handle(u64(cs_get(st, 7u64)))
+  let mut code_u: u64 = 0u64
+  tether prog as pp, pn { code_u = u64(ptr_get64(pp, 5u64, pn / 8u64)) }
+  let ch: Handle = Handle(code_u)
+  tether ch as cp, cn {
+    ptr_set64(cp, u64(pc) * 2u64 + 1u64, cn / 8u64, new_arg)
+  }
+  return 0i64
+}
+
+fn cs_cur_pc(st: Handle) -> i64 {
+  let prog: Handle = Handle(u64(cs_get(st, 7u64)))
+  let mut clen: i64 = 0i64
+  tether prog as pp, pn { clen = ptr_get64(pp, 3u64, pn / 8u64) }
+  return clen
+}
+
+fn cs_find_local(st: Handle, name: str) -> i64 {
+  let lcnt: i64 = cs_get(st, 8u64)
+  let lnames: Handle = Handle(u64(cs_get(st, 9u64)))
+  let mut i: i64 = lcnt - 1i64
+  while i >= 0i64 {
+    let mut nu: u64 = 0u64
+    tether lnames as lp, ln { nu = u64(ptr_get64(lp, u64(i), ln / 8u64)) }
+    if nu != 0u64 && r6_str_eq(Handle(nu), name) != 0i64 { return i }
+    i = i - 1i64
+  }
+  return -1i64
+}
+
+fn cs_add_local(st: Handle, name: str) -> i64 {
+  let lcnt: i64 = cs_get(st, 8u64)
+  if lcnt >= 64i64 {
+    let _f: i64 = cs_fail(st, E_STACK_ERR, u64(cs_get(st, 4u64)))
+    return 0i64
+  }
+  let lnames: Handle = Handle(u64(cs_get(st, 9u64)))
+  let nclone: String = ex_clone_slice(name, 0u64, r6_len(name))
+  tether lnames as lp, ln {
+    ptr_set64(lp, u64(lcnt), ln / 8u64, i64(u64(nclone)))
+  }
+  let _s: i64 = cs_set(st, 8u64, lcnt + 1i64)
+  return lcnt
+}
+
+fn cs_intern_ext_var(st: Handle, name: str) -> i64 {
+  let prog: Handle = Handle(u64(cs_get(st, 7u64)))
+  let mut vcnt: u64 = 0u64
+  let mut vh_u: u64 = 0u64
+  tether prog as pp, pn {
+    let slots: u64 = pn / 8u64
+    vcnt = u64(ptr_get64(pp, 6u64, slots))
+    vh_u = u64(ptr_get64(pp, 7u64, slots))
+  }
+  let vh: Handle = Handle(vh_u)
+  let mut i: u64 = 0u64
+  while i < vcnt {
+    let mut nu: u64 = 0u64
+    tether vh as vp, vn { nu = u64(ptr_get64(vp, i, vn / 8u64)) }
+    if nu != 0u64 && r6_str_eq(Handle(nu), name) != 0i64 { return i64(i) }
+    i = i + 1u64
+  }
+  if vcnt >= 64u64 {
+    let _f: i64 = cs_fail(st, E_STACK_ERR, u64(cs_get(st, 4u64)))
+    return 0i64
+  }
+  let nclone: String = ex_clone_slice(name, 0u64, r6_len(name))
+  tether vh as vp, vn {
+    ptr_set64(vp, vcnt, vn / 8u64, i64(u64(nclone)))
+  }
+  tether prog as pp, pn {
+    ptr_set64(pp, 6u64, pn / 8u64, i64(vcnt + 1u64))
+  }
+  return i64(vcnt)
+}
+
+fn cs_kw_match(p: u64, st: u64, slen: u64, n: u64) -> i64 {
+  if slen == 2u64 && ptr_get8(p, st, n) == 105i64 && ptr_get8(p, st + 1u64, n) == 102i64 { return TK_IF }
+  if slen == 3u64 && ptr_get8(p, st, n) == 108i64 && ptr_get8(p, st + 1u64, n) == 101i64 && ptr_get8(p, st + 2u64, n) == 116i64 { return TK_LET }
+  if slen == 4u64 && ptr_get8(p, st, n) == 116i64 && ptr_get8(p, st + 1u64, n) == 104i64 && ptr_get8(p, st + 2u64, n) == 101i64 && ptr_get8(p, st + 3u64, n) == 110i64 { return TK_THEN }
+  if slen == 4u64 && ptr_get8(p, st, n) == 101i64 && ptr_get8(p, st + 1u64, n) == 108i64 && ptr_get8(p, st + 2u64, n) == 115i64 && ptr_get8(p, st + 3u64, n) == 101i64 { return TK_ELSE }
+  if slen == 4u64 && ptr_get8(p, st, n) == 116i64 && ptr_get8(p, st + 1u64, n) == 114i64 && ptr_get8(p, st + 2u64, n) == 117i64 && ptr_get8(p, st + 3u64, n) == 101i64 { return TK_TRUE }
+  if slen == 5u64 && ptr_get8(p, st, n) == 102i64 && ptr_get8(p, st + 1u64, n) == 97i64 && ptr_get8(p, st + 2u64, n) == 108i64 && ptr_get8(p, st + 3u64, n) == 115i64 && ptr_get8(p, st + 4u64, n) == 101i64 { return TK_FALSE }
+  return TK_IDENT
+}
+
+fn cs_next_tok(st: Handle) -> i64 {
+  let src: Handle = Handle(u64(cs_get(st, 0u64)))
+  let mut pos: u64 = u64(cs_get(st, 2u64))
+  let mut tk: i64 = TK_EOF
+  let mut toff: u64 = pos
+  let mut tlen: u64 = 0u64
+  let mut tval: i64 = 0i64
+  tether src as p, n {
+    while pos < n {
+      let c: i64 = ptr_get8(p, pos, n)
+      if ex_is_ws(c) != 0i64 {
+        pos = pos + 1u64
+      } else if c == 47i64 && pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 47i64 {
+        pos = pos + 2u64
+        while pos < n && ptr_get8(p, pos, n) != 10i64 { pos = pos + 1u64 }
+      } else {
+        break
+      }
+    }
+    toff = pos
+    if pos < n {
+      let c: i64 = ptr_get8(p, pos, n)
+      if ex_is_digit(c) != 0i64 {
+        tk = TK_INT
+        let mut acc: i64 = 0i64
+        while pos < n && ex_is_digit(ptr_get8(p, pos, n)) != 0i64 {
+          let d: i64 = ptr_get8(p, pos, n) - 48i64
+          acc = acc * 10i64 + d
+          pos = pos + 1u64
+        }
+        tlen = pos - toff
+        tval = acc
+      } else if ex_is_alpha(c) != 0i64 {
+        pos = pos + 1u64
+        while pos < n && (ex_is_alpha(ptr_get8(p, pos, n)) != 0i64 || ex_is_digit(ptr_get8(p, pos, n)) != 0i64) {
+          pos = pos + 1u64
+        }
+        tlen = pos - toff
+        tk = cs_kw_match(p, toff, tlen, n)
+      } else if c == 40i64 { tk = TK_LPAREN tlen = 1u64 pos = pos + 1u64 }
+      else if c == 41i64 { tk = TK_RPAREN tlen = 1u64 pos = pos + 1u64 }
+      else if c == 123i64 { tk = TK_LBRACE tlen = 1u64 pos = pos + 1u64 }
+      else if c == 125i64 { tk = TK_RBRACE tlen = 1u64 pos = pos + 1u64 }
+      else if c == 59i64 { tk = TK_SEMI tlen = 1u64 pos = pos + 1u64 }
+      else if c == 43i64 { tk = TK_PLUS tlen = 1u64 pos = pos + 1u64 }
+      else if c == 45i64 { tk = TK_MINUS tlen = 1u64 pos = pos + 1u64 }
+      else if c == 42i64 { tk = TK_STAR tlen = 1u64 pos = pos + 1u64 }
+      else if c == 47i64 { tk = TK_SLASH tlen = 1u64 pos = pos + 1u64 }
+      else if c == 37i64 { tk = TK_PERCENT tlen = 1u64 pos = pos + 1u64 }
+      else if c == 61i64 && pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 61i64 { tk = TK_EQEQ tlen = 2u64 pos = pos + 2u64 }
+      else if c == 61i64 { tk = TK_ASSIGN tlen = 1u64 pos = pos + 1u64 }
+      else if c == 33i64 && pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 61i64 { tk = TK_NEQ tlen = 2u64 pos = pos + 2u64 }
+      else if c == 33i64 { tk = TK_BANG tlen = 1u64 pos = pos + 1u64 }
+      else if c == 60i64 && pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 61i64 { tk = TK_LE tlen = 2u64 pos = pos + 2u64 }
+      else if c == 60i64 { tk = TK_LT tlen = 1u64 pos = pos + 1u64 }
+      else if c == 62i64 && pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 61i64 { tk = TK_GE tlen = 2u64 pos = pos + 2u64 }
+      else if c == 62i64 { tk = TK_GT tlen = 1u64 pos = pos + 1u64 }
+      else if c == 38i64 && pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 38i64 { tk = TK_ANDAND tlen = 2u64 pos = pos + 2u64 }
+      else if c == 124i64 && pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 124i64 { tk = TK_OROR tlen = 2u64 pos = pos + 2u64 }
+      else { tk = TK_BAD tlen = 1u64 pos = pos + 1u64 }
+    }
+  }
+  let _0: i64 = cs_set(st, 2u64, i64(pos))
+  let _1: i64 = cs_set(st, 3u64, tk)
+  let _2: i64 = cs_set(st, 4u64, i64(toff))
+  let _3: i64 = cs_set(st, 5u64, i64(tlen))
+  let _4: i64 = cs_set(st, 6u64, tval)
+  return tk
+}
+
+fn infix_bp(tk: i64) -> i64 {
+  if tk == TK_OROR { return 10i64 }
+  if tk == TK_ANDAND { return 20i64 }
+  if tk == TK_EQEQ || tk == TK_NEQ { return 30i64 }
+  if tk == TK_LT || tk == TK_LE || tk == TK_GT || tk == TK_GE { return 40i64 }
+  if tk == TK_PLUS || tk == TK_MINUS { return 50i64 }
+  if tk == TK_STAR || tk == TK_SLASH || tk == TK_PERCENT { return 60i64 }
+  return 0i64
+}
+
+fn parse_block_or_expr(st: Handle) -> i64 {
+  if cs_get(st, 3u64) == TK_LBRACE {
+    let _n: i64 = cs_next_tok(st)
+    let _e: i64 = parse_program_expr(st)
+    if cs_has_err(st) != 0i64 { return 0i64 }
+    if cs_get(st, 3u64) != TK_RBRACE {
+      return cs_fail(st, E_EXPECT_CLOSE, u64(cs_get(st, 4u64)))
+    }
+    let _n2: i64 = cs_next_tok(st)
+    return 0i64
+  }
+  return parse_bp(st, 1i64)
+}
+
+fn parse_prefix(st: Handle) -> i64 {
+  if cs_has_err(st) != 0i64 { return 0i64 }
+  let depth: i64 = cs_get(st, 10u64)
+  if depth > 64i64 { return cs_fail(st, E_SYNTAX, u64(cs_get(st, 4u64))) }
+  let _d1: i64 = cs_set(st, 10u64, depth + 1i64)
+
+  let tk: i64 = cs_get(st, 3u64)
+  if tk == TK_INT {
+    let v: i64 = cs_get(st, 6u64)
+    let _n: i64 = cs_next_tok(st)
+    let _e: i64 = cs_emit(st, OP_PUSH_IMM, v)
+    let _d2: i64 = cs_set(st, 10u64, depth)
+    return 0i64
+  }
+  if tk == TK_TRUE {
+    let _n: i64 = cs_next_tok(st)
+    let _e: i64 = cs_emit(st, OP_PUSH_IMM, 1i64)
+    let _d2: i64 = cs_set(st, 10u64, depth)
+    return 0i64
+  }
+  if tk == TK_FALSE {
+    let _n: i64 = cs_next_tok(st)
+    let _e: i64 = cs_emit(st, OP_PUSH_IMM, 0i64)
+    let _d2: i64 = cs_set(st, 10u64, depth)
+    return 0i64
+  }
+  if tk == TK_IDENT {
+    let src: Handle = Handle(u64(cs_get(st, 0u64)))
+    let name: String = ex_clone_slice(src, u64(cs_get(st, 4u64)), u64(cs_get(st, 5u64)))
+    let _n: i64 = cs_next_tok(st)
+    let lidx: i64 = cs_find_local(st, name)
+    if lidx >= 0i64 {
+      let _e: i64 = cs_emit(st, OP_LOAD_LOCAL, lidx)
+    } else {
+      let vid: i64 = cs_intern_ext_var(st, name)
+      let _e: i64 = cs_emit(st, OP_LOAD_VAR, vid)
+    }
+    r6_free(name)
+    let _d2: i64 = cs_set(st, 10u64, depth)
+    return 0i64
+  }
+  if tk == TK_MINUS {
+    let _n: i64 = cs_next_tok(st)
+    let _p: i64 = parse_bp(st, 70i64)
+    let _e: i64 = cs_emit(st, OP_NEG, 0i64)
+    let _d2: i64 = cs_set(st, 10u64, depth)
+    return 0i64
+  }
+  if tk == TK_BANG {
+    let _n: i64 = cs_next_tok(st)
+    let _p: i64 = parse_bp(st, 70i64)
+    let _e: i64 = cs_emit(st, OP_NOT, 0i64)
+    let _d2: i64 = cs_set(st, 10u64, depth)
+    return 0i64
+  }
+  if tk == TK_LPAREN {
+    let _n: i64 = cs_next_tok(st)
+    let _p: i64 = parse_program_expr(st)
+    if cs_has_err(st) == 0i64 {
+      if cs_get(st, 3u64) != TK_RPAREN {
+        let _f: i64 = cs_fail(st, E_EXPECT_CLOSE, u64(cs_get(st, 4u64)))
+      } else {
+        let _n2: i64 = cs_next_tok(st)
+      }
+    }
+    let _d2: i64 = cs_set(st, 10u64, depth)
+    return 0i64
+  }
+  if tk == TK_IF {
+    let _n: i64 = cs_next_tok(st)
+    let _c: i64 = parse_bp(st, 1i64)
+    if cs_has_err(st) != 0i64 { let _d2: i64 = cs_set(st, 10u64, depth) return 0i64 }
+    let j_else: i64 = cs_emit(st, OP_JMP_IF_FALSE, 0i64)
+    if cs_get(st, 3u64) == TK_THEN {
+      let _nt: i64 = cs_next_tok(st)
+      let _t: i64 = parse_bp(st, 1i64)
+    } else if cs_get(st, 3u64) == TK_LBRACE {
+      let _t: i64 = parse_block_or_expr(st)
+    } else {
+      let _f: i64 = cs_fail(st, E_SYNTAX, u64(cs_get(st, 4u64)))
+      let _d2: i64 = cs_set(st, 10u64, depth)
+      return 0i64
+    }
+    if cs_has_err(st) != 0i64 { let _d2: i64 = cs_set(st, 10u64, depth) return 0i64 }
+    let j_end: i64 = cs_emit(st, OP_JMP, 0i64)
+    let _p1: i64 = cs_patch(st, j_else, cs_cur_pc(st))
+    if cs_get(st, 3u64) != TK_ELSE {
+      let _f: i64 = cs_fail(st, E_SYNTAX, u64(cs_get(st, 4u64)))
+      let _d2: i64 = cs_set(st, 10u64, depth)
+      return 0i64
+    }
+    let _ne: i64 = cs_next_tok(st)
+    let _el: i64 = parse_block_or_expr(st)
+    let _p2: i64 = cs_patch(st, j_end, cs_cur_pc(st))
+    let _d2: i64 = cs_set(st, 10u64, depth)
+    return 0i64
+  }
+  let _f: i64 = cs_fail(st, E_UNEXPECTED_TOK, u64(cs_get(st, 4u64)))
+  let _d2: i64 = cs_set(st, 10u64, depth)
+  return 0i64
+}
+
+// Pratt precedence-climbing parser -> stack VM bytecode
+fn parse_bp(st: Handle, min_bp: i64) -> i64 {
+  let _lhs: i64 = parse_prefix(st)
+  while cs_has_err(st) == 0i64 {
+    let op_tk: i64 = cs_get(st, 3u64)
+    let bp: i64 = infix_bp(op_tk)
+    if bp < min_bp { break }
+    let _n: i64 = cs_next_tok(st)
+    if op_tk == TK_ANDAND {
+      let j_short: i64 = cs_emit(st, OP_JMP_IF_FALSE_KEEP, 0i64)
+      let _rhs: i64 = parse_bp(st, bp + 1i64)
+      // normalize RHS to bool (!!rhs)
+      let _n1: i64 = cs_emit(st, OP_NOT, 0i64)
+      let _n2: i64 = cs_emit(st, OP_NOT, 0i64)
+      let _p: i64 = cs_patch(st, j_short, cs_cur_pc(st))
+    } else if op_tk == TK_OROR {
+      let j_short: i64 = cs_emit(st, OP_JMP_IF_TRUE_KEEP, 0i64)
+      let _rhs: i64 = parse_bp(st, bp + 1i64)
+      let _n1: i64 = cs_emit(st, OP_NOT, 0i64)
+      let _n2: i64 = cs_emit(st, OP_NOT, 0i64)
+      let _p: i64 = cs_patch(st, j_short, cs_cur_pc(st))
+    } else {
+      let _rhs: i64 = parse_bp(st, bp + 1i64)
+      if op_tk == TK_PLUS { let _e: i64 = cs_emit(st, OP_ADD, 0i64) }
+      else if op_tk == TK_MINUS { let _e: i64 = cs_emit(st, OP_SUB, 0i64) }
+      else if op_tk == TK_STAR { let _e: i64 = cs_emit(st, OP_MUL, 0i64) }
+      else if op_tk == TK_SLASH { let _e: i64 = cs_emit(st, OP_DIV, 0i64) }
+      else if op_tk == TK_PERCENT { let _e: i64 = cs_emit(st, OP_MOD, 0i64) }
+      else if op_tk == TK_EQEQ { let _e: i64 = cs_emit(st, OP_EQ, 0i64) }
+      else if op_tk == TK_NEQ { let _e: i64 = cs_emit(st, OP_NE, 0i64) }
+      else if op_tk == TK_LT { let _e: i64 = cs_emit(st, OP_LT, 0i64) }
+      else if op_tk == TK_LE { let _e: i64 = cs_emit(st, OP_LE, 0i64) }
+      else if op_tk == TK_GT { let _e: i64 = cs_emit(st, OP_GT, 0i64) }
+      else if op_tk == TK_GE { let _e: i64 = cs_emit(st, OP_GE, 0i64) }
+    }
+  }
+  return 0i64
+}
+
+fn parse_program_expr(st: Handle) -> i64 {
+  while cs_has_err(st) == 0i64 && cs_get(st, 3u64) == TK_LET {
+    let _n: i64 = cs_next_tok(st)
+    if cs_get(st, 3u64) != TK_IDENT {
+      return cs_fail(st, E_SYNTAX, u64(cs_get(st, 4u64)))
+    }
+    let src: Handle = Handle(u64(cs_get(st, 0u64)))
+    let vname: String = ex_clone_slice(src, u64(cs_get(st, 4u64)), u64(cs_get(st, 5u64)))
+    let _n2: i64 = cs_next_tok(st)
+    if cs_get(st, 3u64) != TK_ASSIGN {
+      r6_free(vname)
+      return cs_fail(st, E_SYNTAX, u64(cs_get(st, 4u64)))
+    }
+    let _n3: i64 = cs_next_tok(st)
+    let _rhs: i64 = parse_bp(st, 1i64)
+    if cs_has_err(st) != 0i64 { r6_free(vname) return 0i64 }
+    let slot: i64 = cs_add_local(st, vname)
+    r6_free(vname)
+    let _em: i64 = cs_emit(st, OP_STORE_LOCAL, slot)
+    if cs_get(st, 3u64) != TK_SEMI {
+      return cs_fail(st, E_SYNTAX, u64(cs_get(st, 4u64)))
+    }
+    let _n4: i64 = cs_next_tok(st)
+  }
+  return parse_bp(st, 1i64)
+}
+
+// Compile mini-lang expression source into reusable bytecode ExprProg Handle.
+export fn expr_compile(src: str) -> Handle {
+  let prog: Handle = r6_alloc(64u64)
+  let code_h: Handle = r6_alloc(64u64 * 16u64)
+  let vars_h: Handle = r6_alloc(64u64 * 8u64)
+  tether prog as pp, pn {
+    let slots: u64 = pn / 8u64
+    ptr_set64(pp, 0u64, slots, 1i64)
+    ptr_set64(pp, 1u64, slots, 0i64)
+    ptr_set64(pp, 2u64, slots, 0i64)
+    ptr_set64(pp, 3u64, slots, 0i64)
+    ptr_set64(pp, 4u64, slots, 64i64)
+    ptr_set64(pp, 5u64, slots, i64(u64(code_h)))
+    ptr_set64(pp, 6u64, slots, 0i64)
+    ptr_set64(pp, 7u64, slots, i64(u64(vars_h)))
+  }
+  if u64(src) == 0u64 {
+    tether prog as pp, pn {
+      let slots: u64 = pn / 8u64
+      ptr_set64(pp, 0u64, slots, 0i64)
+      ptr_set64(pp, 1u64, slots, E_SYNTAX)
+    }
+    return prog
+  }
+
+  let st: Handle = r6_alloc(88u64)
+  let loc_names: Handle = r6_alloc(64u64 * 8u64)
+  let _s0: i64 = cs_set(st, 0u64, i64(u64(src)))
+  let _s1: i64 = cs_set(st, 1u64, i64(r6_len(src)))
+  let _s2: i64 = cs_set(st, 2u64, 0i64)
+  let _s7: i64 = cs_set(st, 7u64, i64(u64(prog)))
+  let _s8: i64 = cs_set(st, 8u64, 0i64)
+  let _s9: i64 = cs_set(st, 9u64, i64(u64(loc_names)))
+  let _s10: i64 = cs_set(st, 10u64, 0i64)
+
+  let _t0: i64 = cs_next_tok(st)
+  let _pe: i64 = parse_program_expr(st)
+  if cs_has_err(st) == 0i64 {
+    if cs_get(st, 3u64) != TK_EOF {
+      let _f: i64 = cs_fail(st, E_UNEXPECTED_TOK, u64(cs_get(st, 4u64)))
+    } else {
+      let _h: i64 = cs_emit(st, OP_HALT, 0i64)
+    }
+  }
+
+  // Free temporary local variable names
+  let lcnt: i64 = cs_get(st, 8u64)
+  let mut li: i64 = 0i64
+  while li < lcnt {
+    let mut nu: u64 = 0u64
+    tether loc_names as lp, ln { nu = u64(ptr_get64(lp, u64(li), ln / 8u64)) }
+    if nu != 0u64 { r6_free(Handle(nu)) }
+    li = li + 1i64
+  }
+  r6_free(loc_names)
+  r6_free(st)
+  return prog
+}
+
+export fn expr_prog_free(prog: Handle) -> i64 {
+  if u64(prog) == 0u64 { return 0i64 }
+  let mut code_u: u64 = 0u64
+  let mut vcnt: u64 = 0u64
+  let mut vh_u: u64 = 0u64
+  tether prog as pp, pn {
+    let slots: u64 = pn / 8u64
+    code_u = u64(ptr_get64(pp, 5u64, slots))
+    vcnt = u64(ptr_get64(pp, 6u64, slots))
+    vh_u = u64(ptr_get64(pp, 7u64, slots))
+  }
+  let vh: Handle = Handle(vh_u)
+  let mut i: u64 = 0u64
+  while i < vcnt {
+    let mut nu: u64 = 0u64
+    tether vh as vp, vn { nu = u64(ptr_get64(vp, i, vn / 8u64)) }
+    if nu != 0u64 { r6_free(Handle(nu)) }
+    i = i + 1u64
+  }
+  if vh_u != 0u64 { r6_free(vh) }
+  if code_u != 0u64 { r6_free(Handle(code_u)) }
+  r6_free(prog)
+  return 0i64
+}
+
+export fn expr_prog_ok(prog: Handle) -> i64 {
+  if u64(prog) == 0u64 { return 0i64 }
+  let mut ok: i64 = 0i64
+  tether prog as pp, pn { ok = ptr_get64(pp, 0u64, pn / 8u64) }
+  return ok
+}
+
+export fn expr_prog_err_pos(prog: Handle) -> u64 {
+  if u64(prog) == 0u64 { return 0u64 }
+  let mut ep: u64 = 0u64
+  tether prog as pp, pn { ep = u64(ptr_get64(pp, 2u64, pn / 8u64)) }
+  return ep
+}
+
+export fn expr_prog_code_len(prog: Handle) -> i64 {
+  if u64(prog) == 0u64 { return 0i64 }
+  let mut cl: i64 = 0i64
+  tether prog as pp, pn { cl = ptr_get64(pp, 3u64, pn / 8u64) }
+  return cl
+}
+
+// Execute compiled bytecode program on a bounded stack VM.
+export fn expr_exec(prog: Handle, env: Handle) -> ExprResult {
+  if u64(prog) == 0u64 {
+    return ExprResult { ok: 0i64, value: 0i64, err_code: E_SYNTAX, err_pos: 0u64 }
+  }
+  let mut ok: i64 = 0i64
+  let mut err_code: i64 = 0i64
+  let mut err_pos: u64 = 0u64
+  let mut clen: i64 = 0i64
+  let mut code_u: u64 = 0u64
+  let mut vcnt: u64 = 0u64
+  let mut vh_u: u64 = 0u64
+  tether prog as pp, pn {
+    let slots: u64 = pn / 8u64
+    ok = ptr_get64(pp, 0u64, slots)
+    err_code = ptr_get64(pp, 1u64, slots)
+    err_pos = u64(ptr_get64(pp, 2u64, slots))
+    clen = ptr_get64(pp, 3u64, slots)
+    code_u = u64(ptr_get64(pp, 5u64, slots))
+    vcnt = u64(ptr_get64(pp, 6u64, slots))
+    vh_u = u64(ptr_get64(pp, 7u64, slots))
+  }
+  if ok == 0i64 {
+    return ExprResult { ok: 0i64, value: 0i64, err_code: err_code, err_pos: err_pos }
+  }
+
+  // Pre-resolve external variables into flat array (avoids repeated string lookup during exec)
+  let ext_vals: Handle = r6_alloc(if vcnt > 0u64 { vcnt * 8u64 } else { 8u64 })
+  let ext_present: Handle = r6_alloc(if vcnt > 0u64 { vcnt * 8u64 } else { 8u64 })
+  let vh: Handle = Handle(vh_u)
+  let mut vi: u64 = 0u64
+  while vi < vcnt {
+    let mut nu: u64 = 0u64
+    tether vh as vp, vn { nu = u64(ptr_get64(vp, vi, vn / 8u64)) }
+    let idx: i64 = env_lookup_found(env, Handle(nu))
+    if idx >= 0i64 {
+      let vv: i64 = expr_env_get(env, Handle(nu), 0i64)
+      tether ext_vals as evp, evn { ptr_set64(evp, vi, evn / 8u64, vv) }
+      tether ext_present as epp, epn { ptr_set64(epp, vi, epn / 8u64, 1i64) }
+    } else {
+      tether ext_present as epp, epn { ptr_set64(epp, vi, epn / 8u64, 0i64) }
+    }
+    vi = vi + 1u64
+  }
+
+  let stk: Handle = r6_alloc(256u64 * 8u64)
+  let locs: Handle = r6_alloc(64u64 * 8u64)
+  let code_h: Handle = Handle(code_u)
+  let mut pc: i64 = 0i64
+  let mut sp: i64 = 0i64
+  let mut steps: i64 = 0i64
+  let mut run_ok: i64 = 1i64
+  let mut run_err: i64 = 0i64
+  let mut res_val: i64 = 0i64
+
+  tether code_h as cp, cn {
+    let cslots: u64 = cn / 8u64
+    tether stk as skp, skn {
+      let skslots: u64 = skn / 8u64
+      tether locs as lcp, lcn {
+        let lcslots: u64 = lcn / 8u64
+        tether ext_vals as evp, evn {
+          let evslots: u64 = evn / 8u64
+          tether ext_present as epp, epn {
+            let epslots: u64 = epn / 8u64
+            while pc >= 0i64 && pc < clen {
+              if steps >= 100000i64 { run_ok = 0i64 run_err = E_STEP_BUDGET break }
+              steps = steps + 1i64
+              let op: i64 = ptr_get64(cp, u64(pc) * 2u64, cslots)
+              let arg: i64 = ptr_get64(cp, u64(pc) * 2u64 + 1u64, cslots)
+              pc = pc + 1i64
+
+              if op == OP_HALT {
+                if sp != 1i64 { run_ok = 0i64 run_err = E_STACK_ERR }
+                else { res_val = ptr_get64(skp, 0u64, skslots) }
+                break
+              } else if op == OP_PUSH_IMM {
+                if sp >= 256i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                ptr_set64(skp, u64(sp), skslots, arg)
+                sp = sp + 1i64
+              } else if op == OP_LOAD_VAR {
+                if sp >= 256i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                if ptr_get64(epp, u64(arg), epslots) == 0i64 { run_ok = 0i64 run_err = E_UNDEF_VAR break }
+                ptr_set64(skp, u64(sp), skslots, ptr_get64(evp, u64(arg), evslots))
+                sp = sp + 1i64
+              } else if op == OP_STORE_LOCAL {
+                if sp < 1i64 || arg < 0i64 || arg >= 64i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                sp = sp - 1i64
+                ptr_set64(lcp, u64(arg), lcslots, ptr_get64(skp, u64(sp), skslots))
+              } else if op == OP_LOAD_LOCAL {
+                if sp >= 256i64 || arg < 0i64 || arg >= 64i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                ptr_set64(skp, u64(sp), skslots, ptr_get64(lcp, u64(arg), lcslots))
+                sp = sp + 1i64
+              } else if op == OP_NEG {
+                if sp < 1i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                let a: i64 = ptr_get64(skp, u64(sp - 1i64), skslots)
+                ptr_set64(skp, u64(sp - 1i64), skslots, -a)
+              } else if op == OP_NOT {
+                if sp < 1i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                let a: i64 = ptr_get64(skp, u64(sp - 1i64), skslots)
+                ptr_set64(skp, u64(sp - 1i64), skslots, if a == 0i64 { 1i64 } else { 0i64 })
+              } else if op == OP_JMP {
+                pc = arg
+              } else if op == OP_JMP_IF_FALSE {
+                if sp < 1i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                sp = sp - 1i64
+                if ptr_get64(skp, u64(sp), skslots) == 0i64 { pc = arg }
+              } else if op == OP_JMP_IF_FALSE_KEEP {
+                if sp < 1i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                let top: i64 = ptr_get64(skp, u64(sp - 1i64), skslots)
+                if top == 0i64 { pc = arg } else { sp = sp - 1i64 }
+              } else if op == OP_JMP_IF_TRUE_KEEP {
+                if sp < 1i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                let top: i64 = ptr_get64(skp, u64(sp - 1i64), skslots)
+                if top != 0i64 {
+                  ptr_set64(skp, u64(sp - 1i64), skslots, 1i64)
+                  pc = arg
+                } else {
+                  sp = sp - 1i64
+                }
+              } else {
+                if sp < 2i64 { run_ok = 0i64 run_err = E_STACK_ERR break }
+                let b: i64 = ptr_get64(skp, u64(sp - 1i64), skslots)
+                let a: i64 = ptr_get64(skp, u64(sp - 2i64), skslots)
+                sp = sp - 1i64
+                let mut r: i64 = 0i64
+                if op == OP_ADD { r = a + b }
+                else if op == OP_SUB { r = a - b }
+                else if op == OP_MUL { r = a * b }
+                else if op == OP_DIV {
+                  if b == 0i64 { run_ok = 0i64 run_err = E_DIV_ZERO break }
+                  r = a / b
+                } else if op == OP_MOD {
+                  if b == 0i64 { run_ok = 0i64 run_err = E_DIV_ZERO break }
+                  r = a % b
+                } else if op == OP_EQ { r = if a == b { 1i64 } else { 0i64 } }
+                else if op == OP_NE { r = if a != b { 1i64 } else { 0i64 } }
+                else if op == OP_LT { r = if a < b { 1i64 } else { 0i64 } }
+                else if op == OP_LE { r = if a <= b { 1i64 } else { 0i64 } }
+                else if op == OP_GT { r = if a > b { 1i64 } else { 0i64 } }
+                else if op == OP_GE { r = if a >= b { 1i64 } else { 0i64 } }
+                ptr_set64(skp, u64(sp - 1i64), skslots, r)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  r6_free(locs)
+  r6_free(stk)
+  r6_free(ext_present)
+  r6_free(ext_vals)
+  return ExprResult {
+    ok: run_ok,
+    value: if run_ok != 0i64 { res_val } else { 0i64 },
+    err_code: run_err,
+    err_pos: 0u64,
+  }
+}
+
+// One-shot compile + execute + free convenience wrapper.
+export fn expr_eval(src: str, env: Handle) -> ExprResult {
+  let prog: Handle = expr_compile(src)
+  let res: ExprResult = expr_exec(prog, env)
+  expr_prog_free(prog)
+  return res
+}

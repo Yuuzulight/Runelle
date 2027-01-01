@@ -1,0 +1,380 @@
+// Runelle Stage-6d Standard Library: 5-Field POSIX/Vixie Cron Expression Scheduler
+// Pure Stage-6c Runelle (compact 48B bitmask handle, POSIX DOM/DOW rule, fast field-jumping next_epoch)
+module s6_cron
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// CronExpr handle layout (48B = 6 x u64):
+//   [0]=min_mask (0..59), [1]=hour_mask (0..23), [2]=dom_mask (1..31),
+//   [3]=mon_mask (1..12), [4]=dow_mask (0..6, Sun=0), [5]=flags (bit0=dom_wild, bit1=dow_wild)
+
+struct S6CrFieldRes {
+  mask: u64,
+  flags: i64, // -1 = parse error, 0 = restricted, 1 = wildcard (`*` or `*/N`)
+}
+
+struct S6CrCal {
+  year: i64,
+  month: i64,
+  day: i64,
+  hour: i64,
+  min: i64,
+  dow: i64,
+}
+
+fn s6cr_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 { return 1i64 }
+  return 0i64
+}
+
+fn s6cr_is_leap(y: i64) -> i64 {
+  if (y % 4i64 == 0i64 && y % 100i64 != 0i64) || y % 400i64 == 0i64 { return 1i64 }
+  return 0i64
+}
+
+fn s6cr_days_in_month(y: i64, m: i64) -> i64 {
+  if m == 2i64 { return if s6cr_is_leap(y) != 0i64 { 29i64 } else { 28i64 } }
+  if m == 4i64 || m == 6i64 || m == 9i64 || m == 11i64 { return 30i64 }
+  return 31i64
+}
+
+fn s6cr_epoch_to_cal(epoch_sec: i64) -> S6CrCal {
+  let mut days: i64 = epoch_sec / 86400i64
+  let mut rem: i64 = epoch_sec % 86400i64
+  if rem < 0i64 {
+    rem = rem + 86400i64
+    days = days - 1i64
+  }
+  let hour: i64 = rem / 3600i64
+  let min: i64 = (rem % 3600i64) / 60i64
+  // 1970-01-01 was Thursday (dow = 4); Euclidean mod 7 in [0..6]
+  let mut dow: i64 = (days + 4i64) % 7i64
+  if dow < 0i64 { dow = dow + 7i64 }
+
+  let z: i64 = days + 719468i64
+  let era: i64 = if z >= 0i64 { z / 146097i64 } else { (z - 146096i64) / 146097i64 }
+  let doe: i64 = z - era * 146097i64
+  let yoe: i64 = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+  let mut y: i64 = yoe + era * 400i64
+  let doy: i64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+  let mp: i64 = (5i64 * doy + 2i64) / 153i64
+  let d: i64 = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+  let m: i64 = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+  if m <= 2i64 { y = y + 1i64 }
+  return S6CrCal { year: y, month: m, day: d, hour: hour, min: min, dow: dow }
+}
+
+fn s6cr_days_from_ymd(year: i64, month: i64, day: i64) -> i64 {
+  let y: i64 = if month <= 2i64 { year - 1i64 } else { year }
+  let era: i64 = if y >= 0i64 { y / 400i64 } else { (y - 399i64) / 400i64 }
+  let yoe: i64 = y - era * 400i64
+  let mp: i64 = if month > 2i64 { month - 3i64 } else { month + 9i64 }
+  let doy: i64 = (153i64 * mp + 2i64) / 5i64 + day - 1i64
+  let doe: i64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+  return era * 146097i64 + doe - 719468i64
+}
+
+fn s6cr_dow_from_ymd(year: i64, month: i64, day: i64) -> i64 {
+  let days: i64 = s6cr_days_from_ymd(year, month, day)
+  let mut dow: i64 = (days + 4i64) % 7i64
+  if dow < 0i64 { dow = dow + 7i64 }
+  return dow
+}
+
+fn s6cr_parse_uint(sp: u64, sn: u64, s: u64, e: u64) -> i64 {
+  if s >= e || e - s > 4u64 { return -1i64 }
+  let mut acc: i64 = 0i64
+  let mut i: u64 = s
+  while i < e {
+    let c: i64 = ptr_get8(sp, i, sn)
+    if c < 48i64 || c > 57i64 { return -1i64 }
+    acc = acc * 10i64 + (c - 48i64)
+    i = i + 1u64
+  }
+  return acc
+}
+
+fn s6cr_parse_field(sp: u64, sn: u64, fs: u64, fe: u64, lo: i64, hi: i64, is_dow: i64) -> S6CrFieldRes {
+  if fs >= fe { return S6CrFieldRes { mask: 0u64, flags: -1i64 } }
+  let wild: i64 = if ptr_get8(sp, fs, sn) == 42i64 && (fs + 1u64 == fe || ptr_get8(sp, fs + 1u64, sn) == 47i64) { 1i64 } else { 0i64 }
+  let max_in: i64 = if is_dow != 0i64 { 7i64 } else { hi }
+  let mut mask: u64 = 0u64
+  let mut pos: u64 = fs
+
+  while pos < fe {
+    let item_s: u64 = pos
+    while pos < fe && ptr_get8(sp, pos, sn) != 44i64 { pos = pos + 1u64 }
+    let item_e: u64 = pos
+    if item_e <= item_s { return S6CrFieldRes { mask: 0u64, flags: -1i64 } }
+    if pos < fe && ptr_get8(sp, pos, sn) == 44i64 {
+      pos = pos + 1u64
+      if pos >= fe { return S6CrFieldRes { mask: 0u64, flags: -1i64 } }
+    }
+
+    // Optional `/step`
+    let mut slash: i64 = -1i64
+    let mut k: u64 = item_s
+    while k < item_e {
+      if ptr_get8(sp, k, sn) == 47i64 { slash = i64(k) break }
+      k = k + 1u64
+    }
+    let mut step: i64 = 1i64
+    let range_e: u64 = if slash >= 0i64 { u64(slash) } else { item_e }
+    if slash >= 0i64 {
+      step = s6cr_parse_uint(sp, sn, u64(slash) + 1u64, item_e)
+      if step <= 0i64 { return S6CrFieldRes { mask: 0u64, flags: -1i64 } }
+    }
+    if range_e <= item_s { return S6CrFieldRes { mask: 0u64, flags: -1i64 } }
+
+    let mut r_lo: i64 = lo
+    let mut r_hi: i64 = hi
+    if range_e - item_s == 1u64 && ptr_get8(sp, item_s, sn) == 42i64 {
+      r_lo = lo
+      r_hi = hi
+    } else {
+      let mut dash: i64 = -1i64
+      let mut d: u64 = item_s
+      while d < range_e {
+        if ptr_get8(sp, d, sn) == 45i64 { dash = i64(d) break }
+        d = d + 1u64
+      }
+      if dash >= 0i64 {
+        r_lo = s6cr_parse_uint(sp, sn, item_s, u64(dash))
+        r_hi = s6cr_parse_uint(sp, sn, u64(dash) + 1u64, range_e)
+        if r_lo < lo || r_hi < lo || r_lo > max_in || r_hi > max_in || r_lo > r_hi {
+          return S6CrFieldRes { mask: 0u64, flags: -1i64 }
+        }
+      } else {
+        r_lo = s6cr_parse_uint(sp, sn, item_s, range_e)
+        if r_lo < lo || r_lo > max_in {
+          return S6CrFieldRes { mask: 0u64, flags: -1i64 }
+        }
+        r_hi = if slash >= 0i64 { hi } else { r_lo }
+        if is_dow != 0i64 && r_lo == 7i64 && slash >= 0i64 { r_lo = 0i64 }
+      }
+    }
+
+    let mut v: i64 = r_lo
+    while v <= r_hi {
+      let bit: i64 = if is_dow != 0i64 && v == 7i64 { 0i64 } else { v }
+      mask = mask | shl(1u64, u64(bit))
+      v = v + step
+    }
+  }
+
+  if mask == 0u64 { return S6CrFieldRes { mask: 0u64, flags: -1i64 } }
+  return S6CrFieldRes { mask: mask, flags: wild }
+}
+
+fn s6cr_make_handle(m_min: u64, m_hr: u64, m_dom: u64, m_mon: u64, m_dow: u64, fl: u64) -> Handle {
+  let c: Handle = r6_alloc(48u64)
+  r6_set64(c, 0u64, i64(m_min))
+  r6_set64(c, 1u64, i64(m_hr))
+  r6_set64(c, 2u64, i64(m_dom))
+  r6_set64(c, 3u64, i64(m_mon))
+  r6_set64(c, 4u64, i64(m_dow))
+  r6_set64(c, 5u64, i64(fl))
+  return c
+}
+
+fn s6cr_eq_lit(sp: u64, sn: u64, s: u64, e: u64, lit: str) -> i64 {
+  let ln: u64 = r6_len(lit)
+  let mut eq: i64 = 0i64
+  if e - s == ln {
+    eq = 1i64
+    tether lit as lp, l_len {
+      let mut i: u64 = 0u64
+      while i < l_len {
+        if ptr_get8(sp, s + i, sn) != ptr_get8(lp, i, l_len) { eq = 0i64 break }
+        i = i + 1u64
+      }
+    }
+  }
+  r6_free(lit)
+  return eq
+}
+
+// Frees a parsed CronExpr handle.
+export fn cron_free(c: Handle) -> i64 {
+  return r6_free(c)
+}
+
+// Parses a 5-field POSIX cron expression (`min hour dom month dow`) or `@hourly/@daily/@weekly/@monthly/@yearly`
+// into a 48-byte CronExpr handle, or returns Handle(0u64) on invalid syntax.
+export fn cron_parse(expr: str) -> Handle {
+  let elen: u64 = r6_len(expr)
+  if elen == 0u64 { return Handle(0u64) }
+  let all_hrs: u64 = shl(1u64, 24u64) - 1u64
+  let all_dom: u64 = (shl(1u64, 32u64) - 1u64) ^ 1u64
+  let all_mon: u64 = (shl(1u64, 13u64) - 1u64) ^ 1u64
+  let all_dow: u64 = shl(1u64, 7u64) - 1u64
+
+  tether expr as sp, sn {
+    let mut s: u64 = 0u64
+    let mut e: u64 = sn
+    while s < e && s6cr_is_ws(ptr_get8(sp, s, sn)) != 0i64 { s = s + 1u64 }
+    while e > s && s6cr_is_ws(ptr_get8(sp, e - 1u64, sn)) != 0i64 { e = e - 1u64 }
+    if s >= e { return Handle(0u64) }
+
+    // `@` presets
+    if ptr_get8(sp, s, sn) == 64i64 {
+      if s6cr_eq_lit(sp, sn, s, e, "@hourly") != 0i64 { return s6cr_make_handle(1u64, all_hrs, all_dom, all_mon, all_dow, 3u64) }
+      if s6cr_eq_lit(sp, sn, s, e, "@daily") != 0i64 { return s6cr_make_handle(1u64, 1u64, all_dom, all_mon, all_dow, 3u64) }
+      if s6cr_eq_lit(sp, sn, s, e, "@weekly") != 0i64 { return s6cr_make_handle(1u64, 1u64, all_dom, all_mon, 1u64, 1u64) }
+      if s6cr_eq_lit(sp, sn, s, e, "@monthly") != 0i64 { return s6cr_make_handle(1u64, 1u64, 2u64, all_mon, all_dow, 2u64) }
+      if s6cr_eq_lit(sp, sn, s, e, "@yearly") != 0i64 || s6cr_eq_lit(sp, sn, s, e, "@annually") != 0i64 { return s6cr_make_handle(1u64, 1u64, 2u64, 2u64, all_dow, 2u64) }
+      return Handle(0u64)
+    }
+
+    // Split into exact 5 fields
+    let mut pos: u64 = s
+    let f0s: u64 = pos
+    while pos < e && s6cr_is_ws(ptr_get8(sp, pos, sn)) == 0i64 { pos = pos + 1u64 }
+    let f0e: u64 = pos
+    while pos < e && s6cr_is_ws(ptr_get8(sp, pos, sn)) != 0i64 { pos = pos + 1u64 }
+
+    let f1s: u64 = pos
+    while pos < e && s6cr_is_ws(ptr_get8(sp, pos, sn)) == 0i64 { pos = pos + 1u64 }
+    let f1e: u64 = pos
+    while pos < e && s6cr_is_ws(ptr_get8(sp, pos, sn)) != 0i64 { pos = pos + 1u64 }
+
+    let f2s: u64 = pos
+    while pos < e && s6cr_is_ws(ptr_get8(sp, pos, sn)) == 0i64 { pos = pos + 1u64 }
+    let f2e: u64 = pos
+    while pos < e && s6cr_is_ws(ptr_get8(sp, pos, sn)) != 0i64 { pos = pos + 1u64 }
+
+    let f3s: u64 = pos
+    while pos < e && s6cr_is_ws(ptr_get8(sp, pos, sn)) == 0i64 { pos = pos + 1u64 }
+    let f3e: u64 = pos
+    while pos < e && s6cr_is_ws(ptr_get8(sp, pos, sn)) != 0i64 { pos = pos + 1u64 }
+
+    let f4s: u64 = pos
+    while pos < e && s6cr_is_ws(ptr_get8(sp, pos, sn)) == 0i64 { pos = pos + 1u64 }
+    let f4e: u64 = pos
+    if pos != e { return Handle(0u64) }
+
+    let r0: S6CrFieldRes = s6cr_parse_field(sp, sn, f0s, f0e, 0i64, 59i64, 0i64)
+    let r1: S6CrFieldRes = s6cr_parse_field(sp, sn, f1s, f1e, 0i64, 23i64, 0i64)
+    let r2: S6CrFieldRes = s6cr_parse_field(sp, sn, f2s, f2e, 1i64, 31i64, 0i64)
+    let r3: S6CrFieldRes = s6cr_parse_field(sp, sn, f3s, f3e, 1i64, 12i64, 0i64)
+    let r4: S6CrFieldRes = s6cr_parse_field(sp, sn, f4s, f4e, 0i64, 6i64, 1i64)
+    if r0.flags < 0i64 || r1.flags < 0i64 || r2.flags < 0i64 || r3.flags < 0i64 || r4.flags < 0i64 {
+      return Handle(0u64)
+    }
+    let fl: u64 = u64(r2.flags) | shl(u64(r4.flags), 1u64)
+    return s6cr_make_handle(r0.mask, r1.mask, r2.mask, r3.mask, r4.mask, fl)
+  }
+  return Handle(0u64)
+}
+
+fn s6cr_day_matches(dom_mask: u64, dow_mask: u64, flags: u64, day: i64, dow: i64) -> i64 {
+  let dom_ok: i64 = if (dom_mask & shl(1u64, u64(day))) != 0u64 { 1i64 } else { 0i64 }
+  let dow_ok: i64 = if (dow_mask & shl(1u64, u64(dow))) != 0u64 { 1i64 } else { 0i64 }
+  let dom_wild: u64 = flags & 1u64
+  let dow_wild: u64 = shr(flags, 1u64) & 1u64
+  if dom_wild == 0u64 && dow_wild == 0u64 {
+    // POSIX rule: if both DOM and DOW are restricted, match if EITHER matches
+    return if dom_ok != 0i64 || dow_ok != 0i64 { 1i64 } else { 0i64 }
+  }
+  return if dom_ok != 0i64 && dow_ok != 0i64 { 1i64 } else { 0i64 }
+}
+
+// Returns 1 if parsed CronExpr `c` matches UTC timestamp `epoch_sec`, else 0.
+export fn cron_matches(c: Handle, epoch_sec: i64) -> i64 {
+  let cal: S6CrCal = s6cr_epoch_to_cal(epoch_sec)
+  let m_min: u64 = u64(r6_get64(c, 0u64))
+  let m_hr: u64 = u64(r6_get64(c, 1u64))
+  let m_dom: u64 = u64(r6_get64(c, 2u64))
+  let m_mon: u64 = u64(r6_get64(c, 3u64))
+  let m_dow: u64 = u64(r6_get64(c, 4u64))
+  let flags: u64 = u64(r6_get64(c, 5u64))
+
+  if (m_min & shl(1u64, u64(cal.min))) == 0u64 { return 0i64 }
+  if (m_hr & shl(1u64, u64(cal.hour))) == 0u64 { return 0i64 }
+  if (m_mon & shl(1u64, u64(cal.month))) == 0u64 { return 0i64 }
+  return s6cr_day_matches(m_dom, m_dow, flags, cal.day, cal.dow)
+}
+
+// Returns the smallest UTC epoch second strictly greater than `after_epoch` (at `:00` sec)
+// matching `c`, using fast calendar field jumping. Returns -1 if no date matches within 28 years.
+export fn cron_next_epoch(c: Handle, after_epoch: i64) -> i64 {
+  let m_min: u64 = u64(r6_get64(c, 0u64))
+  let m_hr: u64 = u64(r6_get64(c, 1u64))
+  let m_dom: u64 = u64(r6_get64(c, 2u64))
+  let m_mon: u64 = u64(r6_get64(c, 3u64))
+  let m_dow: u64 = u64(r6_get64(c, 4u64))
+  let flags: u64 = u64(r6_get64(c, 5u64))
+
+  // Strictly next whole minute after after_epoch (Euclidean floor / 60 + 1)
+  let mut q: i64 = after_epoch / 60i64
+  let rem: i64 = after_epoch % 60i64
+  if rem < 0i64 { q = q - 1i64 }
+  let start_ep: i64 = (q + 1i64) * 60i64
+
+  let init: S6CrCal = s6cr_epoch_to_cal(start_ep)
+  let max_year: i64 = init.year + 28i64
+  let mut y: i64 = init.year
+  let mut mo: i64 = init.month
+  let mut da: i64 = init.day
+  let mut hr: i64 = init.hour
+  let mut mi: i64 = init.min
+
+  while y <= max_year {
+    // 1. Advance month
+    if (m_mon & shl(1u64, u64(mo))) == 0u64 {
+      mo = mo + 1i64
+      if mo > 12i64 { mo = 1i64 y = y + 1i64 }
+      da = 1i64
+      hr = 0i64
+      mi = 0i64
+      continue
+    }
+    // 2. Advance day within month
+    let dim: i64 = s6cr_days_in_month(y, mo)
+    if da > dim {
+      mo = mo + 1i64
+      if mo > 12i64 { mo = 1i64 y = y + 1i64 }
+      da = 1i64
+      hr = 0i64
+      mi = 0i64
+      continue
+    }
+    let dow: i64 = s6cr_dow_from_ymd(y, mo, da)
+    if s6cr_day_matches(m_dom, m_dow, flags, da, dow) == 0i64 {
+      da = da + 1i64
+      hr = 0i64
+      mi = 0i64
+      continue
+    }
+    // 3. Advance hour
+    if (m_hr & shl(1u64, u64(hr))) == 0u64 {
+      hr = hr + 1i64
+      mi = 0i64
+      if hr > 23i64 {
+        hr = 0i64
+        da = da + 1i64
+      }
+      continue
+    }
+    // 4. Advance minute
+    if (m_min & shl(1u64, u64(mi))) == 0u64 {
+      mi = mi + 1i64
+      if mi > 59i64 {
+        mi = 0i64
+        hr = hr + 1i64
+        if hr > 23i64 {
+          hr = 0i64
+          da = da + 1i64
+        }
+      }
+      continue
+    }
+    // Exact match!
+    return s6cr_days_from_ymd(y, mo, da) * 86400i64 + hr * 3600i64 + mi * 60i64
+  }
+  return -1i64
+}

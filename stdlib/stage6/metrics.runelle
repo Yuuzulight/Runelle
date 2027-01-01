@@ -1,0 +1,576 @@
+// Runelle Stage-6 Standard Library: Observability Metrics & Prometheus Exposition
+// Supports monotonic Counter, bidirectional Gauge, cumulative Histogram with
+// custom or default latency buckets, label sets, and Prometheus text format 0.0.4.
+module s6_metrics
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_getf64(h: Handle, idx: u64) -> f64
+extern fn r6_setf64(h: Handle, idx: u64, v: f64) -> i64
+extern fn r6_f64_to_bits(v: f64) -> u64
+
+// ---------------------------------------------------------------------------
+// Internal Byte Buffer & Formatting Helpers (zero handle leaks)
+// ---------------------------------------------------------------------------
+
+fn met_priv_buf_new(init_cap: i64) -> Handle {
+  let cap: i64 = if init_cap < 64i64 { 64i64 } else { init_cap }
+  let b: Handle = r6_alloc(24u64)
+  let d: Handle = r6_alloc(u64(cap))
+  r6_set64(b, 0u64, i64(u64(d)))
+  r6_set64(b, 1u64, 0i64)
+  r6_set64(b, 2u64, cap)
+  return b
+}
+
+fn met_priv_buf_ensure(b: Handle, extra: i64) -> i64 {
+  let cur: i64 = r6_get64(b, 1u64)
+  let mut cap: i64 = r6_get64(b, 2u64)
+  let need: i64 = cur + extra
+  if need <= cap { return 0i64 }
+  while cap < need { cap = cap * 2i64 }
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let nd: Handle = r6_realloc(d, u64(cap))
+  r6_set64(b, 0u64, i64(u64(nd)))
+  r6_set64(b, 2u64, cap)
+  return 0i64
+}
+
+fn met_priv_buf_push(b: Handle, ch: i64) -> i64 {
+  met_priv_buf_ensure(b, 1i64)
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_set8(d, u64(cur), ch & 255i64)
+  r6_set64(b, 1u64, cur + 1i64)
+  return 0i64
+}
+
+fn met_priv_buf_append_h(b: Handle, src: Handle) -> i64 {
+  if u64(src) == 0u64 { return 0i64 }
+  let count: i64 = i64(r6_len(src))
+  if count <= 0i64 { return 0i64 }
+  met_priv_buf_ensure(b, count)
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  tether src as sp, sn {
+    tether d as dp, dn {
+      let mut i: i64 = 0i64
+      while i < count {
+        ptr_set8(dp, u64(cur + i), dn, ptr_get8(sp, u64(i), sn))
+        i = i + 1i64
+      }
+    }
+  }
+  r6_set64(b, 1u64, cur + count)
+  return 0i64
+}
+
+fn met_priv_buf_append_lit(b: Handle, lit: Handle) -> i64 {
+  met_priv_buf_append_h(b, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn met_priv_buf_append_help_escaped(b: Handle, s: Handle) -> i64 {
+  if u64(s) == 0u64 { return 0i64 }
+  let n: i64 = i64(r6_len(s))
+  let mut i: i64 = 0i64
+  while i < n {
+    let c: i64 = r6_get8(s, u64(i))
+    if c == 92i64 {
+      met_priv_buf_push(b, 92i64)
+      met_priv_buf_push(b, 92i64)
+    } else if c == 10i64 {
+      met_priv_buf_push(b, 92i64)
+      met_priv_buf_push(b, 110i64)
+    } else {
+      met_priv_buf_push(b, c)
+    }
+    i = i + 1i64
+  }
+  return 0i64
+}
+
+fn met_priv_buf_append_u64(b: Handle, val: u64) -> i64 {
+  if val == 0u64 { return met_priv_buf_push(b, 48i64) }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut uv: u64 = val
+  let mut cnt: i64 = 0i64
+  while uv > 0u64 {
+    let dig: i64 = i64(uv % 10u64)
+    r6_set8(tmp, u64(cnt), 48i64 + dig)
+    cnt = cnt + 1i64
+    uv = uv / 10u64
+  }
+  let mut i: i64 = cnt - 1i64
+  while i >= 0i64 {
+    met_priv_buf_push(b, r6_get8(tmp, u64(i)))
+    i = i - 1i64
+  }
+  r6_free(tmp)
+  return 0i64
+}
+
+fn met_priv_buf_append_i64(b: Handle, val: i64) -> i64 {
+  if val < 0i64 {
+    met_priv_buf_push(b, 45i64)
+    return met_priv_buf_append_u64(b, 0u64 - u64(val))
+  }
+  return met_priv_buf_append_u64(b, u64(val))
+}
+
+// Formats f64 for Prometheus exposition: handles NaN, +Inf/-Inf, negative values,
+// integers without ".0", and fractional values up to 6 decimals with trailing zero trim.
+fn met_priv_buf_append_f64(b: Handle, val: f64) -> i64 {
+  let bits: u64 = r6_f64_to_bits(val)
+  let exp_bits: u64 = (bits >> 52u64) & 0x7FFu64
+  let mant_bits: u64 = bits & 0xFFFFFFFFFFFFFu64
+  let sign_bit: u64 = (bits >> 63u64) & 1u64
+  if exp_bits == 0x7FFu64 {
+    if mant_bits != 0u64 {
+      return met_priv_buf_append_lit(b, "NaN")
+    }
+    if sign_bit != 0u64 {
+      return met_priv_buf_append_lit(b, "-Inf")
+    }
+    return met_priv_buf_append_lit(b, "+Inf")
+  }
+  if val == 0.0 {
+    return met_priv_buf_push(b, 48i64)
+  }
+  let mut av: f64 = val
+  if av < 0.0 {
+    met_priv_buf_push(b, 45i64)
+    av = 0.0 - av
+  }
+  let scale: i64 = 1000000i64
+  let mut int_part: i64 = i64_from_f64(av)
+  let rem: f64 = av - f64(int_part)
+  let mut frac: i64 = i64_from_f64(rem * 1000000.0 + 0.5)
+  if frac >= scale {
+    int_part = int_part + 1i64
+    frac = frac - scale
+  }
+  met_priv_buf_append_i64(b, int_part)
+  if frac > 0i64 {
+    met_priv_buf_push(b, 46i64)
+    let tmp: Handle = r6_alloc(8u64)
+    let mut f: i64 = frac
+    let mut k: i64 = 5i64
+    while k >= 0i64 {
+      r6_set8(tmp, u64(k), 48i64 + (f % 10i64))
+      f = f / 10i64
+      k = k - 1i64
+    }
+    let mut last: i64 = 5i64
+    while last > 0i64 && r6_get8(tmp, u64(last)) == 48i64 {
+      last = last - 1i64
+    }
+    let mut j: i64 = 0i64
+    while j <= last {
+      met_priv_buf_push(b, r6_get8(tmp, u64(j)))
+      j = j + 1i64
+    }
+    r6_free(tmp)
+  }
+  return 0i64
+}
+
+fn met_priv_buf_finish(b: Handle) -> Handle {
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let out: Handle = r6_realloc(d, u64(cur))
+  r6_free(b)
+  return out
+}
+
+fn met_priv_clone(src: Handle) -> Handle {
+  if u64(src) == 0u64 { return r6_alloc(0u64) }
+  let n: u64 = r6_len(src)
+  let out: Handle = r6_alloc(n)
+  if n == 0u64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < n {
+        ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Metric Descriptor & Registry Layouts
+//
+// Metric Entry (72 bytes = 9 x i64):
+//   [0] kind         (0=counter, 1=gauge, 2=histogram)
+//   [1] name_h       (owned Handle)
+//   [2] help_h       (owned Handle)
+//   [3] labels_h     (owned Handle, empty or raw Prometheus label pairs e.g. method="GET")
+//   [4] val_bits     (f64 value for counter/gauge, or sum for histogram, stored via r6_setf64/getf64)
+//   [5] hist_count   (i64 total observations for histogram)
+//   [6] hist_nb      (i64 number of finite upper bounds)
+//   [7] hist_bounds  (Handle of f64[nb])
+//   [8] hist_buckets (Handle of i64[nb], cumulative counts)
+//
+// Registry (24 bytes = 3 x i64):
+//   [0] count
+//   [1] cap
+//   [2] entries_h    (Handle of entry Handles)
+// ---------------------------------------------------------------------------
+
+export fn metrics_registry_new() -> Handle {
+  let cap: i64 = 8i64
+  let reg: Handle = r6_alloc(24u64)
+  let entries: Handle = r6_alloc(u64(cap * 8i64))
+  r6_set64(reg, 0u64, 0i64)
+  r6_set64(reg, 1u64, cap)
+  r6_set64(reg, 2u64, i64(u64(entries)))
+  return reg
+}
+
+export fn metrics_registry_count(reg: Handle) -> i64 {
+  if u64(reg) == 0u64 { return 0i64 }
+  return r6_get64(reg, 0u64)
+}
+
+fn met_priv_get_entry(reg: Handle, id: i64) -> Handle {
+  if u64(reg) == 0u64 || id < 0i64 { return Handle(0u64) }
+  let cnt: i64 = r6_get64(reg, 0u64)
+  if id >= cnt { return Handle(0u64) }
+  let entries: Handle = Handle(u64(r6_get64(reg, 2u64)))
+  return Handle(u64(r6_get64(entries, u64(id))))
+}
+
+fn met_priv_reg_push(reg: Handle, entry: Handle) -> i64 {
+  let cnt: i64 = r6_get64(reg, 0u64)
+  let mut cap: i64 = r6_get64(reg, 1u64)
+  let mut entries: Handle = Handle(u64(r6_get64(reg, 2u64)))
+  if cnt == cap {
+    cap = cap * 2i64
+    entries = r6_realloc(entries, u64(cap * 8i64))
+    r6_set64(reg, 1u64, cap)
+    r6_set64(reg, 2u64, i64(u64(entries)))
+  }
+  r6_set64(entries, u64(cnt), i64(u64(entry)))
+  r6_set64(reg, 0u64, cnt + 1i64)
+  return cnt
+}
+
+fn met_priv_new_base_entry(kind: i64, name: Handle, help: Handle) -> Handle {
+  let e: Handle = r6_alloc(72u64)
+  r6_set64(e, 0u64, kind)
+  r6_set64(e, 1u64, i64(u64(met_priv_clone(name))))
+  r6_set64(e, 2u64, i64(u64(met_priv_clone(help))))
+  r6_set64(e, 3u64, i64(u64(r6_alloc(0u64))))
+  r6_setf64(e, 4u64, 0.0)
+  r6_set64(e, 5u64, 0i64)
+  r6_set64(e, 6u64, 0i64)
+  r6_set64(e, 7u64, 0i64)
+  r6_set64(e, 8u64, 0i64)
+  return e
+}
+
+export fn metrics_counter_new(reg: Handle, name: Handle, help: Handle) -> i64 {
+  if u64(reg) == 0u64 || u64(name) == 0u64 || r6_len(name) == 0u64 { return -1i64 }
+  let e: Handle = met_priv_new_base_entry(0i64, name, help)
+  return met_priv_reg_push(reg, e)
+}
+
+export fn metrics_gauge_new(reg: Handle, name: Handle, help: Handle) -> i64 {
+  if u64(reg) == 0u64 || u64(name) == 0u64 || r6_len(name) == 0u64 { return -1i64 }
+  let e: Handle = met_priv_new_base_entry(1i64, name, help)
+  return met_priv_reg_push(reg, e)
+}
+
+export fn metrics_histogram_new(reg: Handle, name: Handle, help: Handle, bounds_f64: Handle, num_bounds: i64) -> i64 {
+  if u64(reg) == 0u64 || u64(name) == 0u64 || r6_len(name) == 0u64 { return -1i64 }
+  if num_bounds < 0i64 { return -1i64 }
+  if num_bounds > 0i64 {
+    if u64(bounds_f64) == 0u64 { return -1i64 }
+    if r6_len(bounds_f64) < u64(num_bounds * 8i64) { return -1i64 }
+    // Verify strictly ascending finite bounds (also rejects NaN)
+    let b0: f64 = r6_getf64(bounds_f64, 0u64)
+    if b0 != b0 { return -1i64 }
+    let mut i: i64 = 1i64
+    while i < num_bounds {
+      let cur: f64 = r6_getf64(bounds_f64, u64(i))
+      let prev: f64 = r6_getf64(bounds_f64, u64(i - 1i64))
+      if cur != cur || prev != prev || cur <= prev {
+        return -1i64
+      }
+      i = i + 1i64
+    }
+  }
+  let e: Handle = met_priv_new_base_entry(2i64, name, help)
+  r6_set64(e, 6u64, num_bounds)
+  if num_bounds > 0i64 {
+    let bh: Handle = r6_alloc(u64(num_bounds * 8i64))
+    let ch: Handle = r6_alloc(u64(num_bounds * 8i64))
+    let mut i: i64 = 0i64
+    while i < num_bounds {
+      r6_setf64(bh, u64(i), r6_getf64(bounds_f64, u64(i)))
+      r6_set64(ch, u64(i), 0i64)
+      i = i + 1i64
+    }
+    r6_set64(e, 7u64, i64(u64(bh)))
+    r6_set64(e, 8u64, i64(u64(ch)))
+  }
+  return met_priv_reg_push(reg, e)
+}
+
+export fn metrics_histogram_default(reg: Handle, name: Handle, help: Handle) -> i64 {
+  let b: Handle = r6_alloc(88u64)
+  r6_setf64(b, 0u64, 0.005)
+  r6_setf64(b, 1u64, 0.01)
+  r6_setf64(b, 2u64, 0.025)
+  r6_setf64(b, 3u64, 0.05)
+  r6_setf64(b, 4u64, 0.1)
+  r6_setf64(b, 5u64, 0.25)
+  r6_setf64(b, 6u64, 0.5)
+  r6_setf64(b, 7u64, 1.0)
+  r6_setf64(b, 8u64, 2.5)
+  r6_setf64(b, 9u64, 5.0)
+  r6_setf64(b, 10u64, 10.0)
+  let id: i64 = metrics_histogram_new(reg, name, help, b, 11i64)
+  r6_free(b)
+  return id
+}
+
+export fn metrics_set_labels(reg: Handle, id: i64, labels_raw: Handle) -> i64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 { return -1i64 }
+  let old: Handle = Handle(u64(r6_get64(e, 3u64)))
+  if u64(old) != 0u64 { r6_free(old) }
+  r6_set64(e, 3u64, i64(u64(met_priv_clone(labels_raw))))
+  return 0i64
+}
+
+// ---------------------------------------------------------------------------
+// Counter, Gauge & Histogram Operations
+// ---------------------------------------------------------------------------
+
+export fn metrics_counter_inc(reg: Handle, id: i64, delta: f64) -> i64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 || r6_get64(e, 0u64) != 0i64 { return -1i64 }
+  if delta != delta || delta < 0.0 { return -1i64 }
+  let cur: f64 = r6_getf64(e, 4u64)
+  r6_setf64(e, 4u64, cur + delta)
+  return 0i64
+}
+
+export fn metrics_counter_get(reg: Handle, id: i64) -> f64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 || r6_get64(e, 0u64) != 0i64 { return 0.0 }
+  return r6_getf64(e, 4u64)
+}
+
+export fn metrics_gauge_set(reg: Handle, id: i64, val: f64) -> i64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 || r6_get64(e, 0u64) != 1i64 { return -1i64 }
+  r6_setf64(e, 4u64, val)
+  return 0i64
+}
+
+export fn metrics_gauge_add(reg: Handle, id: i64, delta: f64) -> i64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 || r6_get64(e, 0u64) != 1i64 { return -1i64 }
+  let cur: f64 = r6_getf64(e, 4u64)
+  r6_setf64(e, 4u64, cur + delta)
+  return 0i64
+}
+
+export fn metrics_gauge_get(reg: Handle, id: i64) -> f64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 || r6_get64(e, 0u64) != 1i64 { return 0.0 }
+  return r6_getf64(e, 4u64)
+}
+
+export fn metrics_histogram_observe(reg: Handle, id: i64, val: f64) -> i64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 || r6_get64(e, 0u64) != 2i64 { return -1i64 }
+  let nb: i64 = r6_get64(e, 6u64)
+  let bh: Handle = Handle(u64(r6_get64(e, 7u64)))
+  let ch: Handle = Handle(u64(r6_get64(e, 8u64)))
+  let mut i: i64 = 0i64
+  while i < nb {
+    if val <= r6_getf64(bh, u64(i)) {
+      let c: i64 = r6_get64(ch, u64(i))
+      r6_set64(ch, u64(i), c + 1i64)
+    }
+    i = i + 1i64
+  }
+  let cur_sum: f64 = r6_getf64(e, 4u64)
+  r6_setf64(e, 4u64, cur_sum + val)
+  let cur_cnt: i64 = r6_get64(e, 5u64)
+  r6_set64(e, 5u64, cur_cnt + 1i64)
+  return 0i64
+}
+
+export fn metrics_histogram_count(reg: Handle, id: i64) -> i64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 || r6_get64(e, 0u64) != 2i64 { return 0i64 }
+  return r6_get64(e, 5u64)
+}
+
+export fn metrics_histogram_sum(reg: Handle, id: i64) -> f64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 || r6_get64(e, 0u64) != 2i64 { return 0.0 }
+  return r6_getf64(e, 4u64)
+}
+
+export fn metrics_histogram_bucket(reg: Handle, id: i64, bucket_idx: i64) -> i64 {
+  let e: Handle = met_priv_get_entry(reg, id)
+  if u64(e) == 0u64 || r6_get64(e, 0u64) != 2i64 { return -1i64 }
+  let nb: i64 = r6_get64(e, 6u64)
+  if bucket_idx < 0i64 || bucket_idx > nb { return -1i64 }
+  if bucket_idx == nb { return r6_get64(e, 5u64) }
+  let ch: Handle = Handle(u64(r6_get64(e, 8u64)))
+  return r6_get64(ch, u64(bucket_idx))
+}
+
+// ---------------------------------------------------------------------------
+// Prometheus Text Exposition Format 0.0.4 Renderer
+// ---------------------------------------------------------------------------
+
+export fn metrics_render_prometheus(reg: Handle) -> Handle {
+  if u64(reg) == 0u64 { return r6_alloc(0u64) }
+  let cnt: i64 = r6_get64(reg, 0u64)
+  let entries: Handle = Handle(u64(r6_get64(reg, 2u64)))
+  let b: Handle = met_priv_buf_new(256i64)
+
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let e: Handle = Handle(u64(r6_get64(entries, u64(i))))
+    let kind: i64 = r6_get64(e, 0u64)
+    let name: Handle = Handle(u64(r6_get64(e, 1u64)))
+    let help: Handle = Handle(u64(r6_get64(e, 2u64)))
+    let labels: Handle = Handle(u64(r6_get64(e, 3u64)))
+    let has_labels: i64 = if u64(labels) != 0u64 && r6_len(labels) > 0u64 { 1i64 } else { 0i64 }
+
+    if u64(help) != 0u64 && r6_len(help) > 0u64 {
+      met_priv_buf_append_lit(b, "# HELP ")
+      met_priv_buf_append_h(b, name)
+      met_priv_buf_push(b, 32i64)
+      met_priv_buf_append_help_escaped(b, help)
+      met_priv_buf_push(b, 10i64)
+    }
+
+    met_priv_buf_append_lit(b, "# TYPE ")
+    met_priv_buf_append_h(b, name)
+    if kind == 0i64 {
+      met_priv_buf_append_lit(b, " counter\n")
+      met_priv_buf_append_h(b, name)
+      if has_labels != 0i64 {
+        met_priv_buf_push(b, 123i64)
+        met_priv_buf_append_h(b, labels)
+        met_priv_buf_push(b, 125i64)
+      }
+      met_priv_buf_push(b, 32i64)
+      met_priv_buf_append_f64(b, r6_getf64(e, 4u64))
+      met_priv_buf_push(b, 10i64)
+    } else if kind == 1i64 {
+      met_priv_buf_append_lit(b, " gauge\n")
+      met_priv_buf_append_h(b, name)
+      if has_labels != 0i64 {
+        met_priv_buf_push(b, 123i64)
+        met_priv_buf_append_h(b, labels)
+        met_priv_buf_push(b, 125i64)
+      }
+      met_priv_buf_push(b, 32i64)
+      met_priv_buf_append_f64(b, r6_getf64(e, 4u64))
+      met_priv_buf_push(b, 10i64)
+    } else {
+      met_priv_buf_append_lit(b, " histogram\n")
+      let nb: i64 = r6_get64(e, 6u64)
+      let bh: Handle = Handle(u64(r6_get64(e, 7u64)))
+      let ch: Handle = Handle(u64(r6_get64(e, 8u64)))
+      let mut k: i64 = 0i64
+      while k < nb {
+        met_priv_buf_append_h(b, name)
+        met_priv_buf_append_lit(b, "_bucket{")
+        if has_labels != 0i64 {
+          met_priv_buf_append_h(b, labels)
+          met_priv_buf_push(b, 44i64)
+        }
+        met_priv_buf_append_lit(b, "le=\"")
+        met_priv_buf_append_f64(b, r6_getf64(bh, u64(k)))
+        met_priv_buf_append_lit(b, "\"} ")
+        met_priv_buf_append_i64(b, r6_get64(ch, u64(k)))
+        met_priv_buf_push(b, 10i64)
+        k = k + 1i64
+      }
+      // +Inf bucket
+      met_priv_buf_append_h(b, name)
+      met_priv_buf_append_lit(b, "_bucket{")
+      if has_labels != 0i64 {
+        met_priv_buf_append_h(b, labels)
+        met_priv_buf_push(b, 44i64)
+      }
+      met_priv_buf_append_lit(b, "le=\"+Inf\"} ")
+      met_priv_buf_append_i64(b, r6_get64(e, 5u64))
+      met_priv_buf_push(b, 10i64)
+
+      // _sum
+      met_priv_buf_append_h(b, name)
+      met_priv_buf_append_lit(b, "_sum")
+      if has_labels != 0i64 {
+        met_priv_buf_push(b, 123i64)
+        met_priv_buf_append_h(b, labels)
+        met_priv_buf_push(b, 125i64)
+      }
+      met_priv_buf_push(b, 32i64)
+      met_priv_buf_append_f64(b, r6_getf64(e, 4u64))
+      met_priv_buf_push(b, 10i64)
+
+      // _count
+      met_priv_buf_append_h(b, name)
+      met_priv_buf_append_lit(b, "_count")
+      if has_labels != 0i64 {
+        met_priv_buf_push(b, 123i64)
+        met_priv_buf_append_h(b, labels)
+        met_priv_buf_push(b, 125i64)
+      }
+      met_priv_buf_push(b, 32i64)
+      met_priv_buf_append_i64(b, r6_get64(e, 5u64))
+      met_priv_buf_push(b, 10i64)
+    }
+    i = i + 1i64
+  }
+  return met_priv_buf_finish(b)
+}
+
+export fn metrics_registry_free(reg: Handle) -> i64 {
+  if u64(reg) == 0u64 { return 0i64 }
+  let cnt: i64 = r6_get64(reg, 0u64)
+  let entries: Handle = Handle(u64(r6_get64(reg, 2u64)))
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let e: Handle = Handle(u64(r6_get64(entries, u64(i))))
+    if u64(e) != 0u64 {
+      let name: Handle = Handle(u64(r6_get64(e, 1u64)))
+      let help: Handle = Handle(u64(r6_get64(e, 2u64)))
+      let labels: Handle = Handle(u64(r6_get64(e, 3u64)))
+      let bh: Handle = Handle(u64(r6_get64(e, 7u64)))
+      let ch: Handle = Handle(u64(r6_get64(e, 8u64)))
+      if u64(name) != 0u64 { r6_free(name) }
+      if u64(help) != 0u64 { r6_free(help) }
+      if u64(labels) != 0u64 { r6_free(labels) }
+      if u64(bh) != 0u64 { r6_free(bh) }
+      if u64(ch) != 0u64 { r6_free(ch) }
+      r6_free(e)
+    }
+    i = i + 1i64
+  }
+  r6_free(entries)
+  r6_free(reg)
+  return 0i64
+}

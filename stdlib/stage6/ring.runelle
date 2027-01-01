@@ -1,0 +1,333 @@
+// Runelle Stage-6 Standard Library: Thread-Safe RingBuf64 & WorkQueue
+// Bounded MPMC circular buffer and closeable producer-consumer WorkQueue.
+module s6_ring
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_yield() -> i64
+extern fn r6_sleep_ms(ms: i64) -> i64
+
+extern fn r6_mutex_new() -> Handle
+extern fn r6_mutex_lock(h: Handle) -> i64
+extern fn r6_mutex_unlock(h: Handle) -> i64
+extern fn r6_mutex_free(h: Handle) -> i64
+extern fn r6_atomic_new(init: i64) -> Handle
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_store(h: Handle, v: i64) -> i64
+extern fn r6_atomic_add(h: Handle, delta: i64) -> i64
+
+// --- RingBuf64 ---
+// Layout (48 bytes = 6 x i64):
+//   [0] cap    (i64, immutable, 1..1048576)
+//   [1] head   (i64, read cursor)
+//   [2] tail   (i64, write cursor)
+//   [3] count  (i64, current items in 0..cap)
+//   [4] buf_h  (Handle, cap * 8 bytes)
+//   [5] mu_h   (Handle, mutex guarding head/tail/count/buf)
+
+export enum RingPop {
+  Val(i64),
+  Empty,
+}
+
+export fn ring_new(cap: i64) -> Handle {
+  geis cap >= 1i64 && cap <= 1048576i64
+  let r: Handle = r6_alloc(48u64)
+  let buf_h: Handle = r6_alloc(u64(cap) * 8u64)
+  let mu_h: Handle = r6_mutex_new()
+  r6_set64(r, 0u64, cap)
+  r6_set64(r, 1u64, 0i64)
+  r6_set64(r, 2u64, 0i64)
+  r6_set64(r, 3u64, 0i64)
+  r6_set64(r, 4u64, i64(u64(buf_h)))
+  r6_set64(r, 5u64, i64(u64(mu_h)))
+  return r
+}
+
+export fn ring_free(r: Handle) -> i64 {
+  let buf_h: Handle = Handle(u64(r6_get64(r, 4u64)))
+  let mu_h: Handle = Handle(u64(r6_get64(r, 5u64)))
+  r6_mutex_free(mu_h)
+  r6_free(buf_h)
+  r6_free(r)
+  return 0i64
+}
+
+export fn ring_cap(r: Handle) -> i64 {
+  return r6_get64(r, 0u64)
+}
+
+export fn ring_len(r: Handle) -> i64 {
+  let mu_h: Handle = Handle(u64(r6_get64(r, 5u64)))
+  r6_mutex_lock(mu_h)
+  let n: i64 = r6_get64(r, 3u64)
+  r6_mutex_unlock(mu_h)
+  return n
+}
+
+export fn ring_is_empty(r: Handle) -> i64 {
+  return if ring_len(r) == 0i64 { 1i64 } else { 0i64 }
+}
+
+export fn ring_is_full(r: Handle) -> i64 {
+  let cap: i64 = r6_get64(r, 0u64)
+  let mu_h: Handle = Handle(u64(r6_get64(r, 5u64)))
+  r6_mutex_lock(mu_h)
+  let n: i64 = r6_get64(r, 3u64)
+  r6_mutex_unlock(mu_h)
+  return if n == cap { 1i64 } else { 0i64 }
+}
+
+// Non-blocking push: returns 1 if pushed, 0 if full.
+export fn ring_try_push(r: Handle, val: i64) -> i64 {
+  let cap: i64 = r6_get64(r, 0u64)
+  let buf_h: Handle = Handle(u64(r6_get64(r, 4u64)))
+  let mu_h: Handle = Handle(u64(r6_get64(r, 5u64)))
+  r6_mutex_lock(mu_h)
+  let cnt: i64 = r6_get64(r, 3u64)
+  if cnt >= cap {
+    r6_mutex_unlock(mu_h)
+    return 0i64
+  }
+  let tail: i64 = r6_get64(r, 2u64)
+  r6_set64(buf_h, u64(tail), val)
+  let mut next_tail: i64 = tail + 1i64
+  if next_tail == cap { next_tail = 0i64 }
+  r6_set64(r, 2u64, next_tail)
+  r6_set64(r, 3u64, cnt + 1i64)
+  r6_mutex_unlock(mu_h)
+  return 1i64
+}
+
+// Non-blocking pop: returns RingPop::Val(v) or RingPop::Empty.
+export fn ring_try_pop(r: Handle) -> RingPop {
+  let cap: i64 = r6_get64(r, 0u64)
+  let buf_h: Handle = Handle(u64(r6_get64(r, 4u64)))
+  let mu_h: Handle = Handle(u64(r6_get64(r, 5u64)))
+  r6_mutex_lock(mu_h)
+  let cnt: i64 = r6_get64(r, 3u64)
+  if cnt == 0i64 {
+    r6_mutex_unlock(mu_h)
+    return RingPop::Empty
+  }
+  let head: i64 = r6_get64(r, 1u64)
+  let val: i64 = r6_get64(buf_h, u64(head))
+  let mut next_head: i64 = head + 1i64
+  if next_head == cap { next_head = 0i64 }
+  r6_set64(r, 1u64, next_head)
+  r6_set64(r, 3u64, cnt - 1i64)
+  r6_mutex_unlock(mu_h)
+  return RingPop::Val(val)
+}
+
+// Non-blocking pop writing popped i64 into out_h[0]; returns 1 if popped, 0 if empty.
+export fn ring_try_pop_into(r: Handle, out_h: Handle) -> i64 {
+  let res: RingPop = ring_try_pop(r)
+  return match res {
+    RingPop::Val(v) => {
+      r6_set64(out_h, 0u64, v)
+      1i64
+    },
+    RingPop::Empty => 0i64,
+  }
+}
+
+// --- WorkQueue (Lock-Minimal Closeable MPMC Producer-Consumer Pipeline) ---
+// Layout (80 bytes = 10 x i64):
+//   [0] cap       (i64, immutable)
+//   [1] head      (i64, under mu_h)
+//   [2] tail      (i64, under mu_h)
+//   [3] count     (i64, under mu_h)
+//   [4] closed    (i64, under mu_h)
+//   [5] buf_h     (Handle, cap * 8 bytes)
+//   [6] mu_h      (Handle, short-hold mutex)
+//   [7] closed_a  (Handle, lock-free atomic mirror of closed)
+//   [8] pushed_a  (Handle, lock-free atomic total pushed)
+//   [9] popped_a  (Handle, lock-free atomic total popped)
+
+export enum WorkPop {
+  Item(i64),
+  Empty,
+  Closed,
+}
+
+export fn wq_new(cap: i64) -> Handle {
+  geis cap >= 1i64 && cap <= 1048576i64
+  let q: Handle = r6_alloc(80u64)
+  let buf_h: Handle = r6_alloc(u64(cap) * 8u64)
+  let mu_h: Handle = r6_mutex_new()
+  let closed_a: Handle = r6_atomic_new(0i64)
+  let pushed_a: Handle = r6_atomic_new(0i64)
+  let popped_a: Handle = r6_atomic_new(0i64)
+
+  r6_set64(q, 0u64, cap)
+  r6_set64(q, 1u64, 0i64)
+  r6_set64(q, 2u64, 0i64)
+  r6_set64(q, 3u64, 0i64)
+  r6_set64(q, 4u64, 0i64)
+  r6_set64(q, 5u64, i64(u64(buf_h)))
+  r6_set64(q, 6u64, i64(u64(mu_h)))
+  r6_set64(q, 7u64, i64(u64(closed_a)))
+  r6_set64(q, 8u64, i64(u64(pushed_a)))
+  r6_set64(q, 9u64, i64(u64(popped_a)))
+  return q
+}
+
+export fn wq_free(q: Handle) -> i64 {
+  let buf_h: Handle = Handle(u64(r6_get64(q, 5u64)))
+  let mu_h: Handle = Handle(u64(r6_get64(q, 6u64)))
+  let closed_a: Handle = Handle(u64(r6_get64(q, 7u64)))
+  let pushed_a: Handle = Handle(u64(r6_get64(q, 8u64)))
+  let popped_a: Handle = Handle(u64(r6_get64(q, 9u64)))
+  r6_mutex_free(mu_h)
+  r6_atomic_free(closed_a)
+  r6_atomic_free(pushed_a)
+  r6_atomic_free(popped_a)
+  r6_free(buf_h)
+  r6_free(q)
+  return 0i64
+}
+
+export fn wq_cap(q: Handle) -> i64 {
+  return r6_get64(q, 0u64)
+}
+
+export fn wq_len(q: Handle) -> i64 {
+  let mu_h: Handle = Handle(u64(r6_get64(q, 6u64)))
+  r6_mutex_lock(mu_h)
+  let n: i64 = r6_get64(q, 3u64)
+  r6_mutex_unlock(mu_h)
+  return n
+}
+
+export fn wq_is_closed(q: Handle) -> i64 {
+  let closed_a: Handle = Handle(u64(r6_get64(q, 7u64)))
+  return r6_atomic_load(closed_a)
+}
+
+export fn wq_pushed(q: Handle) -> i64 {
+  let pushed_a: Handle = Handle(u64(r6_get64(q, 8u64)))
+  return r6_atomic_load(pushed_a)
+}
+
+export fn wq_popped(q: Handle) -> i64 {
+  let popped_a: Handle = Handle(u64(r6_get64(q, 9u64)))
+  return r6_atomic_load(popped_a)
+}
+
+// Closes the WorkQueue; subsequent pushes fail while buffered items remain drainable.
+export fn wq_close(q: Handle) -> i64 {
+  let mu_h: Handle = Handle(u64(r6_get64(q, 6u64)))
+  let closed_a: Handle = Handle(u64(r6_get64(q, 7u64)))
+  r6_mutex_lock(mu_h)
+  r6_set64(q, 4u64, 1i64)
+  r6_atomic_store(closed_a, 1i64)
+  r6_mutex_unlock(mu_h)
+  return 0i64
+}
+
+// Non-blocking push: returns 1 if pushed, 0 if full, -1 if closed.
+export fn wq_try_push(q: Handle, val: i64) -> i64 {
+  let closed_a: Handle = Handle(u64(r6_get64(q, 7u64)))
+  if r6_atomic_load(closed_a) != 0i64 {
+    return -1i64
+  }
+  let cap: i64 = r6_get64(q, 0u64)
+  let buf_h: Handle = Handle(u64(r6_get64(q, 5u64)))
+  let mu_h: Handle = Handle(u64(r6_get64(q, 6u64)))
+  let pushed_a: Handle = Handle(u64(r6_get64(q, 8u64)))
+
+  r6_mutex_lock(mu_h)
+  if r6_get64(q, 4u64) != 0i64 {
+    r6_mutex_unlock(mu_h)
+    return -1i64
+  }
+  let cnt: i64 = r6_get64(q, 3u64)
+  if cnt >= cap {
+    r6_mutex_unlock(mu_h)
+    return 0i64
+  }
+  let tail: i64 = r6_get64(q, 2u64)
+  r6_set64(buf_h, u64(tail), val)
+  let mut next_tail: i64 = tail + 1i64
+  if next_tail == cap { next_tail = 0i64 }
+  r6_set64(q, 2u64, next_tail)
+  r6_set64(q, 3u64, cnt + 1i64)
+  r6_mutex_unlock(mu_h)
+  r6_atomic_add(pushed_a, 1i64)
+  return 1i64
+}
+
+// Blocking push with yield/sleep backoff: returns 1 if pushed, 0 if closed.
+export fn wq_push(q: Handle, val: i64) -> i64 {
+  let mut spins: i64 = 0i64
+  while true {
+    let rc: i64 = wq_try_push(q, val)
+    if rc == 1i64 { return 1i64 }
+    if rc < 0i64 { return 0i64 }
+    if spins < 64i64 {
+      r6_yield()
+      spins = spins + 1i64
+    } else {
+      r6_sleep_ms(1i64)
+    }
+  }
+  return 0i64
+}
+
+// Non-blocking pop: returns WorkPop::Item(v), WorkPop::Empty, or WorkPop::Closed.
+export fn wq_try_pop(q: Handle) -> WorkPop {
+  let cap: i64 = r6_get64(q, 0u64)
+  let buf_h: Handle = Handle(u64(r6_get64(q, 5u64)))
+  let mu_h: Handle = Handle(u64(r6_get64(q, 6u64)))
+  let popped_a: Handle = Handle(u64(r6_get64(q, 9u64)))
+
+  r6_mutex_lock(mu_h)
+  let cnt: i64 = r6_get64(q, 3u64)
+  if cnt == 0i64 {
+    let is_cl: i64 = r6_get64(q, 4u64)
+    r6_mutex_unlock(mu_h)
+    if is_cl != 0i64 {
+      return WorkPop::Closed
+    }
+    return WorkPop::Empty
+  }
+  let head: i64 = r6_get64(q, 1u64)
+  let val: i64 = r6_get64(buf_h, u64(head))
+  let mut next_head: i64 = head + 1i64
+  if next_head == cap { next_head = 0i64 }
+  r6_set64(q, 1u64, next_head)
+  r6_set64(q, 3u64, cnt - 1i64)
+  r6_mutex_unlock(mu_h)
+  r6_atomic_add(popped_a, 1i64)
+  return WorkPop::Item(val)
+}
+
+// Blocking pop with yield/sleep backoff: returns WorkPop::Item(v) or WorkPop::Closed.
+export fn wq_pop(q: Handle) -> WorkPop {
+  let mut spins: i64 = 0i64
+  while true {
+    let res: WorkPop = wq_try_pop(q)
+    let tag: i64 = match res {
+      WorkPop::Item(v) => {
+        let _x: i64 = v
+        1i64
+      },
+      WorkPop::Closed => 2i64,
+      WorkPop::Empty => 0i64,
+    }
+    if tag != 0i64 {
+      return res
+    }
+    if spins < 64i64 {
+      r6_yield()
+      spins = spins + 1i64
+    } else {
+      r6_sleep_ms(1i64)
+    }
+  }
+  return WorkPop::Closed
+}

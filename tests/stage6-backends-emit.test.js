@@ -1,0 +1,412 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const STDLIB6_DIR = path.join(REPO_ROOT, 'stdlib', 'stage6');
+const STAGE4_DIR = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage4');
+const STAGE6_DIR = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage6');
+
+const SKIP = process.platform !== 'linux' || process.arch !== 'x64';
+const CLEAN_ENV = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
+
+const SHARED_RC6 = '/tmp/rc6_shared/rc6_3';
+const SHARED_RT6_OBJ = '/tmp/rc6_shared/runtime-stage6-vheap.o';
+const OUT_BACKENDS_DIR = '/tmp/test_s6_backends';
+
+function runRc6(compiler, args) {
+  return spawnSync(compiler, args, { env: CLEAN_ENV, maxBuffer: 64 << 20, timeout: 60000 });
+}
+
+function mustRunRc6(compiler, args) {
+  const res = runRc6(compiler, args);
+  assert.equal(
+    res.status,
+    0,
+    `${path.basename(compiler)} ${args.join(' ')} failed (${res.status}): ${res.stderr ? res.stderr.toString('utf8') : ''}`
+  );
+  return res;
+}
+
+function acquireCompiler(tmp) {
+  if (fs.existsSync(SHARED_RC6) && fs.existsSync(SHARED_RT6_OBJ)) {
+    return { rc6: SHARED_RC6, rt6Obj: SHARED_RT6_OBJ };
+  }
+  const { bootstrapStage4Compilers } = require(path.join(REPO_ROOT, 'tools', 'ci', 'stage4-cross-verify.js'));
+  const rt4Src = path.join(STAGE4_DIR, 'runtime-stage4.c');
+  const rc4OptSrc = path.join(STAGE4_DIR, 'runellec4-opt.runelle');
+  const rt6Src = path.join(STAGE6_DIR, 'runtime-stage6-vheap.c');
+  const rc6SsaSrc = path.join(STAGE6_DIR, 'runellec6-ssa.runelle');
+  const rc6SelfSrc = path.join(STAGE6_DIR, 'runellec6-selfhost.runelle');
+
+  const rt4Obj = path.join(tmp, 'runtime-stage4.o');
+  const rt6Obj = path.join(tmp, 'runtime-stage6-vheap.o');
+  execFileSync('gcc', ['-std=c11', '-O2', '-c', rt4Src, '-o', rt4Obj], { env: CLEAN_ENV, timeout: 30000 });
+  execFileSync('gcc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-c', rt6Src, '-o', rt6Obj], {
+    env: CLEAN_ENV,
+    timeout: 30000,
+  });
+
+  const boot = bootstrapStage4Compilers(path.join(tmp, 'boot'), ['linux-x64']);
+  const rc4 = boot['linux-x64'];
+  const c4 = (comp, srcBuf, outObj) => {
+    const r = spawnSync(comp, [], { input: srcBuf, env: CLEAN_ENV, maxBuffer: 64 << 20, timeout: 60000 });
+    assert.equal(r.status, 0, `${path.basename(comp)} failed: ${r.stderr.toString('utf8')}`);
+    fs.writeFileSync(outObj, r.stdout);
+  };
+  const rc4OptBuf = fs.readFileSync(rc4OptSrc);
+  for (let i = 1; i <= 3; i++) {
+    const prev = i === 1 ? rc4 : path.join(tmp, `rc4opt_${i - 1}`);
+    const obj = path.join(tmp, `rc4opt_${i}.o`);
+    c4(prev, rc4OptBuf, obj);
+    execFileSync('gcc', ['-no-pie', obj, rt4Obj, '-o', path.join(tmp, `rc4opt_${i}`)], { env: CLEAN_ENV, timeout: 30000 });
+  }
+  c4(path.join(tmp, 'rc4opt_3'), fs.readFileSync(rc6SsaSrc), path.join(tmp, 's0.o'));
+  const s0 = path.join(tmp, 's0');
+  execFileSync('gcc', ['-no-pie', path.join(tmp, 's0.o'), rt4Obj, '-o', s0], { env: CLEAN_ENV, timeout: 30000 });
+
+  for (let i = 1; i <= 3; i++) {
+    const prev = i === 1 ? s0 : path.join(tmp, `rc6_${i - 1}`);
+    const obj = path.join(tmp, `rc6_${i}.o`);
+    mustRunRc6(prev, [rc6SelfSrc, '-o', obj]);
+    execFileSync('gcc', ['-no-pie', obj, rt6Obj, '-o', path.join(tmp, `rc6_${i}`)], { env: CLEAN_ENV, timeout: 30000 });
+  }
+  return { rc6: path.join(tmp, 'rc6_3'), rt6Obj };
+}
+
+function extractTextSection(target, buf) {
+  if (target === 'arm64-elf') {
+    const shoff = Number(buf.readBigUInt64LE(40));
+    const off = Number(buf.readBigUInt64LE(shoff + 64 + 24));
+    const sz = Number(buf.readBigUInt64LE(shoff + 64 + 32));
+    return buf.subarray(off, off + sz);
+  }
+  if (target === 'arm64-macho') {
+    const sz = Number(buf.readBigUInt64LE(32 + 72 + 40));
+    const off = buf.readUInt32LE(32 + 72 + 48);
+    return buf.subarray(off, off + sz);
+  }
+  throw new Error(`Unsupported target ${target}`);
+}
+
+test('Runelle Stage-6 Wave-7E: Wasm 1.0 binary emitter, GPU WGSL/PTX emitter & Cross-OS binary/RMI inspector', { skip: SKIP, timeout: 180000 }, async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-s6-backends-'));
+  fs.mkdirSync(OUT_BACKENDS_DIR, { recursive: true });
+  try {
+    const { rc6, rt6Obj } = acquireCompiler(tmp);
+    const mods = ['wasm_emit', 'gpu_emit', 'obj_inspect'];
+    const modArtifacts = {};
+
+    await t.test('1. Separate .rmi compilation across all 4 targets + bit-identical ARM64 .text + hygiene', () => {
+      const forbiddenRe = new RegExp('b' + 'lood', 'i');
+      const homeRe = new RegExp('/home/' + 'antigravity');
+      for (const name of mods) {
+        const srcPath = path.join(STDLIB6_DIR, `${name}.runelle`);
+        assert.ok(fs.existsSync(srcPath), `missing ${srcPath}`);
+        const srcText = fs.readFileSync(srcPath, 'utf8');
+        assert.doesNotMatch(srcText, forbiddenRe, `${name}.runelle contains forbidden word`);
+        assert.doesNotMatch(srcText, homeRe, `${name}.runelle contains hardcoded user home path`);
+        assert.doesNotMatch(srcText, /\br4_[a-zA-Z0-9_]+/, `${name}.runelle must have zero r4_* calls`);
+
+        const x64Obj = path.join(tmp, `${name}.x64-elf.o`);
+        const rmiPath = path.join(tmp, `${name}.rmi`);
+        const winObj = path.join(tmp, `${name}.win64-coff.o`);
+        const armElfObj = path.join(tmp, `${name}.arm64-elf.o`);
+        const armMachoObj = path.join(tmp, `${name}.arm64-macho.o`);
+
+        mustRunRc6(rc6, [srcPath, '--lib', '--emit-rmi', rmiPath, '-o', x64Obj]);
+        mustRunRc6(rc6, [srcPath, '--lib', '--target', 'win64-coff', '-o', winObj]);
+        mustRunRc6(rc6, [srcPath, '--lib', '--target', 'arm64-elf', '-o', armElfObj]);
+        mustRunRc6(rc6, [srcPath, '--lib', '--target', 'arm64-macho', '-o', armMachoObj]);
+
+        const rmiText = fs.readFileSync(rmiPath, 'utf8');
+        assert.match(rmiText, /^RMI1\nHASH [0-9a-f]{16}\n/m, `invalid RMI1 header in ${name}.rmi`);
+
+        const elfText = extractTextSection('arm64-elf', fs.readFileSync(armElfObj));
+        const machoText = extractTextSection('arm64-macho', fs.readFileSync(armMachoObj));
+        assert.ok(elfText.length > 0, `empty arm64 .text for ${name}`);
+        assert.ok(
+          elfText.equals(machoText),
+          `arm64-elf vs arm64-macho .text mismatch for ${name} (${elfText.length}B vs ${machoText.length}B)`
+        );
+
+        const nmUndef = execFileSync('nm', ['-u', x64Obj], { env: CLEAN_ENV, encoding: 'utf8' });
+        assert.doesNotMatch(nmUndef, /\br4_/, `${name}.o must not reference r4_* symbols`);
+
+        modArtifacts[name] = { x64Obj, rmiPath, winObj, armElfObj, armMachoObj, rmiText };
+      }
+    });
+
+    const outWasmPath = path.join(OUT_BACKENDS_DIR, 'out.wasm');
+    const customWasmPath = path.join(OUT_BACKENDS_DIR, 'custom.wasm');
+    const wgslSaxpyPath = path.join(tmp, 'saxpy.wgsl');
+    const wgslGemmPath = path.join(tmp, 'gemm.wgsl');
+    const ptxVecAddPath = path.join(tmp, 'vec_add.ptx');
+    const ptxDotPath = path.join(tmp, 'dot_f32.ptx');
+
+    const wasmEmitHashMatch = modArtifacts.wasm_emit.rmiText.match(/^HASH ([0-9a-f]{16})$/m);
+    assert.ok(wasmEmitHashMatch, 'expected HASH line in wasm_emit.rmi');
+    const expectedRmiHash = wasmEmitHashMatch[1];
+
+    await t.test('2. Native Stage-6 harness emits .wasm, WGSL/PTX shaders, inspects all 6 real binary formats, 0 leaks', () => {
+      const appSrc = `program
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_file_read(path: str) -> Handle
+extern fn r6_file_write(path: str, data: Handle) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_print_u64(v: u64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+fn write_file_and_free(path: str, data: Handle) -> i64 {
+  let rc: i64 = r6_file_write(path, data)
+  r6_free(path)
+  r6_free(data)
+  return rc
+}
+
+fn build_custom_wasm() -> Handle {
+  let m: Handle = wasm_new()
+  let t2: i64 = wasm_add_type(m, 2i64, 1i64)
+  let t3: i64 = wasm_add_type(m, 3i64, 1i64)
+  let t1: i64 = wasm_add_type(m, 1i64, 1i64)
+  let t0: i64 = wasm_add_type(m, 0i64, 1i64)
+
+  // func 0: add2(a, b) = a + b
+  let b0: Handle = wasm_buf_new()
+  let _0a: i64 = wasm_op_local_get(b0, 0i64)
+  let _0b: i64 = wasm_op_local_get(b0, 1i64)
+  let _0c: i64 = wasm_op_i64_add(b0)
+  let raw0: Handle = wasm_buf_finish(b0)
+  let n0: str = "add2"
+  let f0: i64 = wasm_add_func(m, t2, n0, raw0)
+  r6_free(n0) r6_free(raw0)
+
+  // func 1: mul_add(a, b, c) = a * b + c
+  let b1: Handle = wasm_buf_new()
+  let _1a: i64 = wasm_op_local_get(b1, 0i64)
+  let _1b: i64 = wasm_op_local_get(b1, 1i64)
+  let _1c: i64 = wasm_op_i64_mul(b1)
+  let _1d: i64 = wasm_op_local_get(b1, 2i64)
+  let _1e: i64 = wasm_op_i64_add(b1)
+  let raw1: Handle = wasm_buf_finish(b1)
+  let n1: str = "mul_add"
+  let _f1: i64 = wasm_add_func(m, t3, n1, raw1)
+  r6_free(n1) r6_free(raw1)
+
+  // func 2: double_via_call(x) = add2(x, x)
+  let b2: Handle = wasm_buf_new()
+  let _2a: i64 = wasm_op_local_get(b2, 0i64)
+  let _2b: i64 = wasm_op_local_get(b2, 0i64)
+  let _2c: i64 = wasm_op_call(b2, f0)
+  let raw2: Handle = wasm_buf_finish(b2)
+  let n2: str = "double_via_call"
+  let _f2: i64 = wasm_add_func(m, t1, n2, raw2)
+  r6_free(n2) r6_free(raw2)
+
+  // func 3: neg_const() = -1234567890123 (exercises multi-byte signed LEB128!)
+  let b3: Handle = wasm_buf_new()
+  let _3a: i64 = wasm_op_i64_const(b3, -1234567890123i64)
+  let raw3: Handle = wasm_buf_finish(b3)
+  let n3: str = "neg_const"
+  let _f3: i64 = wasm_add_func(m, t0, n3, raw3)
+  r6_free(n3) r6_free(raw3)
+
+  let bin: Handle = wasm_emit_binary(m)
+  wasm_free(m)
+  return bin
+}
+
+fn inspect_file(path: str, exp_fmt: i64, exp_arch: i64, min_secs: i64) -> i64 {
+  let buf: Handle = r6_file_read(path)
+  r6_free(path)
+  if u64(buf) == 0u64 { return 1i64 }
+  let sum: ObjSummary = obj_inspect_summary(buf)
+  let f: i64 = obj_detect_format(buf)
+  let a: i64 = obj_arch_id(buf)
+  let s: i64 = obj_section_count(buf)
+  r6_free(buf)
+  if f != exp_fmt || a != exp_arch || s < min_secs { return 1i64 }
+  if sum.format != f || sum.arch != a || sum.sections != s || sum.byte_len == 0u64 { return 1i64 }
+  return 0i64
+}
+
+fn main() -> i64 {
+  let mut fails: i64 = 0i64
+
+  // 1. Emit add+fib .wasm and custom .wasm
+  let wasm_bin: Handle = wasm_emit_add_and_fib()
+  if write_file_and_free(${JSON.stringify(outWasmPath)}, wasm_bin) != 0i64 { fails = fails + 1i64 }
+
+  let custom_bin: Handle = build_custom_wasm()
+  if write_file_and_free(${JSON.stringify(customWasmPath)}, custom_bin) != 0i64 { fails = fails + 1i64 }
+
+  // 2. Emit all 4 GPU compute shaders (WGSL + PTX)
+  if write_file_and_free(${JSON.stringify(wgslSaxpyPath)}, gpu_emit_wgsl_saxpy(128i64)) != 0i64 { fails = fails + 1i64 }
+  if write_file_and_free(${JSON.stringify(wgslGemmPath)}, gpu_emit_wgsl_gemm(16i64)) != 0i64 { fails = fails + 1i64 }
+  if write_file_and_free(${JSON.stringify(ptxVecAddPath)}, gpu_emit_ptx_vec_add(80i64)) != 0i64 { fails = fails + 1i64 }
+  if write_file_and_free(${JSON.stringify(ptxDotPath)}, gpu_emit_ptx_dot_f32(89i64)) != 0i64 { fails = fails + 1i64 }
+
+  // 3. Inspect ALL 4 cross-OS rc6_3 objects + .wasm + .rmi
+  fails = fails + inspect_file(${JSON.stringify(modArtifacts.wasm_emit.x64Obj)}, 1i64, 1i64, 7i64)
+  fails = fails + inspect_file(${JSON.stringify(modArtifacts.wasm_emit.winObj)}, 2i64, 1i64, 1i64)
+  fails = fails + inspect_file(${JSON.stringify(modArtifacts.wasm_emit.armElfObj)}, 1i64, 2i64, 7i64)
+  fails = fails + inspect_file(${JSON.stringify(modArtifacts.wasm_emit.armMachoObj)}, 3i64, 2i64, 1i64)
+  fails = fails + inspect_file(${JSON.stringify(outWasmPath)}, 4i64, 3i64, 4i64)
+
+  // Verify exact WASM section count == 4 (Type, Function, Export, Code)
+  let wp: str = ${JSON.stringify(outWasmPath)}
+  let wbuf: Handle = r6_file_read(wp)
+  r6_free(wp)
+  if obj_section_count(wbuf) != 4i64 { fails = fails + 1i64 }
+  r6_free(wbuf)
+
+  // Verify RMI1 format + exact 16-hex HASH extraction
+  let rp: str = ${JSON.stringify(modArtifacts.wasm_emit.rmiPath)}
+  let rbuf: Handle = r6_file_read(rp)
+  r6_free(rp)
+  if obj_detect_format(rbuf) != 5i64 { fails = fails + 1i64 }
+  if obj_arch_id(rbuf) != 1i64 { fails = fails + 1i64 }
+  let got_hash: String = rmi_extract_hash(rbuf)
+  let exp_hash: str = ${JSON.stringify(expectedRmiHash)}
+  if u64(got_hash) == 0u64 || r6_str_eq(got_hash, exp_hash) == 0i64 { fails = fails + 1i64 }
+  if u64(got_hash) != 0u64 { r6_free(got_hash) }
+  r6_free(exp_hash)
+  r6_free(rbuf)
+
+  // Verify unknown garbage buffer returns 0 across format/arch/sections and null hash
+  let junk: Handle = r6_alloc(12u64)
+  r6_set8(junk, 0u64, 0x11i64)
+  r6_set8(junk, 1u64, 0x22i64)
+  if obj_detect_format(junk) != 0i64 || obj_arch_id(junk) != 0i64 || obj_section_count(junk) != 0i64 {
+    fails = fails + 1i64
+  }
+  let jh: String = rmi_extract_hash(junk)
+  if u64(jh) != 0u64 { fails = fails + 1i64 r6_free(jh) }
+  r6_free(junk)
+
+  let live: u64 = r6_vheap_live_handles()
+  r6_print_i64(fails)
+  r6_print_u64(live)
+  if fails != 0i64 || live != 0u64 { return 1i64 }
+  return 0i64
+}
+`;
+
+      const appPath = path.join(tmp, 'backends_test.runelle');
+      const appObj = path.join(tmp, 'backends_test.o');
+      const appExe = path.join(tmp, 'backends_test');
+      fs.writeFileSync(appPath, appSrc, 'utf8');
+
+      mustRunRc6(rc6, [
+        appPath,
+        '--import-rmi', modArtifacts.wasm_emit.rmiPath,
+        '--import-rmi', modArtifacts.gpu_emit.rmiPath,
+        '--import-rmi', modArtifacts.obj_inspect.rmiPath,
+        '-o', appObj,
+      ]);
+
+      execFileSync(
+        'gcc',
+        [
+          '-no-pie',
+          appObj,
+          modArtifacts.wasm_emit.x64Obj,
+          modArtifacts.gpu_emit.x64Obj,
+          modArtifacts.obj_inspect.x64Obj,
+          rt6Obj,
+          '-Wl,-z,noexecstack',
+          '-o',
+          appExe,
+        ],
+        { env: CLEAN_ENV, timeout: 30000 }
+      );
+
+      // ELF hygiene: NEEDED [libc.so.6] only & GNU_STACK RW (non-executable)
+      const dyn = execFileSync('readelf', ['-d', appExe], { env: CLEAN_ENV, encoding: 'utf8' });
+      const needed = dyn
+        .split('\n')
+        .filter((l) => l.includes('(NEEDED)'))
+        .map((l) => {
+          const m = l.match(/\[([^\]]+)\]/);
+          return m ? m[1] : l;
+        });
+      assert.deepEqual(needed, ['libc.so.6'], `unexpected NEEDED libs: ${needed.join(', ')}`);
+      const phdrs = execFileSync('readelf', ['-l', appExe], { env: CLEAN_ENV, encoding: 'utf8' });
+      assert.match(phdrs, /GNU_STACK[\s\S]*?\bRW\b/, 'expected non-executable GNU_STACK RW');
+      assert.doesNotMatch(phdrs, /GNU_STACK[\s\S]*?\bRWE\b/, 'GNU_STACK must not be executable');
+
+      const run = spawnSync(appExe, [], { env: CLEAN_ENV, encoding: 'utf8', timeout: 30000 });
+      assert.equal(run.status, 0, `backends_test failed (${run.status}): stdout=${run.stdout} stderr=${run.stderr}`);
+      assert.deepEqual(run.stdout.trim().split('\n'), ['0', '0'], 'expected 0 failures and 0 live vheap handles');
+    });
+
+    await t.test('3. Real Node WebAssembly.instantiate() executes Runelle-emitted .wasm binaries', async () => {
+      const wasmBytes = fs.readFileSync(outWasmPath);
+      assert.ok(WebAssembly.validate(wasmBytes), 'out.wasm failed WebAssembly.validate()');
+      const { instance } = await WebAssembly.instantiate(wasmBytes);
+      const { add, fib } = instance.exports;
+      assert.equal(typeof add, 'function');
+      assert.equal(typeof fib, 'function');
+      assert.equal(add(19n, 23n), 42n);
+      assert.equal(add(-100n, 37n), -63n);
+      assert.equal(add(1000000000000n, 234567890123n), 1234567890123n);
+      assert.equal(fib(0n), 0n);
+      assert.equal(fib(1n), 1n);
+      assert.equal(fib(2n), 1n);
+      assert.equal(fib(10n), 55n);
+      assert.equal(fib(20n), 6765n);
+      assert.equal(fib(50n), 12586269025n);
+
+      const customBytes = fs.readFileSync(customWasmPath);
+      assert.ok(WebAssembly.validate(customBytes), 'custom.wasm failed WebAssembly.validate()');
+      const customInst = (await WebAssembly.instantiate(customBytes)).instance;
+      assert.equal(customInst.exports.mul_add(6n, 7n, 3n), 45n);
+      assert.equal(customInst.exports.double_via_call(21n), 42n);
+      assert.equal(customInst.exports.neg_const(), -1234567890123n);
+    });
+
+    await t.test('4. Verify WGSL and CUDA PTX compute shader outputs', () => {
+      const saxpy = fs.readFileSync(wgslSaxpyPath, 'utf8');
+      assert.match(saxpy, /@compute @workgroup_size\(128, 1, 1\)/);
+      assert.match(saxpy, /var<uniform>/);
+      assert.match(saxpy, /var<storage, read>/);
+      assert.match(saxpy, /var<storage, read_write>/);
+      assert.match(saxpy, /fn saxpy\(@builtin\(global_invocation_id\)/);
+      assert.match(saxpy, /fma\(params\.alpha, x\[idx\], y\[idx\]\)/);
+
+      const gemm = fs.readFileSync(wgslGemmPath, 'utf8');
+      assert.match(gemm, /@compute @workgroup_size\(16, 16, 1\)/);
+      assert.match(gemm, /var<workgroup> tile_a: array<f32, 256>/);
+      assert.match(gemm, /var<storage, read_write>/);
+      assert.match(gemm, /workgroupBarrier\(\);/);
+
+      const ptxAdd = fs.readFileSync(ptxVecAddPath, 'utf8');
+      assert.match(ptxAdd, /\.version 8\.0/);
+      assert.match(ptxAdd, /\.target sm_80/);
+      assert.match(ptxAdd, /\.address_size 64/);
+      assert.match(ptxAdd, /\.visible \.entry vec_add\(/);
+      assert.match(ptxAdd, /add\.f32 %f3, %f1, %f2;/);
+      assert.match(ptxAdd, /\bret;/);
+
+      const ptxDot = fs.readFileSync(ptxDotPath, 'utf8');
+      assert.match(ptxDot, /\.version 8\.0/);
+      assert.match(ptxDot, /\.target sm_89/);
+      assert.match(ptxDot, /\.visible \.entry dot_f32\(/);
+      assert.match(ptxDot, /\.shared \.align 4 \.f32 smem\[256\];/);
+      assert.match(ptxDot, /fma\.rn\.f32/);
+      assert.match(ptxDot, /bar\.sync 0;/);
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

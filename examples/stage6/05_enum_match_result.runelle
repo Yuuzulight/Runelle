@@ -1,0 +1,145 @@
+// Runelle 2.0 (Stage-6) Showcase 05: Exhaustive Enum/Match, `?` Propagation & 4-Field sret ABI
+//
+// Demonstrates:
+//   1. Exhaustive tagged `enum` + `match` (compile-time exhaustiveness enforcement).
+//   2. Postfix `?` error propagation with automatic LIFO unwinding of active
+//      `provide` service scopes and `tether` pins.
+//   3. 4-field `sret` hidden-pointer struct returns (both all-float and mixed int+float)
+//      composed cleanly across `if`-expression SSA merges.
+
+program
+
+struct Bounds4 {
+  min_x: f64,
+  min_y: f64,
+  max_x: f64,
+  max_y: f64,
+}
+
+struct Report4 {
+  code: i64,
+  count: i64,
+  total: f64,
+  span: f64,
+}
+
+enum Outcome {
+  Ok(i64),
+  Err(i64),
+}
+
+enum Command {
+  Add(i64),
+  Scale(i64),
+  Divide(i64),
+  Reset,
+}
+
+service Audit {
+  fn weight() -> i64
+}
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_print_u64(v: u64) -> i64
+extern fn r6_f64_to_bits(v: f64) -> u64
+extern fn r6_vheap_live_handles() -> u64
+
+fn outer_weight() -> i64 { return 2i64 }
+fn inner_weight() -> i64 { return 10i64 }
+
+fn safe_div(a: i64, b: i64) -> Outcome {
+  if b == 0i64 {
+    return Outcome::Err(400i64)
+  }
+  return Outcome::Ok(a / b)
+}
+
+fn apply_command(acc: i64, cmd: Command) -> Outcome {
+  return match cmd {
+    Command::Add(v) => Outcome::Ok(acc + v),
+    Command::Scale(k) => Outcome::Ok(acc * k),
+    Command::Divide(d) => safe_div(acc, d),
+    Command::Reset => Outcome::Ok(0i64),
+  }
+}
+
+// `?` propagates Outcome::Err while unwinding BOTH `tether` and `provide` in LIFO order!
+fn run_guarded(seed: i64, div_by: i64, buf: Handle) -> Outcome {
+  provide Audit { weight: inner_weight } {
+    tether buf as p, n {
+      let step1: i64 = apply_command(seed, Command::Scale(3i64))?
+      let step2: i64 = apply_command(step1, Command::Divide(div_by))?
+      let bonus: i64 = ptr_get64(p, 0u64, n / 8u64)
+      return Outcome::Ok(step2 + bonus + Audit::weight())
+    }
+  }
+  return Outcome::Err(500i64)
+}
+
+// 4-field float struct returned via Stage-6c hidden sret ABI
+fn make_bounds(cx: f64, cy: f64, rx: f64, ry: f64) -> Bounds4 {
+  return Bounds4 {
+    min_x: cx - rx,
+    min_y: cy - ry,
+    max_x: cx + rx,
+    max_y: cy + ry,
+  }
+}
+
+// 4-field mixed int+float struct returned via hidden sret ABI with if-expression merge
+fn build_report(ok: Bool, code: i64, b: Bounds4) -> Report4 {
+  let width: f64 = b.max_x - b.min_x
+  let height: f64 = b.max_y - b.min_y
+  return if ok {
+    Report4 { code: code, count: 4i64, total: width * height, span: width + height }
+  } else {
+    Report4 { code: -code, count: 0i64, total: 0.0, span: 0.0 }
+  }
+}
+
+fn main() -> i64 {
+  let title: str = "Runelle 2.0 Stage-6: Enum/Match, ? Unwind & 4-Field sret ABI"
+  r6_print_str(title)
+  r6_free(title)
+
+  let buf: Handle = r6_alloc(16u64)
+  tether buf as p, n {
+    ptr_set64(p, 0u64, n / 8u64, 5i64)
+  }
+
+  provide Audit { weight: outer_weight } {
+    let ok_val: i64 = match run_guarded(20i64, 4i64, buf) {
+      Outcome::Ok(v) => v,
+      Outcome::Err(e) => -e,
+    }
+    let err_val: i64 = match run_guarded(20i64, 0i64, buf) {
+      Outcome::Ok(v) => v,
+      Outcome::Err(e) => -e,
+    }
+    // Outer Audit::weight() == 2 proves `?` unwound `provide` on error!
+    let restored: i64 = Audit::weight()
+    geis restored == 2i64
+
+    r6_print_i64(ok_val)
+    r6_print_i64(err_val)
+    r6_print_i64(restored)
+
+    let box4: Bounds4 = make_bounds(10.0, 5.0, 3.0, 2.0)
+    let rep: Report4 = build_report(ok_val > 0i64, ok_val, box4)
+    r6_print_i64(rep.code)
+    r6_print_i64(rep.count)
+    r6_print_u64(r6_f64_to_bits(rep.total))
+    r6_print_u64(r6_f64_to_bits(rep.span))
+  }
+
+  // Free succeeds only because `?` cleanly released the tether pin!
+  r6_free(buf)
+
+  let live: u64 = r6_vheap_live_handles()
+  geis live == 0u64
+  r6_print_u64(live)
+  return 0i64
+}

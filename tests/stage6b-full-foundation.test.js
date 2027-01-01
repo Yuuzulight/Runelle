@@ -256,6 +256,67 @@ fn main() -> i64 {
 extern fn r6_print_u64(v: u64) -> i64
 extern fn r6_f64_to_bits(v: f64) -> u64
 
+fn spill_barrier(k: i64) -> i64 { return k + 1i64 }
+
+fn spilled_hsum_v2(a: f64, b: f64) -> f64 {
+  let mut acc: v2f64 = v2f64_make(a, b)
+  let t1: i64 = spill_barrier(0i64)
+  acc = acc + v2f64_make(1.0, 2.0)
+  let t2: i64 = spill_barrier(t1)
+  let s: f64 = v2f64_hsum(acc)
+  let _t3: i64 = spill_barrier(t2)
+  return s
+}
+
+fn spilled_hsum_v2_regdst(a: f64, b: f64) -> f64 {
+  let mut acc: v2f64 = v2f64_make(a, b)
+  let t1: i64 = spill_barrier(0i64)
+  acc = acc + v2f64_make(1.0, 2.0)
+  let _t2: i64 = spill_barrier(t1)
+  return v2f64_hsum(acc)
+}
+
+fn spilled_hsum_v4(a: f32, b: f32, c: f32, d: f32) -> f32 {
+  let mut acc: v4f32 = v4f32_make(a, b, c, d)
+  let t1: i64 = spill_barrier(0i64)
+  acc = acc + v4f32_make(1.0f32, 2.0f32, 3.0f32, 4.0f32)
+  let t2: i64 = spill_barrier(t1)
+  let s: f32 = v4f32_hsum(acc)
+  let _t3: i64 = spill_barrier(t2)
+  return s
+}
+
+fn zero_arg_clobber() -> i64 {
+  let a: i64 = 12345i64
+  let b: i64 = 67890i64
+  let c: f64 = 999.5
+  let d: f64 = 888.25
+  return (a ^ b) + i64_from_f64(c * d + 1.0)
+}
+
+fn param_after_call(x: i64, y: f64) -> f64 {
+  let _junk: i64 = zero_arg_clobber()
+  return f64(x) + y
+}
+
+fn fp_clobber(z: f64) -> f64 {
+  return z * 7.0 + 3.0
+}
+
+fn cse_across_ind_call(f: fn(f64) -> f64, x: f64, y: f64) -> f64 {
+  let a: f64 = x * y
+  let mid: f64 = f(a)
+  let b: f64 = x * y
+  return mid + b
+}
+
+fn cse_same_block_live(x: f64, y: f64, z: f64) -> f64 {
+  let a: f64 = x * y
+  let mid: f64 = z * z
+  let b: f64 = x * y
+  return a + mid + b
+}
+
 fn main() -> i64 {
   let a: v2f64 = v2f64_make(3.0, 4.0)
   let b: v2f64 = v2f64_splat(2.0)
@@ -269,6 +330,12 @@ fn main() -> i64 {
   let z: v4f32 = (x * y + y - v4f32_splat(1.0f32)) / v4f32_splat(1.0f32)
   r6_print_u64(r6_f64_to_bits(f64_from_f32(v4f32_hsum(z))))
   r6_print_u64(r6_f64_to_bits(f64_from_f32(v4f32_hsum(v4f32_sqrt(v4f32_make(4.0f32, 9.0f32, 16.0f32, 25.0f32))))))
+  r6_print_u64(r6_f64_to_bits(spilled_hsum_v2(10.0, 3.0)))
+  r6_print_u64(r6_f64_to_bits(spilled_hsum_v2_regdst(10.0, 3.0)))
+  r6_print_u64(r6_f64_to_bits(f64_from_f32(spilled_hsum_v4(10.0f32, 20.0f32, 30.0f32, 40.0f32))))
+  r6_print_u64(r6_f64_to_bits(param_after_call(40i64, 2.5)))
+  r6_print_u64(r6_f64_to_bits(cse_across_ind_call(fp_clobber, 2.0, 3.0)))
+  r6_print_u64(r6_f64_to_bits(cse_same_block_live(2.0, 3.0, 5.0)))
   return 0i64
 }
 `);
@@ -286,6 +353,12 @@ fn main() -> i64 {
         f64ToBitsBigInt(Math.sqrt(8.0) + Math.sqrt(10.0)).toString(),
         f64ToBitsBigInt(24.0).toString(), // 3+5+7+9 = 24
         f64ToBitsBigInt(14.0).toString(), // 2+3+4+5 = 14
+        f64ToBitsBigInt(16.0).toString(), // spilled v2f64_hsum (spilled dst): 11 + 5 = 16
+        f64ToBitsBigInt(16.0).toString(), // spilled v2f64_hsum (reg dst): 11 + 5 = 16
+        f64ToBitsBigInt(110.0).toString(), // spilled v4f32_hsum: 11 + 22 + 33 + 44 = 110
+        f64ToBitsBigInt(42.5).toString(), // param live across 0-arg call at IR 0: 40 + 2.5 = 42.5
+        f64ToBitsBigInt(51.0).toString(), // CSE across indirect fn-ptr call: (6*7+3) + 6 = 51
+        f64ToBitsBigInt(37.0).toString(), // CSE same-block live copy prop: 6 + 25 + 6 = 37
       ]);
 
       // Paired SIMD speedup benchmarks (median of 5 runs): 40M vector iterations = 160M f32 / 80M f64 ops

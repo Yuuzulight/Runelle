@@ -1,0 +1,484 @@
+// Runelle Stage-6 Stdlib: HTML-Safe Mustache-Style Template Engine
+//
+// Features:
+// - {{var}}       HTML-escaped interpolation (&, <, >, ", ')
+// - {{{raw}}}     Unescaped raw interpolation
+// - {{#if key}} ... {{else}} ... {{/if}} (arbitrary nesting)
+// - {{#unless key}} ... {{else}} ... {{/unless}} (arbitrary nesting)
+// - {{! comment }} stripped cleanly
+//
+// Pure Stage-6c Runelle, zero external dependencies, zero vheap leaks.
+module s6_template
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// Dynamic byte buffer header (24 bytes): [0]=len, [1]=cap, [2]=data_handle
+fn tpl_buf_new(init_cap: u64) -> Handle {
+  let cap: u64 = if init_cap < 32u64 { 32u64 } else { init_cap }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(cap)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, i64(cap))
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return hdr
+}
+
+fn tpl_buf_ensure(hdr: Handle, extra: u64) -> i64 {
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let cur_cap: u64 = u64(r6_get64(hdr, 1u64))
+  let need: u64 = cur_len + extra
+  if need <= cur_cap { return 0i64 }
+  let mut new_cap: u64 = cur_cap
+  while new_cap < need {
+    new_cap = new_cap * 2u64
+  }
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  let nd: Handle = r6_realloc(data, new_cap)
+  r6_set64(hdr, 1u64, i64(new_cap))
+  r6_set64(hdr, 2u64, i64(u64(nd)))
+  return 0i64
+}
+
+fn tpl_buf_push_b(hdr: Handle, b: i64) -> i64 {
+  tpl_buf_ensure(hdr, 1u64)
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  r6_set8(data, cur_len, b)
+  r6_set64(hdr, 0u64, i64(cur_len + 1u64))
+  return 0i64
+}
+
+fn tpl_buf_push_slice(hdr: Handle, src: Handle, start: u64, end_pos: u64) -> i64 {
+  if end_pos <= start { return 0i64 }
+  let cnt: u64 = end_pos - start
+  tpl_buf_ensure(hdr, cnt)
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  tether src as sp, sn {
+    tether data as dp, dn {
+      let mut i: u64 = 0u64
+      while i < cnt {
+        ptr_set8(dp, cur_len + i, dn, ptr_get8(sp, start + i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  r6_set64(hdr, 0u64, i64(cur_len + cnt))
+  return 0i64
+}
+
+fn tpl_buf_push_escaped_byte(hdr: Handle, c: i64) -> i64 {
+  if c == 38i64 {
+    // &amp;
+    tpl_buf_push_b(hdr, 38i64) tpl_buf_push_b(hdr, 97i64) tpl_buf_push_b(hdr, 109i64)
+    tpl_buf_push_b(hdr, 112i64) tpl_buf_push_b(hdr, 59i64)
+  } else if c == 60i64 {
+    // &lt;
+    tpl_buf_push_b(hdr, 38i64) tpl_buf_push_b(hdr, 108i64)
+    tpl_buf_push_b(hdr, 116i64) tpl_buf_push_b(hdr, 59i64)
+  } else if c == 62i64 {
+    // &gt;
+    tpl_buf_push_b(hdr, 38i64) tpl_buf_push_b(hdr, 103i64)
+    tpl_buf_push_b(hdr, 116i64) tpl_buf_push_b(hdr, 59i64)
+  } else if c == 34i64 {
+    // &quot;
+    tpl_buf_push_b(hdr, 38i64) tpl_buf_push_b(hdr, 113i64) tpl_buf_push_b(hdr, 117i64)
+    tpl_buf_push_b(hdr, 111i64) tpl_buf_push_b(hdr, 116i64) tpl_buf_push_b(hdr, 59i64)
+  } else if c == 39i64 {
+    // &#39;
+    tpl_buf_push_b(hdr, 38i64) tpl_buf_push_b(hdr, 35i64) tpl_buf_push_b(hdr, 51i64)
+    tpl_buf_push_b(hdr, 57i64) tpl_buf_push_b(hdr, 59i64)
+  } else {
+    tpl_buf_push_b(hdr, c)
+  }
+  return 0i64
+}
+
+fn tpl_buf_push_escaped(hdr: Handle, src: Handle) -> i64 {
+  let n: u64 = r6_len(src)
+  let mut i: u64 = 0u64
+  while i < n {
+    tpl_buf_push_escaped_byte(hdr, r6_get8(src, i))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn tpl_buf_finish(hdr: Handle) -> String {
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  let out: Handle = r6_alloc(cur_len)
+  if cur_len > 0u64 {
+    tether data as dp, dn {
+      tether out as op, on {
+        let mut i: u64 = 0u64
+        while i < cur_len {
+          ptr_set8(op, i, on, ptr_get8(dp, i, dn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  r6_free(data)
+  r6_free(hdr)
+  return out
+}
+
+fn tpl_clone_str(s: str) -> Handle {
+  let n: u64 = r6_len(s)
+  let out: Handle = r6_alloc(n)
+  if n > 0u64 {
+    tether s as sp, sn {
+      tether out as op, on {
+        let mut i: u64 = 0u64
+        while i < n {
+          ptr_set8(op, i, on, ptr_get8(sp, i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn tpl_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 { return 1i64 }
+  return 0i64
+}
+
+fn tpl_ascii_lower(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c + 32i64 }
+  return c
+}
+
+fn tpl_str_eq_slice(key_h: Handle, src: Handle, s: u64, e: u64) -> i64 {
+  let kn: u64 = r6_len(key_h)
+  if kn != e - s { return 0i64 }
+  let mut eq: i64 = 1i64
+  tether key_h as kp, klen {
+    tether src as sp, slen {
+      let mut i: u64 = 0u64
+      while i < kn {
+        if ptr_get8(kp, i, klen) != ptr_get8(sp, s + i, slen) {
+          eq = 0i64
+          break
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return eq
+}
+
+fn tpl_str_eq(a: Handle, b: Handle) -> i64 {
+  return tpl_str_eq_slice(a, b, 0u64, r6_len(b))
+}
+
+// Context layout (24 bytes): [0]=count, [1]=cap, [2]=entries_handle (16 bytes per entry: key_h, val_h)
+export fn tpl_ctx_new() -> Handle {
+  let ctx: Handle = r6_alloc(24u64)
+  let cap: u64 = 16u64
+  let entries: Handle = r6_alloc(cap * 16u64)
+  r6_set64(ctx, 0u64, 0i64)
+  r6_set64(ctx, 1u64, i64(cap))
+  r6_set64(ctx, 2u64, i64(u64(entries)))
+  return ctx
+}
+
+export fn tpl_ctx_free(ctx: Handle) -> i64 {
+  if u64(ctx) == 0u64 { return 0i64 }
+  let cnt: u64 = u64(r6_get64(ctx, 0u64))
+  let entries: Handle = Handle(u64(r6_get64(ctx, 2u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let kh: Handle = Handle(u64(r6_get64(entries, i * 2u64)))
+    let vh: Handle = Handle(u64(r6_get64(entries, i * 2u64 + 1u64)))
+    r6_free(kh)
+    r6_free(vh)
+    i = i + 1u64
+  }
+  r6_free(entries)
+  r6_free(ctx)
+  return 0i64
+}
+
+export fn tpl_ctx_len(ctx: Handle) -> i64 {
+  return r6_get64(ctx, 0u64)
+}
+
+export fn tpl_ctx_set(ctx: Handle, key: str, val: str) -> i64 {
+  let cnt: u64 = u64(r6_get64(ctx, 0u64))
+  let cap: u64 = u64(r6_get64(ctx, 1u64))
+  let mut entries: Handle = Handle(u64(r6_get64(ctx, 2u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let kh: Handle = Handle(u64(r6_get64(entries, i * 2u64)))
+    if tpl_str_eq(kh, key) != 0i64 {
+      let old_v: Handle = Handle(u64(r6_get64(entries, i * 2u64 + 1u64)))
+      r6_free(old_v)
+      r6_set64(entries, i * 2u64 + 1u64, i64(u64(tpl_clone_str(val))))
+      return 0i64
+    }
+    i = i + 1u64
+  }
+  if cnt == cap {
+    let new_cap: u64 = cap * 2u64
+    entries = r6_realloc(entries, new_cap * 16u64)
+    r6_set64(ctx, 1u64, i64(new_cap))
+    r6_set64(ctx, 2u64, i64(u64(entries)))
+  }
+  r6_set64(entries, cnt * 2u64, i64(u64(tpl_clone_str(key))))
+  r6_set64(entries, cnt * 2u64 + 1u64, i64(u64(tpl_clone_str(val))))
+  r6_set64(ctx, 0u64, i64(cnt + 1u64))
+  return 0i64
+}
+
+export fn tpl_ctx_set_bool(ctx: Handle, key: str, flag: i64) -> i64 {
+  let v: Handle = if flag != 0i64 {
+    let h: Handle = r6_alloc(1u64)
+    r6_set8(h, 0u64, 49i64)
+    h
+  } else {
+    r6_alloc(0u64)
+  }
+  tpl_ctx_set(ctx, key, v)
+  r6_free(v)
+  return 0i64
+}
+
+fn tpl_ctx_find_slice(ctx: Handle, src: Handle, s: u64, e: u64) -> Handle {
+  if u64(ctx) == 0u64 || e <= s { return Handle(0u64) }
+  let cnt: u64 = u64(r6_get64(ctx, 0u64))
+  let entries: Handle = Handle(u64(r6_get64(ctx, 2u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let kh: Handle = Handle(u64(r6_get64(entries, i * 2u64)))
+    if tpl_str_eq_slice(kh, src, s, e) != 0i64 {
+      return Handle(u64(r6_get64(entries, i * 2u64 + 1u64)))
+    }
+    i = i + 1u64
+  }
+  return Handle(0u64)
+}
+
+export fn tpl_ctx_has(ctx: Handle, key: str) -> i64 {
+  let vh: Handle = tpl_ctx_find_slice(ctx, key, 0u64, r6_len(key))
+  return if u64(vh) != 0u64 { 1i64 } else { 0i64 }
+}
+
+fn tpl_val_truthy(vh: Handle) -> i64 {
+  if u64(vh) == 0u64 { return 0i64 }
+  let n: u64 = r6_len(vh)
+  if n == 0u64 { return 0i64 }
+  if n == 1u64 && r6_get8(vh, 0u64) == 48i64 { return 0i64 } // "0"
+  if n == 5u64 &&
+     tpl_ascii_lower(r6_get8(vh, 0u64)) == 102i64 &&
+     tpl_ascii_lower(r6_get8(vh, 1u64)) == 97i64 &&
+     tpl_ascii_lower(r6_get8(vh, 2u64)) == 108i64 &&
+     tpl_ascii_lower(r6_get8(vh, 3u64)) == 115i64 &&
+     tpl_ascii_lower(r6_get8(vh, 4u64)) == 101i64 {
+    return 0i64 // "false"
+  }
+  return 1i64
+}
+
+export fn tpl_escape_html(s: str) -> String {
+  let b: Handle = tpl_buf_new(r6_len(s) + 16u64)
+  tpl_buf_push_escaped(b, s)
+  return tpl_buf_finish(b)
+}
+
+fn tpl_slice_eq_lit(src: Handle, s: u64, e: u64, c0: i64, c1: i64, c2: i64, c3: i64) -> i64 {
+  if e - s != 4u64 { return 0i64 }
+  if r6_get8(src, s) != c0 { return 0i64 }
+  if r6_get8(src, s + 1u64) != c1 { return 0i64 }
+  if r6_get8(src, s + 2u64) != c2 { return 0i64 }
+  if r6_get8(src, s + 3u64) != c3 { return 0i64 }
+  return 1i64
+}
+
+fn tpl_slice_starts_if(src: Handle, s: u64, e: u64) -> i64 {
+  // "#if" followed by whitespace
+  if e - s < 4u64 { return 0i64 }
+  if r6_get8(src, s) == 35i64 && r6_get8(src, s + 1u64) == 105i64 &&
+     r6_get8(src, s + 2u64) == 102i64 && tpl_is_ws(r6_get8(src, s + 3u64)) != 0i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn tpl_slice_starts_unless(src: Handle, s: u64, e: u64) -> i64 {
+  // "#unless" followed by whitespace
+  if e - s < 8u64 { return 0i64 }
+  if r6_get8(src, s) == 35i64 && r6_get8(src, s + 1u64) == 117i64 &&
+     r6_get8(src, s + 2u64) == 110i64 && r6_get8(src, s + 3u64) == 108i64 &&
+     r6_get8(src, s + 4u64) == 101i64 && r6_get8(src, s + 5u64) == 115i64 &&
+     r6_get8(src, s + 6u64) == 115i64 && tpl_is_ws(r6_get8(src, s + 7u64)) != 0i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn tpl_slice_is_endif(src: Handle, s: u64, e: u64) -> i64 {
+  // "/if" (3)
+  if e - s == 3u64 && r6_get8(src, s) == 47i64 &&
+     r6_get8(src, s + 1u64) == 105i64 && r6_get8(src, s + 2u64) == 102i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn tpl_slice_is_endunless(src: Handle, s: u64, e: u64) -> i64 {
+  // "/unless" (7)
+  if e - s == 7u64 && r6_get8(src, s) == 47i64 &&
+     r6_get8(src, s + 1u64) == 117i64 && r6_get8(src, s + 2u64) == 110i64 &&
+     r6_get8(src, s + 3u64) == 108i64 && r6_get8(src, s + 4u64) == 101i64 &&
+     r6_get8(src, s + 5u64) == 115i64 && r6_get8(src, s + 6u64) == 115i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+// Render template with arbitrary nested {{#if}}/{{#unless}}/{{else}}/{{/if}}, {{var}}, {{{raw}}}, {{! comment}}.
+export fn tpl_render(tmpl: str, ctx: Handle) -> String {
+  let n: u64 = r6_len(tmpl)
+  let out: Handle = tpl_buf_new(n + 32u64)
+  // Conditional frame stack: max depth 64; each frame stores 2 i64s:
+  //   frame[d*2 + 0] = branch_active (1 if currently emitting, 0 if suppressed)
+  //   frame[d*2 + 1] = parent_active (1 if enclosing scope is emitting)
+  let stk: Handle = r6_alloc(64u64 * 16u64)
+  let mut depth: u64 = 0u64
+  let mut active: i64 = 1i64
+
+  let mut i: u64 = 0u64
+  while i < n {
+    // Check for "{{{" (raw) or "{{" (standard tag)
+    if i + 1u64 < n && r6_get8(tmpl, i) == 123i64 && r6_get8(tmpl, i + 1u64) == 123i64 {
+      if i + 2u64 < n && r6_get8(tmpl, i + 2u64) == 123i64 {
+        // Triple mustache {{{ raw }}}
+        let mut close: u64 = i + 3u64
+        let mut found: i64 = 0i64
+        while close + 2u64 < n {
+          if r6_get8(tmpl, close) == 125i64 &&
+             r6_get8(tmpl, close + 1u64) == 125i64 &&
+             r6_get8(tmpl, close + 2u64) == 125i64 {
+            found = 1i64
+            break
+          }
+          close = close + 1u64
+        }
+        if found != 0i64 {
+          if active != 0i64 {
+            let mut ks: u64 = i + 3u64
+            let mut ke: u64 = close
+            while ks < ke && tpl_is_ws(r6_get8(tmpl, ks)) != 0i64 { ks = ks + 1u64 }
+            while ke > ks && tpl_is_ws(r6_get8(tmpl, ke - 1u64)) != 0i64 { ke = ke - 1u64 }
+            let vh: Handle = tpl_ctx_find_slice(ctx, tmpl, ks, ke)
+            if u64(vh) != 0u64 {
+              tpl_buf_push_slice(out, vh, 0u64, r6_len(vh))
+            }
+          }
+          i = close + 3u64
+          continue
+        }
+      } else {
+        // Double mustache {{ ... }}
+        let mut close: u64 = i + 2u64
+        let mut found: i64 = 0i64
+        while close + 1u64 < n {
+          if r6_get8(tmpl, close) == 125i64 && r6_get8(tmpl, close + 1u64) == 125i64 {
+            found = 1i64
+            break
+          }
+          close = close + 1u64
+        }
+        if found != 0i64 {
+          let mut ts: u64 = i + 2u64
+          let mut te: u64 = close
+          while ts < te && tpl_is_ws(r6_get8(tmpl, ts)) != 0i64 { ts = ts + 1u64 }
+          while te > ts && tpl_is_ws(r6_get8(tmpl, te - 1u64)) != 0i64 { te = te - 1u64 }
+
+          if ts < te && r6_get8(tmpl, ts) == 33i64 {
+            // {{! comment }} -> ignore
+            i = close + 2u64
+            continue
+          } else if tpl_slice_starts_if(tmpl, ts, te) != 0i64 {
+            let mut ks: u64 = ts + 3u64
+            while ks < te && tpl_is_ws(r6_get8(tmpl, ks)) != 0i64 { ks = ks + 1u64 }
+            let cond: i64 = if active != 0i64 {
+              tpl_val_truthy(tpl_ctx_find_slice(ctx, tmpl, ks, te))
+            } else {
+              0i64
+            }
+            if depth < 64u64 {
+              r6_set64(stk, depth * 2u64, cond)
+              r6_set64(stk, depth * 2u64 + 1u64, active)
+              depth = depth + 1u64
+            }
+            active = if active != 0i64 && cond != 0i64 { 1i64 } else { 0i64 }
+            i = close + 2u64
+            continue
+          } else if tpl_slice_starts_unless(tmpl, ts, te) != 0i64 {
+            let mut ks: u64 = ts + 7u64
+            while ks < te && tpl_is_ws(r6_get8(tmpl, ks)) != 0i64 { ks = ks + 1u64 }
+            let cond: i64 = if active != 0i64 {
+              if tpl_val_truthy(tpl_ctx_find_slice(ctx, tmpl, ks, te)) == 0i64 { 1i64 } else { 0i64 }
+            } else {
+              0i64
+            }
+            if depth < 64u64 {
+              r6_set64(stk, depth * 2u64, cond)
+              r6_set64(stk, depth * 2u64 + 1u64, active)
+              depth = depth + 1u64
+            }
+            active = if active != 0i64 && cond != 0i64 { 1i64 } else { 0i64 }
+            i = close + 2u64
+            continue
+          } else if tpl_slice_eq_lit(tmpl, ts, te, 101i64, 108i64, 115i64, 101i64) != 0i64 {
+            // {{else}}
+            if depth > 0u64 {
+              let top: u64 = depth - 1u64
+              let prev_cond: i64 = r6_get64(stk, top * 2u64)
+              let parent_act: i64 = r6_get64(stk, top * 2u64 + 1u64)
+              let else_act: i64 = if parent_act != 0i64 && prev_cond == 0i64 { 1i64 } else { 0i64 }
+              r6_set64(stk, top * 2u64, else_act)
+              active = else_act
+            }
+            i = close + 2u64
+            continue
+          } else if tpl_slice_is_endif(tmpl, ts, te) != 0i64 || tpl_slice_is_endunless(tmpl, ts, te) != 0i64 {
+            if depth > 0u64 {
+              depth = depth - 1u64
+              active = r6_get64(stk, depth * 2u64 + 1u64)
+            }
+            i = close + 2u64
+            continue
+          } else {
+            // {{var}} HTML-escaped interpolation
+            if active != 0i64 && ts < te {
+              let vh: Handle = tpl_ctx_find_slice(ctx, tmpl, ts, te)
+              if u64(vh) != 0u64 {
+                tpl_buf_push_escaped(out, vh)
+              }
+            }
+            i = close + 2u64
+            continue
+          }
+        }
+      }
+    }
+    if active != 0i64 {
+      tpl_buf_push_b(out, r6_get8(tmpl, i))
+    }
+    i = i + 1u64
+  }
+  r6_free(stk)
+  return tpl_buf_finish(out)
+}

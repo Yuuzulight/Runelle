@@ -1,0 +1,341 @@
+// Runelle Stage-6d Standard Library: Sorting & Binary Search on Checked VHeap Arrays
+module s6_sort
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+
+// Insertion sort on inclusive-exclusive slice [lo, hi).
+fn _s6sort_insertion(p: u64, cap: u64, lo: i64, hi: i64) -> i64 {
+  let mut i: i64 = lo + 1i64
+  while i < hi {
+    let key: i64 = ptr_get64(p, u64(i), cap)
+    let mut j: i64 = i - 1i64
+    while j >= lo {
+      let cur: i64 = ptr_get64(p, u64(j), cap)
+      if cur <= key {
+        break
+      }
+      ptr_set64(p, u64(j + 1i64), cap, cur)
+      j = j - 1i64
+    }
+    ptr_set64(p, u64(j + 1i64), cap, key)
+    i = i + 1i64
+  }
+  return 0i64
+}
+
+// Max-heap sift-down on zero-based subarray [base .. base + count).
+fn _s6sort_sift_down(p: u64, cap: u64, base: i64, count: i64, root: i64) -> i64 {
+  let mut i: i64 = root
+  let val: i64 = ptr_get64(p, u64(base + i), cap)
+  while 1i64 == 1i64 {
+    let left: i64 = i * 2i64 + 1i64
+    if left >= count {
+      break
+    }
+    let mut best: i64 = left
+    let mut best_val: i64 = ptr_get64(p, u64(base + left), cap)
+    let right: i64 = left + 1i64
+    if right < count {
+      let rv: i64 = ptr_get64(p, u64(base + right), cap)
+      if rv > best_val {
+        best = right
+        best_val = rv
+      }
+    }
+    if val >= best_val {
+      break
+    }
+    ptr_set64(p, u64(base + i), cap, best_val)
+    i = best
+  }
+  ptr_set64(p, u64(base + i), cap, val)
+  return 0i64
+}
+
+// Heapsort fallback guaranteeing O(n log n) worst-case time for introsort.
+fn _s6sort_heapsort(p: u64, cap: u64, lo: i64, hi: i64) -> i64 {
+  let count: i64 = hi - lo
+  if count <= 1i64 {
+    return 0i64
+  }
+  let mut start: i64 = count / 2i64 - 1i64
+  while start >= 0i64 {
+    _s6sort_sift_down(p, cap, lo, count, start)
+    start = start - 1i64
+  }
+  let mut end: i64 = count - 1i64
+  while end > 0i64 {
+    let top: i64 = ptr_get64(p, u64(lo), cap)
+    let last: i64 = ptr_get64(p, u64(lo + end), cap)
+    ptr_set64(p, u64(lo + end), cap, top)
+    ptr_set64(p, u64(lo), cap, last)
+    _s6sort_sift_down(p, cap, lo, end, 0i64)
+    end = end - 1i64
+  }
+  return 0i64
+}
+
+// Introsort: median-of-3 Hoare quicksort + heapsort depth guard + insertion sort.
+fn _s6sort_intro(p: u64, cap: u64, lo_in: i64, hi_in: i64, depth_in: i64) -> i64 {
+  let mut lo: i64 = lo_in
+  let mut hi: i64 = hi_in
+  let mut depth: i64 = depth_in
+  while hi - lo > 16i64 {
+    if depth <= 0i64 {
+      _s6sort_heapsort(p, cap, lo, hi)
+      return 0i64
+    }
+    depth = depth - 1i64
+    let mid: i64 = lo + (hi - lo) / 2i64
+    let a: i64 = ptr_get64(p, u64(lo), cap)
+    let b: i64 = ptr_get64(p, u64(mid), cap)
+    let c: i64 = ptr_get64(p, u64(hi - 1i64), cap)
+    let mut pivot: i64 = b
+    if (a <= b && b <= c) || (c <= b && b <= a) {
+      pivot = b
+    } else if (b <= a && a <= c) || (c <= a && a <= b) {
+      pivot = a
+    } else {
+      pivot = c
+    }
+    let mut i: i64 = lo - 1i64
+    let mut j: i64 = hi
+    while 1i64 == 1i64 {
+      i = i + 1i64
+      while ptr_get64(p, u64(i), cap) < pivot {
+        i = i + 1i64
+      }
+      j = j - 1i64
+      while ptr_get64(p, u64(j), cap) > pivot {
+        j = j - 1i64
+      }
+      if i >= j {
+        break
+      }
+      let ti: i64 = ptr_get64(p, u64(i), cap)
+      let tj: i64 = ptr_get64(p, u64(j), cap)
+      ptr_set64(p, u64(i), cap, tj)
+      ptr_set64(p, u64(j), cap, ti)
+    }
+    let split: i64 = j + 1i64
+    // Recurse on smaller partition and loop on larger to bound stack to O(log n).
+    if split - lo < hi - split {
+      _s6sort_intro(p, cap, lo, split, depth)
+      lo = split
+    } else {
+      _s6sort_intro(p, cap, split, hi, depth)
+      hi = split
+    }
+  }
+  _s6sort_insertion(p, cap, lo, hi)
+  return 0i64
+}
+
+export fn sort_i64(arr: Handle, n: i64) -> i64 {
+  geis n >= 0i64
+  if n <= 1i64 {
+    return 0i64
+  }
+  geis r6_len(arr) >= u64(n) * 8u64
+  let mut depth: i64 = 0i64
+  let mut tmp: i64 = n
+  while tmp > 1i64 {
+    tmp = tmp / 2i64
+    depth = depth + 2i64
+  }
+  tether arr as p, bytes {
+    _s6sort_intro(p, bytes / 8u64, 0i64, n, depth)
+  }
+  return 0i64
+}
+
+// Stable LSD 8-bit radix sort over unsigned 64-bit values stored in `arr`.
+export fn radix_sort_u64(arr: Handle, n: i64) -> i64 {
+  geis n >= 0i64
+  if n <= 1i64 {
+    return 0i64
+  }
+  let bytes_need: u64 = u64(n) * 8u64
+  geis r6_len(arr) >= bytes_need
+  let tmp: Handle = r6_alloc(bytes_need)
+  let counts: Handle = r6_alloc(256u64 * 8u64)
+  let nu: u64 = u64(n)
+  let mut src_is_arr: i64 = 1i64
+  tether arr as pa, ba {
+    tether tmp as pt, bt {
+      tether counts as pc, bc {
+        let cap_a: u64 = ba / 8u64
+        let cap_t: u64 = bt / 8u64
+        let cap_c: u64 = bc / 8u64
+        let mut pass: i64 = 0i64
+        while pass < 8i64 {
+          let shift: u64 = u64(pass * 8i64)
+          let mut b: u64 = 0u64
+          while b < 256u64 {
+            ptr_set64(pc, b, cap_c, 0i64)
+            b = b + 1u64
+          }
+          let psrc: u64 = if src_is_arr != 0i64 { pa } else { pt }
+          let cap_s: u64 = if src_is_arr != 0i64 { cap_a } else { cap_t }
+          let pdst: u64 = if src_is_arr != 0i64 { pt } else { pa }
+          let cap_d: u64 = if src_is_arr != 0i64 { cap_t } else { cap_a }
+
+          let mut i: u64 = 0u64
+          while i < nu {
+            let v: u64 = u64(ptr_get64(psrc, i, cap_s))
+            let bucket: u64 = (v >> shift) & 255u64
+            ptr_set64(pc, bucket, cap_c, ptr_get64(pc, bucket, cap_c) + 1i64)
+            i = i + 1u64
+          }
+
+          // Skip scatter when all elements share the exact same byte at this pass.
+          let first_b: u64 = (u64(ptr_get64(psrc, 0u64, cap_s)) >> shift) & 255u64
+          if ptr_get64(pc, first_b, cap_c) != n {
+            let mut sum: i64 = 0i64
+            b = 0u64
+            while b < 256u64 {
+              let c: i64 = ptr_get64(pc, b, cap_c)
+              ptr_set64(pc, b, cap_c, sum)
+              sum = sum + c
+              b = b + 1u64
+            }
+            i = 0u64
+            while i < nu {
+              let raw: i64 = ptr_get64(psrc, i, cap_s)
+              let bucket: u64 = (u64(raw) >> shift) & 255u64
+              let pos: i64 = ptr_get64(pc, bucket, cap_c)
+              ptr_set64(pdst, u64(pos), cap_d, raw)
+              ptr_set64(pc, bucket, cap_c, pos + 1i64)
+              i = i + 1u64
+            }
+            src_is_arr = 1i64 - src_is_arr
+          }
+          pass = pass + 1i64
+        }
+      }
+    }
+  }
+  if src_is_arr == 0i64 {
+    r6_copy(arr, 0u64, tmp, 0u64, bytes_need)
+  }
+  r6_free(counts)
+  r6_free(tmp)
+  return 0i64
+}
+
+export fn is_sorted_i64(arr: Handle, n: i64) -> i64 {
+  geis n >= 0i64
+  if n <= 1i64 {
+    return 1i64
+  }
+  geis r6_len(arr) >= u64(n) * 8u64
+  let nu: u64 = u64(n)
+  tether arr as p, bytes {
+    let cap: u64 = bytes / 8u64
+    let mut prev: i64 = ptr_get64(p, 0u64, cap)
+    let mut i: u64 = 1u64
+    while i < nu {
+      let cur: i64 = ptr_get64(p, i, cap)
+      if cur < prev {
+        return 0i64
+      }
+      prev = cur
+      i = i + 1u64
+    }
+  }
+  return 1i64
+}
+
+export fn is_sorted_u64(arr: Handle, n: i64) -> i64 {
+  geis n >= 0i64
+  if n <= 1i64 {
+    return 1i64
+  }
+  geis r6_len(arr) >= u64(n) * 8u64
+  let nu: u64 = u64(n)
+  tether arr as p, bytes {
+    let cap: u64 = bytes / 8u64
+    let mut prev: u64 = u64(ptr_get64(p, 0u64, cap))
+    let mut i: u64 = 1u64
+    while i < nu {
+      let cur: u64 = u64(ptr_get64(p, i, cap))
+      if cur < prev {
+        return 0i64
+      }
+      prev = cur
+      i = i + 1u64
+    }
+  }
+  return 1i64
+}
+
+// First index in [0, n] with arr[i] >= target.
+export fn lower_bound_i64(arr: Handle, n: i64, target: i64) -> i64 {
+  geis n >= 0i64
+  if n == 0i64 {
+    return 0i64
+  }
+  geis r6_len(arr) >= u64(n) * 8u64
+  let mut lo: i64 = 0i64
+  let mut hi: i64 = n
+  tether arr as p, bytes {
+    let cap: u64 = bytes / 8u64
+    while lo < hi {
+      let mid: i64 = lo + (hi - lo) / 2i64
+      if ptr_get64(p, u64(mid), cap) < target {
+        lo = mid + 1i64
+      } else {
+        hi = mid
+      }
+    }
+  }
+  return lo
+}
+
+// First index in [0, n] with arr[i] > target.
+export fn upper_bound_i64(arr: Handle, n: i64, target: i64) -> i64 {
+  geis n >= 0i64
+  if n == 0i64 {
+    return 0i64
+  }
+  geis r6_len(arr) >= u64(n) * 8u64
+  let mut lo: i64 = 0i64
+  let mut hi: i64 = n
+  tether arr as p, bytes {
+    let cap: u64 = bytes / 8u64
+    while lo < hi {
+      let mid: i64 = lo + (hi - lo) / 2i64
+      if ptr_get64(p, u64(mid), cap) <= target {
+        lo = mid + 1i64
+      } else {
+        hi = mid
+      }
+    }
+  }
+  return lo
+}
+
+export fn reverse_i64(arr: Handle, n: i64) -> i64 {
+  geis n >= 0i64
+  if n <= 1i64 {
+    return 0i64
+  }
+  geis r6_len(arr) >= u64(n) * 8u64
+  tether arr as p, bytes {
+    let cap: u64 = bytes / 8u64
+    let mut lo: u64 = 0u64
+    let mut hi: u64 = u64(n - 1i64)
+    while lo < hi {
+      let a: i64 = ptr_get64(p, lo, cap)
+      let b: i64 = ptr_get64(p, hi, cap)
+      ptr_set64(p, lo, cap, b)
+      ptr_set64(p, hi, cap, a)
+      lo = lo + 1u64
+      hi = hi - 1u64
+    }
+  }
+  return 0i64
+}

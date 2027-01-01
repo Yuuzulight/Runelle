@@ -1,0 +1,243 @@
+// Runelle 2.0 (Stage-6) Stdlib: Pure Stage-6 Native Object & RMI1 Inspector
+module s6_obj_inspect
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+// Format IDs
+const FMT_UNKNOWN: i64 = 0
+const FMT_ELF64: i64 = 1
+const FMT_COFF_X64: i64 = 2
+const FMT_MACHO_64: i64 = 3
+const FMT_WASM: i64 = 4
+const FMT_RMI1: i64 = 5
+
+// Architecture IDs
+const ARCH_UNKNOWN: i64 = 0
+const ARCH_X86_64: i64 = 1
+const ARCH_AARCH64: i64 = 2
+const ARCH_WASM32: i64 = 3
+
+// 4-field sret ABI summary struct for one-shot binary inspection.
+export struct ObjSummary {
+  format: i64,
+  arch: i64,
+  sections: i64,
+  byte_len: u64,
+}
+
+fn rd_u16_le(p: u64, off: u64, n: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, n))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, n))
+  return b0 | (b1 << 8u64)
+}
+
+fn rd_u32_le(p: u64, off: u64, n: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, n))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, n))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, n))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, n))
+  return b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+}
+
+fn is_hex_ch(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  if c >= 97i64 && c <= 102i64 { return 1i64 }
+  if c >= 65i64 && c <= 70i64 { return 1i64 }
+  return 0i64
+}
+
+// Detect object / module format:
+//   1=ELF64, 2=COFF-x64, 3=MachO-64, 4=WASM, 5=RMI1, 0=unknown
+export fn obj_detect_format(buf: Handle) -> i64 {
+  if u64(buf) == 0u64 { return FMT_UNKNOWN }
+  let mut fmt: i64 = FMT_UNKNOWN
+  tether buf as p, n {
+    // 1. ELF64: \x7fELF + EI_CLASS == 2
+    if n >= 64u64 && ptr_get8(p, 0u64, n) == 0x7Fi64 && ptr_get8(p, 1u64, n) == 69i64 && ptr_get8(p, 2u64, n) == 76i64 && ptr_get8(p, 3u64, n) == 70i64 && ptr_get8(p, 4u64, n) == 2i64 {
+      fmt = FMT_ELF64
+    } else if n >= 32u64 && rd_u32_le(p, 0u64, n) == 0xFEEDFACFu64 {
+      // 3. Mach-O 64 (MH_MAGIC_64 = 0xfeedfacf LE)
+      fmt = FMT_MACHO_64
+    } else if n >= 8u64 && ptr_get8(p, 0u64, n) == 0x00i64 && ptr_get8(p, 1u64, n) == 0x61i64 && ptr_get8(p, 2u64, n) == 0x73i64 && ptr_get8(p, 3u64, n) == 0x6Di64 && ptr_get8(p, 4u64, n) == 0x01i64 && ptr_get8(p, 5u64, n) == 0x00i64 && ptr_get8(p, 6u64, n) == 0x00i64 && ptr_get8(p, 7u64, n) == 0x00i64 {
+      // 4. WebAssembly 1.0 binary
+      fmt = FMT_WASM
+    } else if n >= 5u64 && ptr_get8(p, 0u64, n) == 82i64 && ptr_get8(p, 1u64, n) == 77i64 && ptr_get8(p, 2u64, n) == 73i64 && ptr_get8(p, 3u64, n) == 49i64 && (ptr_get8(p, 4u64, n) == 10i64 || ptr_get8(p, 4u64, n) == 13i64) {
+      // 5. Runelle RMI1 interface file
+      fmt = FMT_RMI1
+    } else if n >= 20u64 {
+      // 2. PE/COFF x64 (IMAGE_FILE_MACHINE_AMD64 = 0x8664) or ARM64 (0xAA64)
+      let mach: u64 = rd_u16_le(p, 0u64, n)
+      if mach == 0x8664u64 || mach == 0xAA64u64 {
+        fmt = FMT_COFF_X64
+      }
+    }
+  }
+  return fmt
+}
+
+// Detect target architecture:
+//   1=x86_64, 2=aarch64, 3=wasm32, 0=unknown
+export fn obj_arch_id(buf: Handle) -> i64 {
+  let fmt: i64 = obj_detect_format(buf)
+  if fmt == FMT_UNKNOWN { return ARCH_UNKNOWN }
+  if fmt == FMT_WASM { return ARCH_WASM32 }
+  let mut arch: i64 = ARCH_UNKNOWN
+  tether buf as p, n {
+    if fmt == FMT_ELF64 {
+      let emach: u64 = rd_u16_le(p, 18u64, n)
+      if emach == 62u64 { arch = ARCH_X86_64 }
+      else if emach == 183u64 { arch = ARCH_AARCH64 }
+    } else if fmt == FMT_COFF_X64 {
+      let mach: u64 = rd_u16_le(p, 0u64, n)
+      if mach == 0x8664u64 { arch = ARCH_X86_64 }
+      else if mach == 0xAA64u64 { arch = ARCH_AARCH64 }
+    } else if fmt == FMT_MACHO_64 {
+      let cpu: u64 = rd_u32_le(p, 4u64, n)
+      if cpu == 0x01000007u64 { arch = ARCH_X86_64 }
+      else if cpu == 0x0100000Cu64 { arch = ARCH_AARCH64 }
+    } else if fmt == FMT_RMI1 {
+      // Scan for "ABI " line: sysv-x64 / win64 -> x86_64 (1), arm64 -> aarch64 (2)
+      let mut i: u64 = 0u64
+      while i + 8u64 < n {
+        let at_bol: i64 = if i == 0u64 || ptr_get8(p, i - 1u64, n) == 10i64 { 1i64 } else { 0i64 }
+        if at_bol != 0i64 && ptr_get8(p, i, n) == 65i64 && ptr_get8(p, i + 1u64, n) == 66i64 && ptr_get8(p, i + 2u64, n) == 73i64 && ptr_get8(p, i + 3u64, n) == 32i64 {
+          let mut j: u64 = i + 4u64
+          while j + 2u64 < n && ptr_get8(p, j, n) != 10i64 {
+            // Check "x64" or "64" after "win"
+            if ptr_get8(p, j, n) == 120i64 && ptr_get8(p, j + 1u64, n) == 54i64 && ptr_get8(p, j + 2u64, n) == 52i64 {
+              arch = ARCH_X86_64
+              break
+            }
+            if j + 4u64 < n && ptr_get8(p, j, n) == 97i64 && ptr_get8(p, j + 1u64, n) == 114i64 && ptr_get8(p, j + 2u64, n) == 109i64 && ptr_get8(p, j + 3u64, n) == 54i64 && ptr_get8(p, j + 4u64, n) == 52i64 {
+              arch = ARCH_AARCH64
+              break
+            }
+            if j + 4u64 < n && ptr_get8(p, j, n) == 119i64 && ptr_get8(p, j + 1u64, n) == 105i64 && ptr_get8(p, j + 2u64, n) == 110i64 && ptr_get8(p, j + 3u64, n) == 54i64 && ptr_get8(p, j + 4u64, n) == 52i64 {
+              arch = ARCH_X86_64
+              break
+            }
+            j = j + 1u64
+          }
+          break
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return arch
+}
+
+// Parse section count:
+//   - ELF64: e_shnum (u16 LE at offset 60)
+//   - COFF: NumberOfSections (u16 LE at offset 2)
+//   - MachO-64: sum of nsects inside LC_SEGMENT_64 (cmd == 0x19) load commands
+//   - WASM: count of top-level sections after 8-byte header via LEB128 walk
+export fn obj_section_count(buf: Handle) -> i64 {
+  let fmt: i64 = obj_detect_format(buf)
+  if fmt == FMT_UNKNOWN || fmt == FMT_RMI1 { return 0i64 }
+  let mut cnt: i64 = 0i64
+  tether buf as p, n {
+    if fmt == FMT_ELF64 {
+      cnt = i64(rd_u16_le(p, 60u64, n))
+    } else if fmt == FMT_COFF_X64 {
+      cnt = i64(rd_u16_le(p, 2u64, n))
+    } else if fmt == FMT_MACHO_64 {
+      let ncmds: u64 = rd_u32_le(p, 16u64, n)
+      let sizeofcmds: u64 = rd_u32_le(p, 20u64, n)
+      let limit: u64 = if 32u64 + sizeofcmds <= n { 32u64 + sizeofcmds } else { n }
+      let mut off: u64 = 32u64
+      let mut ci: u64 = 0u64
+      while ci < ncmds && off + 8u64 <= limit {
+        let cmd: u64 = rd_u32_le(p, off, n)
+        let cmdsize: u64 = rd_u32_le(p, off + 4u64, n)
+        if cmdsize < 8u64 || off + cmdsize > limit { break }
+        if cmd == 0x19u64 && cmdsize >= 72u64 {
+          // LC_SEGMENT_64: nsects is u32 LE at offset +64
+          let nsects: u64 = rd_u32_le(p, off + 64u64, n)
+          cnt = cnt + i64(nsects)
+        }
+        off = off + cmdsize
+        ci = ci + 1u64
+      }
+    } else if fmt == FMT_WASM {
+      let mut pos: u64 = 8u64
+      while pos < n {
+        // Section id (1 byte)
+        pos = pos + 1u64
+        if pos >= n { break }
+        // Section payload length (unsigned LEB128)
+        let mut slen: u64 = 0u64
+        let mut shift: u64 = 0u64
+        let mut bad: i64 = 0i64
+        while pos < n {
+          let b: u64 = u64(ptr_get8(p, pos, n))
+          pos = pos + 1u64
+          if shift >= 63u64 { bad = 1i64 break }
+          slen = slen | ((b & 0x7Fu64) << shift)
+          if (b & 0x80u64) == 0u64 { break }
+          shift = shift + 7u64
+        }
+        if bad != 0i64 || pos + slen > n { break }
+        cnt = cnt + 1i64
+        pos = pos + slen
+      }
+    }
+  }
+  return cnt
+}
+
+// Extract 16-hex HASH from RMI1 interface buffer. Returns owned String or Handle(0u64) if invalid.
+export fn rmi_extract_hash(buf: Handle) -> String {
+  if obj_detect_format(buf) != FMT_RMI1 { return Handle(0u64) }
+  let mut found: i64 = 0i64
+  let mut hoff: u64 = 0u64
+  tether buf as p, n {
+    let mut i: u64 = 0u64
+    while i + 21u64 <= n {
+      let at_bol: i64 = if i == 0u64 || ptr_get8(p, i - 1u64, n) == 10i64 { 1i64 } else { 0i64 }
+      if at_bol != 0i64 && ptr_get8(p, i, n) == 72i64 && ptr_get8(p, i + 1u64, n) == 65i64 && ptr_get8(p, i + 2u64, n) == 83i64 && ptr_get8(p, i + 3u64, n) == 72i64 && ptr_get8(p, i + 4u64, n) == 32i64 {
+        let hstart: u64 = i + 5u64
+        let mut ok: i64 = 1i64
+        let mut k: u64 = 0u64
+        while k < 16u64 {
+          if is_hex_ch(ptr_get8(p, hstart + k, n)) == 0i64 {
+            ok = 0i64
+            break
+          }
+          k = k + 1u64
+        }
+        if ok != 0i64 {
+          found = 1i64
+          hoff = hstart
+          break
+        }
+      }
+      i = i + 1u64
+    }
+  }
+  if found == 0i64 { return Handle(0u64) }
+  let out: Handle = r6_alloc(16u64)
+  tether buf as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < 16u64 {
+        ptr_set8(dp, i, dn, ptr_get8(sp, hoff + i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// One-shot binary summary returning 4-field ObjSummary via Stage-6c sret ABI.
+export fn obj_inspect_summary(buf: Handle) -> ObjSummary {
+  let blen: u64 = if u64(buf) != 0u64 { r6_len(buf) } else { 0u64 }
+  return ObjSummary {
+    format: obj_detect_format(buf),
+    arch: obj_arch_id(buf),
+    sections: obj_section_count(buf),
+    byte_len: blen,
+  }
+}

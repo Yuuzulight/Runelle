@@ -1,0 +1,236 @@
+// Runelle Stage-6d Standard Library: Binary MinHeap64 & Circular Deque64
+module s6_heap
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// ============================================================================
+// MinHeap64: Binary Min-Heap
+// Header (24 bytes): [0]=len, [1]=cap, [2]=data_handle
+// ============================================================================
+
+export fn minheap_new() -> Handle {
+  let cap: i64 = 16i64
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(u64(cap) * 8u64)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, cap)
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return hdr
+}
+
+export fn minheap_free(h: Handle) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(h, 2u64)))
+  r6_free(data)
+  return r6_free(h)
+}
+
+export fn minheap_len(h: Handle) -> i64 {
+  return r6_get64(h, 0u64)
+}
+
+export fn minheap_peek(h: Handle) -> i64 {
+  let n: i64 = r6_get64(h, 0u64)
+  geis n > 0i64
+  let data: Handle = Handle(u64(r6_get64(h, 2u64)))
+  return r6_get64(data, 0u64)
+}
+
+export fn minheap_push(h: Handle, val: i64) -> i64 {
+  let n: i64 = r6_get64(h, 0u64)
+  let mut cap: i64 = r6_get64(h, 1u64)
+  let mut data: Handle = Handle(u64(r6_get64(h, 2u64)))
+  if n >= cap {
+    cap = cap * 2i64
+    data = r6_realloc(data, u64(cap) * 8u64)
+    r6_set64(h, 1u64, cap)
+    r6_set64(h, 2u64, i64(u64(data)))
+  }
+  tether data as p, bytes {
+    let cap_u: u64 = bytes / 8u64
+    let mut i: i64 = n
+    while i > 0i64 {
+      let parent: i64 = (i - 1i64) / 2i64
+      let pv: i64 = ptr_get64(p, u64(parent), cap_u)
+      if pv <= val {
+        break
+      }
+      ptr_set64(p, u64(i), cap_u, pv)
+      i = parent
+    }
+    ptr_set64(p, u64(i), cap_u, val)
+  }
+  r6_set64(h, 0u64, n + 1i64)
+  return n + 1i64
+}
+
+export fn minheap_pop(h: Handle) -> i64 {
+  let n: i64 = r6_get64(h, 0u64)
+  geis n > 0i64
+  let data: Handle = Handle(u64(r6_get64(h, 2u64)))
+  let next_n: i64 = n - 1i64
+  let mut out: i64 = 0i64
+  tether data as p, bytes {
+    let cap_u: u64 = bytes / 8u64
+    out = ptr_get64(p, 0u64, cap_u)
+    if next_n > 0i64 {
+      let last: i64 = ptr_get64(p, u64(next_n), cap_u)
+      let mut i: i64 = 0i64
+      while 1i64 == 1i64 {
+        let left: i64 = i * 2i64 + 1i64
+        if left >= next_n {
+          break
+        }
+        let mut best: i64 = left
+        let mut best_val: i64 = ptr_get64(p, u64(left), cap_u)
+        let right: i64 = left + 1i64
+        if right < next_n {
+          let rv: i64 = ptr_get64(p, u64(right), cap_u)
+          if rv < best_val {
+            best = right
+            best_val = rv
+          }
+        }
+        if last <= best_val {
+          break
+        }
+        ptr_set64(p, u64(i), cap_u, best_val)
+        i = best
+      }
+      ptr_set64(p, u64(i), cap_u, last)
+    }
+  }
+  r6_set64(h, 0u64, next_n)
+  return out
+}
+
+// ============================================================================
+// Deque64: Circular Power-of-2 Double-Ended Queue
+// Header (32 bytes): [0]=len, [1]=cap, [2]=head, [3]=data_handle
+// ============================================================================
+
+export fn deque_new() -> Handle {
+  let cap: i64 = 16i64
+  let hdr: Handle = r6_alloc(32u64)
+  let data: Handle = r6_alloc(u64(cap) * 8u64)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, cap)
+  r6_set64(hdr, 2u64, 0i64)
+  r6_set64(hdr, 3u64, i64(u64(data)))
+  return hdr
+}
+
+export fn deque_free(d: Handle) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(d, 3u64)))
+  r6_free(data)
+  return r6_free(d)
+}
+
+export fn deque_len(d: Handle) -> i64 {
+  return r6_get64(d, 0u64)
+}
+
+fn _s6heap_deque_grow(d: Handle) -> i64 {
+  let n: i64 = r6_get64(d, 0u64)
+  let old_cap: i64 = r6_get64(d, 1u64)
+  let old_head: u64 = u64(r6_get64(d, 2u64))
+  let old_data: Handle = Handle(u64(r6_get64(d, 3u64)))
+  let old_mask: u64 = u64(old_cap - 1i64)
+  let new_cap: i64 = old_cap * 2i64
+  let new_data: Handle = r6_alloc(u64(new_cap) * 8u64)
+  tether old_data as po, bo {
+    tether new_data as pn, bn {
+      let co: u64 = bo / 8u64
+      let cn: u64 = bn / 8u64
+      let nu: u64 = u64(n)
+      let mut i: u64 = 0u64
+      while i < nu {
+        let src_idx: u64 = (old_head + i) & old_mask
+        ptr_set64(pn, i, cn, ptr_get64(po, src_idx, co))
+        i = i + 1u64
+      }
+    }
+  }
+  r6_free(old_data)
+  r6_set64(d, 1u64, new_cap)
+  r6_set64(d, 2u64, 0i64)
+  r6_set64(d, 3u64, i64(u64(new_data)))
+  return 0i64
+}
+
+export fn deque_push_back(d: Handle, val: i64) -> i64 {
+  let n: i64 = r6_get64(d, 0u64)
+  let cap: i64 = r6_get64(d, 1u64)
+  if n >= cap {
+    _s6heap_deque_grow(d)
+  }
+  let mask: u64 = u64(r6_get64(d, 1u64) - 1i64)
+  let head: u64 = u64(r6_get64(d, 2u64))
+  let data: Handle = Handle(u64(r6_get64(d, 3u64)))
+  let dst: u64 = (head + u64(n)) & mask
+  r6_set64(data, dst, val)
+  r6_set64(d, 0u64, n + 1i64)
+  return n + 1i64
+}
+
+export fn deque_push_front(d: Handle, val: i64) -> i64 {
+  let n: i64 = r6_get64(d, 0u64)
+  let cap: i64 = r6_get64(d, 1u64)
+  if n >= cap {
+    _s6heap_deque_grow(d)
+  }
+  let cur_cap: u64 = u64(r6_get64(d, 1u64))
+  let mask: u64 = cur_cap - 1u64
+  let head: u64 = u64(r6_get64(d, 2u64))
+  let new_head: u64 = (head + cur_cap - 1u64) & mask
+  let data: Handle = Handle(u64(r6_get64(d, 3u64)))
+  r6_set64(data, new_head, val)
+  r6_set64(d, 2u64, i64(new_head))
+  r6_set64(d, 0u64, n + 1i64)
+  return n + 1i64
+}
+
+export fn deque_pop_back(d: Handle) -> i64 {
+  let n: i64 = r6_get64(d, 0u64)
+  geis n > 0i64
+  let next_n: i64 = n - 1i64
+  let mask: u64 = u64(r6_get64(d, 1u64) - 1i64)
+  let head: u64 = u64(r6_get64(d, 2u64))
+  let data: Handle = Handle(u64(r6_get64(d, 3u64)))
+  let idx: u64 = (head + u64(next_n)) & mask
+  let val: i64 = r6_get64(data, idx)
+  r6_set64(d, 0u64, next_n)
+  return val
+}
+
+export fn deque_pop_front(d: Handle) -> i64 {
+  let n: i64 = r6_get64(d, 0u64)
+  geis n > 0i64
+  let mask: u64 = u64(r6_get64(d, 1u64) - 1i64)
+  let head: u64 = u64(r6_get64(d, 2u64))
+  let data: Handle = Handle(u64(r6_get64(d, 3u64)))
+  let val: i64 = r6_get64(data, head)
+  r6_set64(d, 2u64, i64((head + 1u64) & mask))
+  r6_set64(d, 0u64, n - 1i64)
+  return val
+}
+
+export fn deque_peek_front(d: Handle) -> i64 {
+  let n: i64 = r6_get64(d, 0u64)
+  geis n > 0i64
+  let head: u64 = u64(r6_get64(d, 2u64))
+  let data: Handle = Handle(u64(r6_get64(d, 3u64)))
+  return r6_get64(data, head)
+}
+
+export fn deque_peek_back(d: Handle) -> i64 {
+  let n: i64 = r6_get64(d, 0u64)
+  geis n > 0i64
+  let mask: u64 = u64(r6_get64(d, 1u64) - 1i64)
+  let head: u64 = u64(r6_get64(d, 2u64))
+  let data: Handle = Handle(u64(r6_get64(d, 3u64)))
+  return r6_get64(data, (head + u64(n - 1i64)) & mask)
+}

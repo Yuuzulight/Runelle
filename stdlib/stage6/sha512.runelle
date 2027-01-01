@@ -1,0 +1,321 @@
+// Runelle Stage-6 Standard Library: FIPS 180-4 SHA-512 & RFC 2104 HMAC-SHA512
+// Pure Stage-6c implementation using native 64-bit unsigned arithmetic and
+// zero-heap region scratch buffers.
+module s6_sha512
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+
+fn s5_rotr64(x: u64, n: u64) -> u64 {
+  return (x >> n) | (x << (64u64 - n))
+}
+
+fn s5_load_be64(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap))
+  let b4: u64 = u64(ptr_get8(p, off + 4u64, cap))
+  let b5: u64 = u64(ptr_get8(p, off + 5u64, cap))
+  let b6: u64 = u64(ptr_get8(p, off + 6u64, cap))
+  let b7: u64 = u64(ptr_get8(p, off + 7u64, cap))
+  return (b0 << 56u64) | (b1 << 48u64) | (b2 << 40u64) | (b3 << 32u64) | (b4 << 24u64) | (b5 << 16u64) | (b6 << 8u64) | b7
+}
+
+fn s5_store_be64(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64((v >> 56u64) & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 48u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 40u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64((v >> 32u64) & 0xFFu64))
+  ptr_set8(p, off + 4u64, cap, i64((v >> 24u64) & 0xFFu64))
+  ptr_set8(p, off + 5u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 6u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 7u64, cap, i64(v & 0xFFu64))
+  return 0i64
+}
+
+fn s5_init_k(kp: u64) -> i64 {
+  ptr_set64(kp, 0u64, 80u64, i64(0x428a2f98d728ae22u64))
+  ptr_set64(kp, 1u64, 80u64, i64(0x7137449123ef65cdu64))
+  ptr_set64(kp, 2u64, 80u64, i64(0xb5c0fbcfec4d3b2fu64))
+  ptr_set64(kp, 3u64, 80u64, i64(0xe9b5dba58189dbbcu64))
+  ptr_set64(kp, 4u64, 80u64, i64(0x3956c25bf348b538u64))
+  ptr_set64(kp, 5u64, 80u64, i64(0x59f111f1b605d019u64))
+  ptr_set64(kp, 6u64, 80u64, i64(0x923f82a4af194f9bu64))
+  ptr_set64(kp, 7u64, 80u64, i64(0xab1c5ed5da6d8118u64))
+  ptr_set64(kp, 8u64, 80u64, i64(0xd807aa98a3030242u64))
+  ptr_set64(kp, 9u64, 80u64, i64(0x12835b0145706fbeu64))
+  ptr_set64(kp, 10u64, 80u64, i64(0x243185be4ee4b28cu64))
+  ptr_set64(kp, 11u64, 80u64, i64(0x550c7dc3d5ffb4e2u64))
+  ptr_set64(kp, 12u64, 80u64, i64(0x72be5d74f27b896fu64))
+  ptr_set64(kp, 13u64, 80u64, i64(0x80deb1fe3b1696b1u64))
+  ptr_set64(kp, 14u64, 80u64, i64(0x9bdc06a725c71235u64))
+  ptr_set64(kp, 15u64, 80u64, i64(0xc19bf174cf692694u64))
+  ptr_set64(kp, 16u64, 80u64, i64(0xe49b69c19ef14ad2u64))
+  ptr_set64(kp, 17u64, 80u64, i64(0xefbe4786384f25e3u64))
+  ptr_set64(kp, 18u64, 80u64, i64(0x0fc19dc68b8cd5b5u64))
+  ptr_set64(kp, 19u64, 80u64, i64(0x240ca1cc77ac9c65u64))
+  ptr_set64(kp, 20u64, 80u64, i64(0x2de92c6f592b0275u64))
+  ptr_set64(kp, 21u64, 80u64, i64(0x4a7484aa6ea6e483u64))
+  ptr_set64(kp, 22u64, 80u64, i64(0x5cb0a9dcbd41fbd4u64))
+  ptr_set64(kp, 23u64, 80u64, i64(0x76f988da831153b5u64))
+  ptr_set64(kp, 24u64, 80u64, i64(0x983e5152ee66dfabu64))
+  ptr_set64(kp, 25u64, 80u64, i64(0xa831c66d2db43210u64))
+  ptr_set64(kp, 26u64, 80u64, i64(0xb00327c898fb213fu64))
+  ptr_set64(kp, 27u64, 80u64, i64(0xbf597fc7beef0ee4u64))
+  ptr_set64(kp, 28u64, 80u64, i64(0xc6e00bf33da88fc2u64))
+  ptr_set64(kp, 29u64, 80u64, i64(0xd5a79147930aa725u64))
+  ptr_set64(kp, 30u64, 80u64, i64(0x06ca6351e003826fu64))
+  ptr_set64(kp, 31u64, 80u64, i64(0x142929670a0e6e70u64))
+  ptr_set64(kp, 32u64, 80u64, i64(0x27b70a8546d22ffcu64))
+  ptr_set64(kp, 33u64, 80u64, i64(0x2e1b21385c26c926u64))
+  ptr_set64(kp, 34u64, 80u64, i64(0x4d2c6dfc5ac42aedu64))
+  ptr_set64(kp, 35u64, 80u64, i64(0x53380d139d95b3dfu64))
+  ptr_set64(kp, 36u64, 80u64, i64(0x650a73548baf63deu64))
+  ptr_set64(kp, 37u64, 80u64, i64(0x766a0abb3c77b2a8u64))
+  ptr_set64(kp, 38u64, 80u64, i64(0x81c2c92e47edaee6u64))
+  ptr_set64(kp, 39u64, 80u64, i64(0x92722c851482353bu64))
+  ptr_set64(kp, 40u64, 80u64, i64(0xa2bfe8a14cf10364u64))
+  ptr_set64(kp, 41u64, 80u64, i64(0xa81a664bbc423001u64))
+  ptr_set64(kp, 42u64, 80u64, i64(0xc24b8b70d0f89791u64))
+  ptr_set64(kp, 43u64, 80u64, i64(0xc76c51a30654be30u64))
+  ptr_set64(kp, 44u64, 80u64, i64(0xd192e819d6ef5218u64))
+  ptr_set64(kp, 45u64, 80u64, i64(0xd69906245565a910u64))
+  ptr_set64(kp, 46u64, 80u64, i64(0xf40e35855771202au64))
+  ptr_set64(kp, 47u64, 80u64, i64(0x106aa07032bbd1b8u64))
+  ptr_set64(kp, 48u64, 80u64, i64(0x19a4c116b8d2d0c8u64))
+  ptr_set64(kp, 49u64, 80u64, i64(0x1e376c085141ab53u64))
+  ptr_set64(kp, 50u64, 80u64, i64(0x2748774cdf8eeb99u64))
+  ptr_set64(kp, 51u64, 80u64, i64(0x34b0bcb5e19b48a8u64))
+  ptr_set64(kp, 52u64, 80u64, i64(0x391c0cb3c5c95a63u64))
+  ptr_set64(kp, 53u64, 80u64, i64(0x4ed8aa4ae3418acbu64))
+  ptr_set64(kp, 54u64, 80u64, i64(0x5b9cca4f7763e373u64))
+  ptr_set64(kp, 55u64, 80u64, i64(0x682e6ff3d6b2b8a3u64))
+  ptr_set64(kp, 56u64, 80u64, i64(0x748f82ee5defb2fcu64))
+  ptr_set64(kp, 57u64, 80u64, i64(0x78a5636f43172f60u64))
+  ptr_set64(kp, 58u64, 80u64, i64(0x84c87814a1f0ab72u64))
+  ptr_set64(kp, 59u64, 80u64, i64(0x8cc702081a6439ecu64))
+  ptr_set64(kp, 60u64, 80u64, i64(0x90befffa23631e28u64))
+  ptr_set64(kp, 61u64, 80u64, i64(0xa4506cebde82bde9u64))
+  ptr_set64(kp, 62u64, 80u64, i64(0xbef9a3f7b2c67915u64))
+  ptr_set64(kp, 63u64, 80u64, i64(0xc67178f2e372532bu64))
+  ptr_set64(kp, 64u64, 80u64, i64(0xca273eceea26619cu64))
+  ptr_set64(kp, 65u64, 80u64, i64(0xd186b8c721c0c207u64))
+  ptr_set64(kp, 66u64, 80u64, i64(0xeada7dd6cde0eb1eu64))
+  ptr_set64(kp, 67u64, 80u64, i64(0xf57d4f7fee6ed178u64))
+  ptr_set64(kp, 68u64, 80u64, i64(0x06f067aa72176fbau64))
+  ptr_set64(kp, 69u64, 80u64, i64(0x0a637dc5a2c898a6u64))
+  ptr_set64(kp, 70u64, 80u64, i64(0x113f9804bef90daeu64))
+  ptr_set64(kp, 71u64, 80u64, i64(0x1b710b35131c471bu64))
+  ptr_set64(kp, 72u64, 80u64, i64(0x28db77f523047d84u64))
+  ptr_set64(kp, 73u64, 80u64, i64(0x32caab7b40c72493u64))
+  ptr_set64(kp, 74u64, 80u64, i64(0x3c9ebe0a15c9bebcu64))
+  ptr_set64(kp, 75u64, 80u64, i64(0x431d67c49c100d4cu64))
+  ptr_set64(kp, 76u64, 80u64, i64(0x4cc5d4becb3e42b6u64))
+  ptr_set64(kp, 77u64, 80u64, i64(0x597f299cfc657e2au64))
+  ptr_set64(kp, 78u64, 80u64, i64(0x5fcb6fab3ad6faecu64))
+  ptr_set64(kp, 79u64, 80u64, i64(0x6c44198c4a475817u64))
+  return 0i64
+}
+
+fn s5_init_h(hp: u64) -> i64 {
+  ptr_set64(hp, 0u64, 8u64, i64(0x6a09e667f3bcc908u64))
+  ptr_set64(hp, 1u64, 8u64, i64(0xbb67ae8584caa73bu64))
+  ptr_set64(hp, 2u64, 8u64, i64(0x3c6ef372fe94f82bu64))
+  ptr_set64(hp, 3u64, 8u64, i64(0xa54ff53a5f1d36f1u64))
+  ptr_set64(hp, 4u64, 8u64, i64(0x510e527fade682d1u64))
+  ptr_set64(hp, 5u64, 8u64, i64(0x9b05688c2b3e6c1fu64))
+  ptr_set64(hp, 6u64, 8u64, i64(0x1f83d9abfb41bd6bu64))
+  ptr_set64(hp, 7u64, 8u64, i64(0x5be0cd19137e2179u64))
+  return 0i64
+}
+
+fn s5_compress(hp: u64, kp: u64, wp: u64, bp: u64, boff: u64, bcap: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(wp, i, 80u64, i64(s5_load_be64(bp, boff + i * 8u64, bcap)))
+    i = i + 1u64
+  }
+  while i < 80u64 {
+    let w15: u64 = u64(ptr_get64(wp, i - 15u64, 80u64))
+    let w2: u64 = u64(ptr_get64(wp, i - 2u64, 80u64))
+    let w16: u64 = u64(ptr_get64(wp, i - 16u64, 80u64))
+    let w7: u64 = u64(ptr_get64(wp, i - 7u64, 80u64))
+    let s0: u64 = s5_rotr64(w15, 1u64) ^ s5_rotr64(w15, 8u64) ^ (w15 >> 7u64)
+    let s1: u64 = s5_rotr64(w2, 19u64) ^ s5_rotr64(w2, 61u64) ^ (w2 >> 6u64)
+    ptr_set64(wp, i, 80u64, i64(w16 + s0 + w7 + s1))
+    i = i + 1u64
+  }
+
+  let mut a: u64 = u64(ptr_get64(hp, 0u64, 8u64))
+  let mut b: u64 = u64(ptr_get64(hp, 1u64, 8u64))
+  let mut c: u64 = u64(ptr_get64(hp, 2u64, 8u64))
+  let mut d: u64 = u64(ptr_get64(hp, 3u64, 8u64))
+  let mut e: u64 = u64(ptr_get64(hp, 4u64, 8u64))
+  let mut f: u64 = u64(ptr_get64(hp, 5u64, 8u64))
+  let mut g: u64 = u64(ptr_get64(hp, 6u64, 8u64))
+  let mut h: u64 = u64(ptr_get64(hp, 7u64, 8u64))
+
+  i = 0u64
+  while i < 80u64 {
+    let big_s1: u64 = s5_rotr64(e, 14u64) ^ s5_rotr64(e, 18u64) ^ s5_rotr64(e, 41u64)
+    let ch: u64 = (e & f) ^ ((e ^ 0xFFFFFFFFFFFFFFFFu64) & g)
+    let ki: u64 = u64(ptr_get64(kp, i, 80u64))
+    let wi: u64 = u64(ptr_get64(wp, i, 80u64))
+    let temp1: u64 = h + big_s1 + ch + ki + wi
+    let big_s0: u64 = s5_rotr64(a, 28u64) ^ s5_rotr64(a, 34u64) ^ s5_rotr64(a, 39u64)
+    let maj: u64 = (a & b) ^ (a & c) ^ (b & c)
+    let temp2: u64 = big_s0 + maj
+
+    h = g
+    g = f
+    f = e
+    e = d + temp1
+    d = c
+    c = b
+    b = a
+    a = temp1 + temp2
+    i = i + 1u64
+  }
+
+  ptr_set64(hp, 0u64, 8u64, i64(u64(ptr_get64(hp, 0u64, 8u64)) + a))
+  ptr_set64(hp, 1u64, 8u64, i64(u64(ptr_get64(hp, 1u64, 8u64)) + b))
+  ptr_set64(hp, 2u64, 8u64, i64(u64(ptr_get64(hp, 2u64, 8u64)) + c))
+  ptr_set64(hp, 3u64, 8u64, i64(u64(ptr_get64(hp, 3u64, 8u64)) + d))
+  ptr_set64(hp, 4u64, 8u64, i64(u64(ptr_get64(hp, 4u64, 8u64)) + e))
+  ptr_set64(hp, 5u64, 8u64, i64(u64(ptr_get64(hp, 5u64, 8u64)) + f))
+  ptr_set64(hp, 6u64, 8u64, i64(u64(ptr_get64(hp, 6u64, 8u64)) + g))
+  ptr_set64(hp, 7u64, 8u64, i64(u64(ptr_get64(hp, 7u64, 8u64)) + h))
+  return 0i64
+}
+
+fn s5_two_into(p1: u64, n1: u64, p2: u64, n2: u64, outp: u64) -> i64 {
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(640u64)
+  let wp: u64 = r6_region_alloc_u64(640u64)
+  let hp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(128u64)
+  s5_init_k(kp)
+  s5_init_h(hp)
+
+  let mut blen: u64 = 0u64
+  let mut off1: u64 = 0u64
+  while off1 + 128u64 <= n1 {
+    s5_compress(hp, kp, wp, p1, off1, n1)
+    off1 = off1 + 128u64
+  }
+  while off1 < n1 {
+    ptr_set8(blk, blen, 128u64, ptr_get8(p1, off1, n1))
+    blen = blen + 1u64
+    off1 = off1 + 1u64
+  }
+
+  let mut off2: u64 = 0u64
+  if blen > 0u64 {
+    while off2 < n2 && blen < 128u64 {
+      ptr_set8(blk, blen, 128u64, ptr_get8(p2, off2, n2))
+      blen = blen + 1u64
+      off2 = off2 + 1u64
+    }
+    if blen == 128u64 {
+      s5_compress(hp, kp, wp, blk, 0u64, 128u64)
+      blen = 0u64
+    }
+  }
+  while off2 + 128u64 <= n2 {
+    s5_compress(hp, kp, wp, p2, off2, n2)
+    off2 = off2 + 128u64
+  }
+  while off2 < n2 {
+    ptr_set8(blk, blen, 128u64, ptr_get8(p2, off2, n2))
+    blen = blen + 1u64
+    off2 = off2 + 1u64
+  }
+
+  let total_bytes: u64 = n1 + n2
+  let bits_hi: u64 = total_bytes >> 61u64
+  let bits_lo: u64 = total_bytes << 3u64
+
+  ptr_set8(blk, blen, 128u64, 0x80i64)
+  blen = blen + 1u64
+  if blen > 112u64 {
+    while blen < 128u64 {
+      ptr_set8(blk, blen, 128u64, 0i64)
+      blen = blen + 1u64
+    }
+    s5_compress(hp, kp, wp, blk, 0u64, 128u64)
+    blen = 0u64
+  }
+  while blen < 112u64 {
+    ptr_set8(blk, blen, 128u64, 0i64)
+    blen = blen + 1u64
+  }
+  s5_store_be64(blk, 112u64, 128u64, bits_hi)
+  s5_store_be64(blk, 120u64, 128u64, bits_lo)
+  s5_compress(hp, kp, wp, blk, 0u64, 128u64)
+
+  let mut wi: u64 = 0u64
+  while wi < 8u64 {
+    s5_store_be64(outp, wi * 8u64, 64u64, u64(ptr_get64(hp, wi, 8u64)))
+    wi = wi + 1u64
+  }
+  r6_region_exit(mark)
+  return 0i64
+}
+
+export fn sha512(data: Handle) -> Handle {
+  let out: Handle = r6_alloc(64u64)
+  tether data as dp, dn {
+    tether out as op, on {
+      let _on: u64 = on
+      s5_two_into(dp, dn, 0u64, 0u64, op)
+    }
+  }
+  return out
+}
+
+export fn hmac_sha512(key: Handle, msg: Handle) -> Handle {
+  let mark: u64 = r6_region_enter()
+  let kblk: u64 = r6_region_alloc_u64(128u64)
+  let ipad: u64 = r6_region_alloc_u64(128u64)
+  let opad: u64 = r6_region_alloc_u64(128u64)
+  let inner: u64 = r6_region_alloc_u64(64u64)
+
+  let mut i: u64 = 0u64
+  while i < 128u64 {
+    ptr_set8(kblk, i, 128u64, 0i64)
+    i = i + 1u64
+  }
+  tether key as kp, kn {
+    if kn > 128u64 {
+      s5_two_into(kp, kn, 0u64, 0u64, kblk)
+    } else {
+      let mut j: u64 = 0u64
+      while j < kn {
+        ptr_set8(kblk, j, 128u64, ptr_get8(kp, j, kn))
+        j = j + 1u64
+      }
+    }
+  }
+  i = 0u64
+  while i < 128u64 {
+    let kb: u64 = u64(ptr_get8(kblk, i, 128u64))
+    ptr_set8(ipad, i, 128u64, i64(kb ^ 0x36u64))
+    ptr_set8(opad, i, 128u64, i64(kb ^ 0x5cu64))
+    i = i + 1u64
+  }
+  tether msg as mp, mn {
+    s5_two_into(ipad, 128u64, mp, mn, inner)
+  }
+  let out: Handle = r6_alloc(64u64)
+  tether out as outp, outn {
+    let _outn: u64 = outn
+    s5_two_into(opad, 128u64, inner, 64u64, outp)
+  }
+  r6_region_exit(mark)
+  return out
+}

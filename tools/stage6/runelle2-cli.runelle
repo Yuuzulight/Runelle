@@ -1,0 +1,1255 @@
+program
+
+// ============================================================================
+// Runelle 2.0 Stage-6 Native CLI (`runelle2`)
+//
+// Pure Stage-6c native executable compiled by `rc6_3` + `runtime-stage6-vheap.o`.
+// Zero Node.js dependency, zero Stage-4 runtime dependency.
+//
+// Commands:
+//   runelle2 --version
+//   runelle2 --help
+//   runelle2 build <src.runelle> [-o <out>] [--target <t>] [--lib]
+//                  [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]
+//                  [--runtime <rt.o>] [--link-obj <obj.o>]
+//   runelle2 run <src.runelle> [--import-rmi <p>] [--link-obj <obj.o>]
+//                [--runtime <rt.o>] [-- args...]
+//   runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]
+//   runelle2 rmi-hash <file.rmi> [-o <out>]
+// ============================================================================
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_file_read(path_h: Handle) -> Handle
+extern fn r6_file_write(path_h: Handle, data_h: Handle) -> i64
+extern fn r6_file_exists(path_h: Handle) -> i64
+extern fn r6_mkdir(path_h: Handle) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_spawn_wait(argv_nul: Handle) -> i64
+extern fn r6_env(name: str) -> Handle
+extern fn r6_clock_ns() -> u64
+
+// ----------------------------------------------------------------------------
+// 1. Handle & String Helpers (explicit ownership, leak-free)
+// ----------------------------------------------------------------------------
+
+fn is_null_h(h: Handle) -> i64 {
+  if u64(h) == 0u64 { return 1i64 }
+  return 0i64
+}
+
+fn free_opt(h: Handle) -> i64 {
+  if u64(h) != 0u64 { r6_free(h) }
+  return 0i64
+}
+
+fn print_lit(s: str) -> i64 {
+  let rc: i64 = r6_print_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_lit(s: str) -> i64 {
+  let rc: i64 = r6_eprint_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_prefix(prefix: str, detail: Handle) -> i64 {
+  if u64(detail) == 0u64 {
+    r6_eprint_str(prefix)
+    r6_free(prefix)
+    return 0i64
+  }
+  let full: Handle = r6_str_concat(prefix, detail)
+  r6_free(prefix)
+  r6_eprint_str(full)
+  r6_free(full)
+  return 0i64
+}
+
+fn eq_lit(a: Handle, lit: str) -> i64 {
+  if u64(a) == 0u64 {
+    r6_free(lit)
+    return 0i64
+  }
+  let r: i64 = r6_str_eq(a, lit)
+  r6_free(lit)
+  return r
+}
+
+fn env_lit(name: str) -> Handle {
+  let v: Handle = r6_env(name)
+  r6_free(name)
+  if u64(v) == 0u64 { return Handle(0u64) }
+  if r6_len(v) == 0u64 {
+    r6_free(v)
+    return Handle(0u64)
+  }
+  return v
+}
+
+fn exists_lit(p: str) -> i64 {
+  let r: i64 = r6_file_exists(p)
+  r6_free(p)
+  return r
+}
+
+fn str_slice(s: Handle, start: u64, end_pos: u64) -> Handle {
+  let n: u64 = r6_len(s)
+  let mut st: u64 = start
+  let mut en: u64 = end_pos
+  if st > n { st = n }
+  if en > n { en = n }
+  if en < st { en = st }
+  let out_len: u64 = en - st
+  let out: Handle = r6_alloc(out_len)
+  if out_len == 0u64 { return out }
+  tether s as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < out_len {
+        ptr_set8(dp, i, dn, ptr_get8(sp, st + i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+fn str_clone(s: Handle) -> Handle {
+  if u64(s) == 0u64 { return Handle(0u64) }
+  return str_slice(s, 0u64, r6_len(s))
+}
+
+fn str_ends_with(s: Handle, suf: Handle) -> i64 {
+  if u64(s) == 0u64 || u64(suf) == 0u64 { return 0i64 }
+  let slen: u64 = r6_len(s)
+  let flen: u64 = r6_len(suf)
+  if flen > slen { return 0i64 }
+  let base: u64 = slen - flen
+  tether s as sp, sn {
+    tether suf as fp, fn_len {
+      let mut i: u64 = 0u64
+      while i < flen {
+        if ptr_get8(sp, base + i, sn) != ptr_get8(fp, i, fn_len) {
+          return 0i64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return 1i64
+}
+
+fn ends_with_lit(s: Handle, lit: str) -> i64 {
+  let r: i64 = str_ends_with(s, lit)
+  r6_free(lit)
+  return r
+}
+
+fn concat_free_r(a: Handle, b: Handle) -> Handle {
+  let out: Handle = r6_str_concat(a, b)
+  r6_free(b)
+  return out
+}
+
+fn concat_free_both(a: Handle, b: Handle) -> Handle {
+  let out: Handle = r6_str_concat(a, b)
+  r6_free(a)
+  r6_free(b)
+  return out
+}
+
+fn u64_to_str(val: u64) -> Handle {
+  if val == 0u64 { return "0" }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut v: u64 = val
+  let mut cnt: u64 = 0u64
+  while v > 0u64 {
+    let d: u64 = v % 10u64
+    r6_set8(tmp, cnt, 48i64 + i64(d))
+    v = v / 10u64
+    cnt = cnt + 1u64
+  }
+  let out: Handle = r6_alloc(cnt)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    r6_set8(out, i, r6_get8(tmp, cnt - 1u64 - i))
+    i = i + 1u64
+  }
+  r6_free(tmp)
+  return out
+}
+
+fn is_hex_byte(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  if c >= 97i64 && c <= 102i64 { return 1i64 }
+  if c >= 65i64 && c <= 70i64 { return 1i64 }
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 2. Path Helpers
+// ----------------------------------------------------------------------------
+
+fn path_dirname(p: Handle) -> Handle {
+  let n: u64 = r6_len(p)
+  let mut i: u64 = n
+  while i > 0u64 {
+    i = i - 1u64
+    let ch: i64 = r6_get8(p, i)
+    if ch == 47i64 || ch == 92i64 {
+      if i == 0u64 { return "/" }
+      return str_slice(p, 0u64, i)
+    }
+  }
+  return "."
+}
+
+fn path_join(dir: Handle, name: Handle) -> Handle {
+  let dl: u64 = r6_len(dir)
+  if dl == 0u64 { return str_clone(name) }
+  let last: i64 = r6_get8(dir, dl - 1u64)
+  if last == 47i64 || last == 92i64 {
+    return r6_str_concat(dir, name)
+  }
+  let slash: Handle = "/"
+  let mid: Handle = r6_str_concat(dir, slash)
+  r6_free(slash)
+  let out: Handle = r6_str_concat(mid, name)
+  r6_free(mid)
+  return out
+}
+
+fn path_join_lit(dir: Handle, name: str) -> Handle {
+  let out: Handle = path_join(dir, name)
+  r6_free(name)
+  return out
+}
+
+fn strip_runelle_ext(p: Handle) -> Handle {
+  if ends_with_lit(p, ".runelle") != 0i64 {
+    return str_slice(p, 0u64, r6_len(p) - 8u64)
+  }
+  return str_clone(p)
+}
+
+fn rmi_to_sibling_obj(rmi_path: Handle) -> Handle {
+  if ends_with_lit(rmi_path, ".rmi") != 0i64 {
+    let stem: Handle = str_slice(rmi_path, 0u64, r6_len(rmi_path) - 4u64)
+    return concat_free_both(stem, ".o")
+  }
+  return concat_free_r(rmi_path, ".o")
+}
+
+// ----------------------------------------------------------------------------
+// 3. Dynamic Byte Buffer (for NUL-separated argv arrays passed to r6_spawn_wait)
+//    Header handle (24 bytes): [0]=len, [1]=cap, [2]=data_handle
+// ----------------------------------------------------------------------------
+
+fn buf_new(init_cap: u64) -> Handle {
+  let mut cap: u64 = init_cap
+  if cap < 64u64 { cap = 64u64 }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(cap)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, i64(cap))
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return hdr
+}
+
+fn buf_ensure(b: Handle, extra: u64) -> i64 {
+  let cur_len: u64 = u64(r6_get64(b, 0u64))
+  let mut cap: u64 = u64(r6_get64(b, 1u64))
+  let need: u64 = cur_len + extra
+  if need <= cap { return 0i64 }
+  while cap < need { cap = cap * 2u64 }
+  let data: Handle = Handle(u64(r6_get64(b, 2u64)))
+  let ndata: Handle = r6_realloc(data, cap)
+  r6_set64(b, 1u64, i64(cap))
+  r6_set64(b, 2u64, i64(u64(ndata)))
+  return 0i64
+}
+
+fn buf_push_byte(b: Handle, byte_val: i64) -> i64 {
+  buf_ensure(b, 1u64)
+  let cur_len: u64 = u64(r6_get64(b, 0u64))
+  let data: Handle = Handle(u64(r6_get64(b, 2u64)))
+  r6_set8(data, cur_len, byte_val)
+  r6_set64(b, 0u64, i64(cur_len + 1u64))
+  return 0i64
+}
+
+fn buf_push_arg(b: Handle, arg: Handle) -> i64 {
+  let alen: u64 = r6_len(arg)
+  buf_ensure(b, alen + 1u64)
+  let cur_len: u64 = u64(r6_get64(b, 0u64))
+  let data: Handle = Handle(u64(r6_get64(b, 2u64)))
+  if alen > 0u64 {
+    tether arg as sp, sn {
+      tether data as dp, dn {
+        let mut i: u64 = 0u64
+        while i < alen {
+          ptr_set8(dp, cur_len + i, dn, ptr_get8(sp, i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  r6_set8(data, cur_len + alen, 0i64)
+  r6_set64(b, 0u64, i64(cur_len + alen + 1u64))
+  return 0i64
+}
+
+fn buf_push_arg_lit(b: Handle, lit: str) -> i64 {
+  buf_push_arg(b, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn buf_to_handle(b: Handle) -> Handle {
+  let cur_len: u64 = u64(r6_get64(b, 0u64))
+  let data: Handle = Handle(u64(r6_get64(b, 2u64)))
+  return str_slice(data, 0u64, cur_len)
+}
+
+fn buf_free(b: Handle) -> i64 {
+  if u64(b) == 0u64 { return 0i64 }
+  let data: Handle = Handle(u64(r6_get64(b, 2u64)))
+  free_opt(data)
+  r6_free(b)
+  return 0i64
+}
+
+fn spawn_buf(b: Handle) -> i64 {
+  let flat: Handle = buf_to_handle(b)
+  let rc: i64 = r6_spawn_wait(flat)
+  r6_free(flat)
+  return rc
+}
+
+// ----------------------------------------------------------------------------
+// 4. Dynamic Handle List (owned string lists for --import-rmi / --link-obj / args)
+//    Header handle (24 bytes): [0]=len, [1]=cap, [2]=data_handle (u64 entries)
+// ----------------------------------------------------------------------------
+
+fn hlist_new() -> Handle {
+  let hdr: Handle = r6_alloc(24u64)
+  let cap: u64 = 16u64
+  let data: Handle = r6_alloc(cap * 8u64)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, i64(cap))
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return hdr
+}
+
+fn hlist_len(l: Handle) -> u64 {
+  return u64(r6_get64(l, 0u64))
+}
+
+fn hlist_get(l: Handle, idx: u64) -> Handle {
+  let data: Handle = Handle(u64(r6_get64(l, 2u64)))
+  return Handle(u64(r6_get64(data, idx)))
+}
+
+fn hlist_push(l: Handle, item: Handle) -> i64 {
+  let n: u64 = u64(r6_get64(l, 0u64))
+  let mut cap: u64 = u64(r6_get64(l, 1u64))
+  let mut data: Handle = Handle(u64(r6_get64(l, 2u64)))
+  if n >= cap {
+    cap = cap * 2u64
+    data = r6_realloc(data, cap * 8u64)
+    r6_set64(l, 1u64, i64(cap))
+    r6_set64(l, 2u64, i64(u64(data)))
+  }
+  r6_set64(data, n, i64(u64(item)))
+  r6_set64(l, 0u64, i64(n + 1u64))
+  return 0i64
+}
+
+fn hlist_contains_str(l: Handle, item: Handle) -> i64 {
+  let n: u64 = hlist_len(l)
+  let mut i: u64 = 0u64
+  while i < n {
+    let cur: Handle = hlist_get(l, i)
+    if r6_str_eq(cur, item) != 0i64 { return 1i64 }
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn hlist_free_all(l: Handle) -> i64 {
+  if u64(l) == 0u64 { return 0i64 }
+  let n: u64 = hlist_len(l)
+  let mut i: u64 = 0u64
+  while i < n {
+    free_opt(hlist_get(l, i))
+    i = i + 1u64
+  }
+  let data: Handle = Handle(u64(r6_get64(l, 2u64)))
+  free_opt(data)
+  r6_free(l)
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 5. Toolchain & Temp Directory Resolution
+// ----------------------------------------------------------------------------
+
+fn find_rc6() -> Handle {
+  let env_v: Handle = env_lit("RUNELLE_RC6")
+  if is_null_h(env_v) == 0i64 { return env_v }
+  if r6_argc() > 0i64 {
+    let self_p: Handle = r6_argv(0i64)
+    let dir: Handle = path_dirname(self_p)
+    r6_free(self_p)
+    let c1: Handle = path_join_lit(dir, "rc6_3")
+    if r6_file_exists(c1) != 0i64 {
+      r6_free(dir)
+      return c1
+    }
+    r6_free(c1)
+    let c2: Handle = path_join_lit(dir, "rc6")
+    if r6_file_exists(c2) != 0i64 {
+      r6_free(dir)
+      return c2
+    }
+    r6_free(c2)
+    r6_free(dir)
+  }
+  return "rc6_3"
+}
+
+fn find_rt6(explicit_rt: Handle, rc6_path: Handle) -> Handle {
+  if is_null_h(explicit_rt) == 0i64 {
+    return str_clone(explicit_rt)
+  }
+  let env_v: Handle = env_lit("RUNELLE_RT6")
+  if is_null_h(env_v) == 0i64 { return env_v }
+
+  let rc6_dir: Handle = path_dirname(rc6_path)
+  let r1: Handle = path_join_lit(rc6_dir, "runtime-stage6-vheap.o")
+  r6_free(rc6_dir)
+  if r6_file_exists(r1) != 0i64 { return r1 }
+  r6_free(r1)
+
+  if r6_argc() > 0i64 {
+    let self_p: Handle = r6_argv(0i64)
+    let self_dir: Handle = path_dirname(self_p)
+    r6_free(self_p)
+    let r2: Handle = path_join_lit(self_dir, "runtime-stage6-vheap.o")
+    if r6_file_exists(r2) != 0i64 {
+      r6_free(self_dir)
+      return r2
+    }
+    r6_free(r2)
+    let r3: Handle = path_join_lit(self_dir, "../runtime/runtime-stage6-vheap.o")
+    if r6_file_exists(r3) != 0i64 {
+      r6_free(self_dir)
+      return r3
+    }
+    r6_free(r3)
+    let r4: Handle = path_join_lit(self_dir, "../runtime/runtime-stage6-vheap.c")
+    if r6_file_exists(r4) != 0i64 {
+      r6_free(self_dir)
+      return r4
+    }
+    r6_free(r4)
+    r6_free(self_dir)
+  }
+
+  let r5: Handle = "bootstrap/linux/x64/stage6/runtime-stage6-vheap.c"
+  if r6_file_exists(r5) != 0i64 { return r5 }
+  r6_free(r5)
+  return Handle(0u64)
+}
+
+fn find_cc() -> Handle {
+  let env_v: Handle = env_lit("RUNELLE_CC")
+  if is_null_h(env_v) == 0i64 { return env_v }
+  return "cc"
+}
+
+fn ensure_tmpdir() -> Handle {
+  let mut base: Handle = env_lit("TMPDIR")
+  if is_null_h(base) != 0i64 {
+    base = "/tmp"
+  }
+  let dir: Handle = path_join_lit(base, "runelle2-tmp")
+  r6_free(base)
+  r6_mkdir(dir)
+  return dir
+}
+
+fn make_temp_path(tmpdir: Handle, prefix: str, suffix: str) -> Handle {
+  let ns_s: Handle = u64_to_str(r6_clock_ns())
+  let p1: Handle = concat_free_both(prefix, ns_s)
+  let name: Handle = concat_free_both(p1, suffix)
+  let full: Handle = path_join(tmpdir, name)
+  r6_free(name)
+  return full
+}
+
+fn normalize_target(raw: Handle) -> Handle {
+  if eq_lit(raw, "x64-elf") != 0i64 { return "x64-elf" }
+  if eq_lit(raw, "linux-x64") != 0i64 { return "x64-elf" }
+  if eq_lit(raw, "win64-coff") != 0i64 { return "win64-coff" }
+  if eq_lit(raw, "arm64-elf") != 0i64 { return "arm64-elf" }
+  if eq_lit(raw, "arm64-macho") != 0i64 { return "arm64-macho" }
+  return Handle(0u64)
+}
+
+fn link_native_exe(cc_path: Handle, obj_path: Handle, extra_objs: Handle, rt6_path: Handle, out_exe: Handle) -> i64 {
+  let av: Handle = buf_new(256u64)
+  buf_push_arg(av, cc_path)
+  buf_push_arg_lit(av, "-no-pie")
+  buf_push_arg(av, obj_path)
+  let n_extra: u64 = hlist_len(extra_objs)
+  let mut i: u64 = 0u64
+  while i < n_extra {
+    buf_push_arg(av, hlist_get(extra_objs, i))
+    i = i + 1u64
+  }
+  if ends_with_lit(rt6_path, ".c") != 0i64 {
+    buf_push_arg_lit(av, "-std=c11")
+    buf_push_arg_lit(av, "-O2")
+  }
+  buf_push_arg(av, rt6_path)
+  buf_push_arg_lit(av, "-Wl,-z,noexecstack")
+  buf_push_arg_lit(av, "-o")
+  buf_push_arg(av, out_exe)
+  let rc: i64 = spawn_buf(av)
+  buf_free(av)
+  return rc
+}
+
+fn append_sibling_rmi_objs(import_rmis: Handle, link_objs: Handle) -> i64 {
+  let n: u64 = hlist_len(import_rmis)
+  let mut i: u64 = 0u64
+  while i < n {
+    let rp: Handle = hlist_get(import_rmis, i)
+    let sib: Handle = rmi_to_sibling_obj(rp)
+    if r6_file_exists(sib) != 0i64 && hlist_contains_str(link_objs, sib) == 0i64 {
+      hlist_push(link_objs, sib)
+    } else {
+      r6_free(sib)
+    }
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 6. Subcommands
+// ----------------------------------------------------------------------------
+
+fn cmd_version() -> i64 {
+  print_lit("runelle 2.0.0-stage6")
+  return 0i64
+}
+
+fn cmd_help() -> i64 {
+  print_lit("runelle 2.0.0-stage6 - native Stage-6 CLI")
+  print_lit("")
+  print_lit("Usage:")
+  print_lit("  runelle2 --version")
+  print_lit("  runelle2 --help")
+  print_lit("  runelle2 build <src.runelle> [-o <out>] [--target <t>] [--lib]")
+  print_lit("                 [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]")
+  print_lit("                 [--runtime <rt.o>] [--link-obj <obj.o>]")
+  print_lit("  runelle2 run <src.runelle> [--import-rmi <p>] [--link-obj <obj.o>] [-- args...]")
+  print_lit("  runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]")
+  print_lit("  runelle2 rmi-hash <file.rmi> [-o <out>]")
+  print_lit("")
+  print_lit("Targets: x64-elf (linux-x64), win64-coff, arm64-elf, arm64-macho")
+  print_lit("Env: RUNELLE_RC6, RUNELLE_RT6, RUNELLE_CC, TMPDIR")
+  return 0i64
+}
+
+fn extract_rmi_hash(buf: Handle) -> Handle {
+  let n: u64 = r6_len(buf)
+  if n < 26u64 { return Handle(0u64) }
+  // Check leading "RMI1" followed by LF or CR
+  if r6_get8(buf, 0u64) != 82i64 || r6_get8(buf, 1u64) != 77i64 || r6_get8(buf, 2u64) != 73i64 || r6_get8(buf, 3u64) != 49i64 {
+    return Handle(0u64)
+  }
+  let b4: i64 = r6_get8(buf, 4u64)
+  if b4 != 10i64 && b4 != 13i64 { return Handle(0u64) }
+
+  let mut found_start: u64 = 0u64
+  let mut found: i64 = 0i64
+  tether buf as p, plen {
+    let mut pos: u64 = 4u64
+    while pos < plen && (ptr_get8(p, pos, plen) == 13i64 || ptr_get8(p, pos, plen) == 10i64) {
+      pos = pos + 1u64
+    }
+    while pos < plen {
+      let ls: u64 = pos
+      while pos < plen && ptr_get8(p, pos, plen) != 10i64 && ptr_get8(p, pos, plen) != 13i64 {
+        pos = pos + 1u64
+      }
+      let le: u64 = pos
+      if le >= ls + 21u64 && (le - ls) == 21u64 {
+        if ptr_get8(p, ls, plen) == 72i64 && ptr_get8(p, ls + 1u64, plen) == 65i64 && ptr_get8(p, ls + 2u64, plen) == 83i64 && ptr_get8(p, ls + 3u64, plen) == 72i64 && ptr_get8(p, ls + 4u64, plen) == 32i64 {
+          let mut ok: i64 = 1i64
+          let mut k: u64 = 0u64
+          while k < 16u64 {
+            if is_hex_byte(ptr_get8(p, ls + 5u64 + k, plen)) == 0i64 {
+              ok = 0i64
+              break
+            }
+            k = k + 1u64
+          }
+          if ok != 0i64 {
+            found_start = ls + 5u64
+            found = 1i64
+            break
+          }
+        }
+      }
+      while pos < plen && (ptr_get8(p, pos, plen) == 13i64 || ptr_get8(p, pos, plen) == 10i64) {
+        pos = pos + 1u64
+      }
+    }
+  }
+  if found == 0i64 { return Handle(0u64) }
+  return str_slice(buf, found_start, found_start + 16u64)
+}
+
+fn cmd_rmi_hash(argc: i64, start_idx: i64) -> i64 {
+  let mut rmi_path: Handle = Handle(0u64)
+  let mut out_path: Handle = Handle(0u64)
+  let mut ai: i64 = start_idx
+  while ai < argc {
+    let a: Handle = r6_argv(ai)
+    if eq_lit(a, "-o") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        free_opt(rmi_path)
+        free_opt(out_path)
+        eprint_lit("error: -o requires an output path")
+        return 1i64
+      }
+      free_opt(out_path)
+      out_path = r6_argv(ai)
+    } else if is_null_h(rmi_path) != 0i64 {
+      rmi_path = a
+    } else {
+      r6_free(a)
+      free_opt(rmi_path)
+      free_opt(out_path)
+      eprint_lit("error: usage: runelle2 rmi-hash <file.rmi> [-o <out>]")
+      return 1i64
+    }
+    ai = ai + 1i64
+  }
+  if is_null_h(rmi_path) != 0i64 {
+    free_opt(out_path)
+    eprint_lit("error: usage: runelle2 rmi-hash <file.rmi> [-o <out>]")
+    return 1i64
+  }
+  let data: Handle = r6_file_read(rmi_path)
+  if is_null_h(data) != 0i64 {
+    eprint_prefix("error: cannot read RMI1 file: ", rmi_path)
+    r6_free(rmi_path)
+    free_opt(out_path)
+    return 1i64
+  }
+  let hash_h: Handle = extract_rmi_hash(data)
+  r6_free(data)
+  if is_null_h(hash_h) != 0i64 {
+    eprint_prefix("error: invalid RMI1 or missing 16-hex HASH line: ", rmi_path)
+    r6_free(rmi_path)
+    free_opt(out_path)
+    return 1i64
+  }
+  let mut rc: i64 = 0i64
+  if is_null_h(out_path) == 0i64 {
+    let line: Handle = concat_free_r(hash_h, "\n")
+    let wrc: i64 = r6_file_write(out_path, line)
+    r6_free(line)
+    if wrc != 0i64 {
+      eprint_prefix("error: failed to write output file: ", out_path)
+      rc = 1i64
+    }
+  } else {
+    r6_print_str(hash_h)
+  }
+  r6_free(hash_h)
+  r6_free(rmi_path)
+  free_opt(out_path)
+  return rc
+}
+
+fn cmd_check(argc: i64, start_idx: i64) -> i64 {
+  let mut src_path: Handle = Handle(0u64)
+  let mut target_h: Handle = Handle(0u64)
+  let mut is_lib: i64 = 0i64
+  let import_rmis: Handle = hlist_new()
+  let mut ai: i64 = start_idx
+  while ai < argc {
+    let a: Handle = r6_argv(ai)
+    if eq_lit(a, "--lib") != 0i64 {
+      r6_free(a)
+      is_lib = 1i64
+    } else if eq_lit(a, "--target") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        free_opt(src_path)
+        free_opt(target_h)
+        hlist_free_all(import_rmis)
+        eprint_lit("error: --target requires a target name")
+        return 1i64
+      }
+      let raw_t: Handle = r6_argv(ai)
+      let norm_t: Handle = normalize_target(raw_t)
+      r6_free(raw_t)
+      if is_null_h(norm_t) != 0i64 {
+        free_opt(src_path)
+        free_opt(target_h)
+        hlist_free_all(import_rmis)
+        eprint_lit("error: unsupported target (expected x64-elf, win64-coff, arm64-elf, arm64-macho)")
+        return 1i64
+      }
+      free_opt(target_h)
+      target_h = norm_t
+    } else if eq_lit(a, "--import-rmi") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        free_opt(src_path)
+        free_opt(target_h)
+        hlist_free_all(import_rmis)
+        eprint_lit("error: --import-rmi requires a path")
+        return 1i64
+      }
+      hlist_push(import_rmis, r6_argv(ai))
+    } else if is_null_h(src_path) != 0i64 {
+      src_path = a
+    } else {
+      eprint_prefix("error: unexpected argument for check: ", a)
+      r6_free(a)
+      free_opt(src_path)
+      free_opt(target_h)
+      hlist_free_all(import_rmis)
+      return 1i64
+    }
+    ai = ai + 1i64
+  }
+  if is_null_h(src_path) != 0i64 {
+    free_opt(target_h)
+    hlist_free_all(import_rmis)
+    eprint_lit("error: usage: runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]")
+    return 1i64
+  }
+  if r6_file_exists(src_path) == 0i64 {
+    eprint_prefix("error: source file not found: ", src_path)
+    r6_free(src_path)
+    free_opt(target_h)
+    hlist_free_all(import_rmis)
+    return 1i64
+  }
+
+  let rc6: Handle = find_rc6()
+  let mut discard_out: Handle = Handle(0u64)
+  if exists_lit("/dev/null") != 0i64 {
+    discard_out = "/dev/null"
+  } else {
+    let td: Handle = ensure_tmpdir()
+    discard_out = make_temp_path(td, "chk_", ".o")
+    r6_free(td)
+  }
+
+  let av: Handle = buf_new(256u64)
+  buf_push_arg(av, rc6)
+  buf_push_arg(av, src_path)
+  if is_lib != 0i64 {
+    buf_push_arg_lit(av, "--lib")
+  }
+  if is_null_h(target_h) == 0i64 {
+    buf_push_arg_lit(av, "--target")
+    buf_push_arg(av, target_h)
+  }
+  let n_imp: u64 = hlist_len(import_rmis)
+  let mut ii: u64 = 0u64
+  while ii < n_imp {
+    buf_push_arg_lit(av, "--import-rmi")
+    buf_push_arg(av, hlist_get(import_rmis, ii))
+    ii = ii + 1u64
+  }
+  buf_push_arg_lit(av, "-o")
+  buf_push_arg(av, discard_out)
+
+  let rc: i64 = spawn_buf(av)
+  buf_free(av)
+  r6_free(discard_out)
+  r6_free(rc6)
+  r6_free(src_path)
+  free_opt(target_h)
+  hlist_free_all(import_rmis)
+  if rc < 0i64 {
+    eprint_lit("error: failed to invoke Stage-6 compiler (set RUNELLE_RC6)")
+    return 1i64
+  }
+  if rc != 0i64 {
+    eprint_lit("error: check failed")
+    return rc
+  }
+  return 0i64
+}
+
+fn cmd_build(argc: i64, start_idx: i64) -> i64 {
+  let mut src_path: Handle = Handle(0u64)
+  let mut out_path: Handle = Handle(0u64)
+  let mut target_h: Handle = Handle(0u64)
+  let mut emit_rmi: Handle = Handle(0u64)
+  let mut emit_exe: Handle = Handle(0u64)
+  let mut explicit_rt: Handle = Handle(0u64)
+  let mut is_lib: i64 = 0i64
+  let import_rmis: Handle = hlist_new()
+  let link_objs: Handle = hlist_new()
+
+  let mut ai: i64 = start_idx
+  while ai < argc {
+    let a: Handle = r6_argv(ai)
+    if eq_lit(a, "-o") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: -o requires a path")
+        free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs)
+        return 1i64
+      }
+      free_opt(out_path)
+      out_path = r6_argv(ai)
+    } else if eq_lit(a, "--lib") != 0i64 {
+      r6_free(a)
+      is_lib = 1i64
+    } else if eq_lit(a, "--target") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --target requires a target name")
+        free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs)
+        return 1i64
+      }
+      let raw_t: Handle = r6_argv(ai)
+      let norm_t: Handle = normalize_target(raw_t)
+      r6_free(raw_t)
+      if is_null_h(norm_t) != 0i64 {
+        eprint_lit("error: unsupported target (expected x64-elf, win64-coff, arm64-elf, arm64-macho)")
+        free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs)
+        return 1i64
+      }
+      free_opt(target_h)
+      target_h = norm_t
+    } else if eq_lit(a, "--emit-rmi") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --emit-rmi requires a path")
+        free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs)
+        return 1i64
+      }
+      free_opt(emit_rmi)
+      emit_rmi = r6_argv(ai)
+    } else if eq_lit(a, "--import-rmi") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --import-rmi requires a path")
+        free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs)
+        return 1i64
+      }
+      hlist_push(import_rmis, r6_argv(ai))
+    } else if eq_lit(a, "--emit-exe") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --emit-exe requires a path")
+        free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs)
+        return 1i64
+      }
+      free_opt(emit_exe)
+      emit_exe = r6_argv(ai)
+    } else if eq_lit(a, "--runtime") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --runtime requires a path")
+        free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs)
+        return 1i64
+      }
+      free_opt(explicit_rt)
+      explicit_rt = r6_argv(ai)
+    } else if eq_lit(a, "--link-obj") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --link-obj requires a path")
+        free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs)
+        return 1i64
+      }
+      hlist_push(link_objs, r6_argv(ai))
+    } else if is_null_h(src_path) != 0i64 {
+      src_path = a
+    } else {
+      eprint_prefix("error: unexpected argument for build: ", a)
+      r6_free(a)
+      free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+      hlist_free_all(import_rmis) hlist_free_all(link_objs)
+      return 1i64
+    }
+    ai = ai + 1i64
+  }
+
+  if is_null_h(src_path) != 0i64 {
+    eprint_lit("error: usage: runelle2 build <src.runelle> [-o <out>] [--target <t>] [--lib] [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]")
+    free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs)
+    return 1i64
+  }
+  if r6_file_exists(src_path) == 0i64 {
+    eprint_prefix("error: source file not found: ", src_path)
+    free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs)
+    return 1i64
+  }
+
+  let mut is_cross: i64 = 0i64
+  if is_null_h(target_h) == 0i64 && eq_lit(target_h, "x64-elf") == 0i64 {
+    is_cross = 1i64
+  }
+  if is_null_h(emit_exe) == 0i64 && (is_lib != 0i64 || is_cross != 0i64) {
+    eprint_lit("error: --emit-exe cannot be combined with --lib or cross-compile --target")
+    free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs)
+    return 1i64
+  }
+
+  // Decide whether to link a native executable or emit an object file only
+  let mut want_link: i64 = 0i64
+  let mut exe_out: Handle = Handle(0u64)
+  if is_null_h(emit_exe) == 0i64 {
+    want_link = 1i64
+    exe_out = str_clone(emit_exe)
+  } else if is_lib == 0i64 && is_cross == 0i64 {
+    if is_null_h(out_path) == 0i64 {
+      if ends_with_lit(out_path, ".o") != 0i64 || ends_with_lit(out_path, ".obj") != 0i64 {
+        want_link = 0i64
+      } else {
+        want_link = 1i64
+        exe_out = str_clone(out_path)
+      }
+    } else {
+      want_link = 1i64
+      let stem: Handle = strip_runelle_ext(src_path)
+      if r6_str_eq(stem, src_path) != 0i64 {
+        exe_out = concat_free_both(stem, ".out")
+      } else {
+        exe_out = stem
+      }
+    }
+  }
+
+  // Decide object output path for rc6_3
+  let mut obj_out: Handle = Handle(0u64)
+  if want_link == 0i64 {
+    if is_null_h(out_path) == 0i64 {
+      obj_out = str_clone(out_path)
+    } else {
+      let stem: Handle = strip_runelle_ext(src_path)
+      if is_null_h(target_h) == 0i64 && eq_lit(target_h, "win64-coff") != 0i64 {
+        obj_out = concat_free_both(stem, ".obj")
+      } else {
+        obj_out = concat_free_both(stem, ".o")
+      }
+    }
+  } else {
+    if is_null_h(out_path) == 0i64 && ends_with_lit(out_path, ".o") != 0i64 {
+      obj_out = str_clone(out_path)
+    } else {
+      let td: Handle = ensure_tmpdir()
+      obj_out = make_temp_path(td, "bld_", ".o")
+      r6_free(td)
+    }
+  }
+
+  let rc6: Handle = find_rc6()
+  let av: Handle = buf_new(256u64)
+  buf_push_arg(av, rc6)
+  buf_push_arg(av, src_path)
+  if is_lib != 0i64 {
+    buf_push_arg_lit(av, "--lib")
+  }
+  if is_null_h(target_h) == 0i64 {
+    buf_push_arg_lit(av, "--target")
+    buf_push_arg(av, target_h)
+  }
+  if is_null_h(emit_rmi) == 0i64 {
+    buf_push_arg_lit(av, "--emit-rmi")
+    buf_push_arg(av, emit_rmi)
+  }
+  let n_imp: u64 = hlist_len(import_rmis)
+  let mut ii: u64 = 0u64
+  while ii < n_imp {
+    buf_push_arg_lit(av, "--import-rmi")
+    buf_push_arg(av, hlist_get(import_rmis, ii))
+    ii = ii + 1u64
+  }
+  buf_push_arg_lit(av, "-o")
+  buf_push_arg(av, obj_out)
+
+  let crc: i64 = spawn_buf(av)
+  buf_free(av)
+  if crc < 0i64 {
+    eprint_lit("error: failed to invoke Stage-6 compiler (set RUNELLE_RC6)")
+    r6_free(rc6) free_opt(obj_out) free_opt(exe_out)
+    free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs)
+    return 1i64
+  }
+  if crc != 0i64 {
+    eprint_lit("error: Stage-6 compilation failed")
+    r6_free(rc6) free_opt(obj_out) free_opt(exe_out)
+    free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs)
+    return crc
+  }
+
+  let mut final_rc: i64 = 0i64
+  if want_link != 0i64 {
+    append_sibling_rmi_objs(import_rmis, link_objs)
+    let rt6: Handle = find_rt6(explicit_rt, rc6)
+    if is_null_h(rt6) != 0i64 {
+      eprint_lit("error: runtime-stage6-vheap.o not found (set RUNELLE_RT6 or pass --runtime)")
+      final_rc = 1i64
+    } else {
+      let cc: Handle = find_cc()
+      let lrc: i64 = link_native_exe(cc, obj_out, link_objs, rt6, exe_out)
+      r6_free(cc)
+      r6_free(rt6)
+      if lrc < 0i64 {
+        eprint_lit("error: failed to invoke C linker (set RUNELLE_CC)")
+        final_rc = 1i64
+      } else if lrc != 0i64 {
+        eprint_lit("error: native link failed")
+        final_rc = lrc
+      }
+    }
+  }
+
+  r6_free(rc6)
+  free_opt(obj_out)
+  free_opt(exe_out)
+  free_opt(src_path)
+  free_opt(out_path)
+  free_opt(target_h)
+  free_opt(emit_rmi)
+  free_opt(emit_exe)
+  free_opt(explicit_rt)
+  hlist_free_all(import_rmis)
+  hlist_free_all(link_objs)
+  return final_rc
+}
+
+fn cmd_run(argc: i64, start_idx: i64) -> i64 {
+  let mut src_path: Handle = Handle(0u64)
+  let mut explicit_rt: Handle = Handle(0u64)
+  let import_rmis: Handle = hlist_new()
+  let link_objs: Handle = hlist_new()
+  let prog_args: Handle = hlist_new()
+  let mut after_sep: i64 = 0i64
+
+  let mut ai: i64 = start_idx
+  while ai < argc {
+    let a: Handle = r6_argv(ai)
+    if after_sep != 0i64 {
+      hlist_push(prog_args, a)
+    } else if eq_lit(a, "--") != 0i64 {
+      r6_free(a)
+      after_sep = 1i64
+    } else if eq_lit(a, "--import-rmi") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --import-rmi requires a path")
+        free_opt(src_path) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
+        return 1i64
+      }
+      hlist_push(import_rmis, r6_argv(ai))
+    } else if eq_lit(a, "--link-obj") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --link-obj requires a path")
+        free_opt(src_path) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
+        return 1i64
+      }
+      hlist_push(link_objs, r6_argv(ai))
+    } else if eq_lit(a, "--runtime") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --runtime requires a path")
+        free_opt(src_path) free_opt(explicit_rt)
+        hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
+        return 1i64
+      }
+      free_opt(explicit_rt)
+      explicit_rt = r6_argv(ai)
+    } else if is_null_h(src_path) != 0i64 {
+      src_path = a
+    } else {
+      hlist_push(prog_args, a)
+    }
+    ai = ai + 1i64
+  }
+
+  if is_null_h(src_path) != 0i64 {
+    eprint_lit("error: usage: runelle2 run <src.runelle> [-- args...]")
+    free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
+    return 1i64
+  }
+  if r6_file_exists(src_path) == 0i64 {
+    eprint_prefix("error: source file not found: ", src_path)
+    r6_free(src_path) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
+    return 1i64
+  }
+
+  let td: Handle = ensure_tmpdir()
+  let ns_s: Handle = u64_to_str(r6_clock_ns())
+  let base_name: Handle = concat_free_both("run_", ns_s)
+  let base_path: Handle = path_join(td, base_name)
+  r6_free(base_name)
+  r6_free(td)
+  let obj_path: Handle = concat_free_r(base_path, ".o")
+  let bin_path: Handle = concat_free_both(base_path, ".bin")
+
+  let rc6: Handle = find_rc6()
+  let av: Handle = buf_new(256u64)
+  buf_push_arg(av, rc6)
+  buf_push_arg(av, src_path)
+  let n_imp: u64 = hlist_len(import_rmis)
+  let mut ii: u64 = 0u64
+  while ii < n_imp {
+    buf_push_arg_lit(av, "--import-rmi")
+    buf_push_arg(av, hlist_get(import_rmis, ii))
+    ii = ii + 1u64
+  }
+  buf_push_arg_lit(av, "-o")
+  buf_push_arg(av, obj_path)
+
+  let crc: i64 = spawn_buf(av)
+  buf_free(av)
+  if crc < 0i64 {
+    eprint_lit("error: failed to invoke Stage-6 compiler (set RUNELLE_RC6)")
+    r6_free(rc6) r6_free(obj_path) r6_free(bin_path) r6_free(src_path) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
+    return 1i64
+  }
+  if crc != 0i64 {
+    eprint_lit("error: Stage-6 compilation failed")
+    r6_free(rc6) r6_free(obj_path) r6_free(bin_path) r6_free(src_path) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
+    return crc
+  }
+
+  append_sibling_rmi_objs(import_rmis, link_objs)
+  let rt6: Handle = find_rt6(explicit_rt, rc6)
+  r6_free(rc6)
+  if is_null_h(rt6) != 0i64 {
+    eprint_lit("error: runtime-stage6-vheap.o not found (set RUNELLE_RT6 or pass --runtime)")
+    r6_free(obj_path) r6_free(bin_path) r6_free(src_path) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
+    return 1i64
+  }
+  let cc: Handle = find_cc()
+  let lrc: i64 = link_native_exe(cc, obj_path, link_objs, rt6, bin_path)
+  r6_free(cc)
+  r6_free(rt6)
+  r6_free(obj_path)
+  if lrc != 0i64 {
+    eprint_lit("error: native link failed")
+    r6_free(bin_path) r6_free(src_path) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
+    if lrc < 0i64 { return 1i64 }
+    return lrc
+  }
+
+  let rav: Handle = buf_new(256u64)
+  buf_push_arg(rav, bin_path)
+  let n_pa: u64 = hlist_len(prog_args)
+  let mut pi: u64 = 0u64
+  while pi < n_pa {
+    buf_push_arg(rav, hlist_get(prog_args, pi))
+    pi = pi + 1u64
+  }
+  let run_rc: i64 = spawn_buf(rav)
+  buf_free(rav)
+  r6_free(bin_path)
+  r6_free(src_path)
+  free_opt(explicit_rt)
+  hlist_free_all(import_rmis)
+  hlist_free_all(link_objs)
+  hlist_free_all(prog_args)
+  if run_rc < 0i64 {
+    eprint_lit("error: failed to execute compiled binary")
+    return 1i64
+  }
+  return run_rc
+}
+
+fn main() -> i64 {
+  let argc: i64 = r6_argc()
+  if argc < 2i64 {
+    return cmd_help()
+  }
+  let cmd: Handle = r6_argv(1i64)
+  let mut rc: i64 = 0i64
+  if eq_lit(cmd, "--version") != 0i64 || eq_lit(cmd, "-V") != 0i64 || eq_lit(cmd, "version") != 0i64 {
+    rc = cmd_version()
+  } else if eq_lit(cmd, "--help") != 0i64 || eq_lit(cmd, "-h") != 0i64 || eq_lit(cmd, "help") != 0i64 {
+    rc = cmd_help()
+  } else if eq_lit(cmd, "rmi-hash") != 0i64 {
+    rc = cmd_rmi_hash(argc, 2i64)
+  } else if eq_lit(cmd, "check") != 0i64 {
+    rc = cmd_check(argc, 2i64)
+  } else if eq_lit(cmd, "build") != 0i64 {
+    rc = cmd_build(argc, 2i64)
+  } else if eq_lit(cmd, "run") != 0i64 {
+    rc = cmd_run(argc, 2i64)
+  } else {
+    eprint_prefix("error: unknown command: ", cmd)
+    eprint_lit("run 'runelle2 --help' for usage")
+    rc = 1i64
+  }
+  r6_free(cmd)
+  return rc
+}

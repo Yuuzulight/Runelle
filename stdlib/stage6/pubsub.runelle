@@ -1,0 +1,354 @@
+// Runelle Stage-6 Standard Library: Thread-Safe Hierarchical Pub/Sub Broker
+// Supports dot-delimited wildcard topic matching (* single-level, # multi-level),
+// concurrent publish/subscribe, and per-subscriber bounded queues with drop telemetry.
+module s6_pubsub
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+
+extern fn r6_mutex_new() -> Handle
+extern fn r6_mutex_lock(h: Handle) -> i64
+extern fn r6_mutex_unlock(h: Handle) -> i64
+extern fn r6_mutex_free(h: Handle) -> i64
+extern fn r6_atomic_new(init: i64) -> Handle
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_add(h: Handle, delta: i64) -> i64
+
+export enum PubSubRecv {
+  Msg(i64),
+  Empty,
+}
+
+// ============================================================================
+// 1. Hierarchical Dot-Delimited Wildcard Topic Matcher (* and #)
+// ============================================================================
+// Splits a tethered string into segment (start, len) pairs into `out` (2 x i64 per seg).
+
+fn pubsub_priv_split_segs(p: u64, n: u64, out: Handle, max_segs: i64) -> i64 {
+  if n == 0u64 { return 0i64 }
+  let mut cnt: i64 = 0i64
+  let mut pos: u64 = 0u64
+  while true {
+    let seg_start: u64 = pos
+    while pos < n && ptr_get8(p, pos, n) != 46i64 {
+      pos = pos + 1u64
+    }
+    if cnt >= max_segs { return -1i64 }
+    r6_set64(out, u64(cnt * 2i64), i64(seg_start))
+    r6_set64(out, u64(cnt * 2i64 + 1i64), i64(pos - seg_start))
+    cnt = cnt + 1i64
+    if pos >= n { break }
+    pos = pos + 1u64
+  }
+  return cnt
+}
+
+fn pubsub_priv_seg_is_char(p: u64, n: u64, segs: Handle, idx: i64, ch: i64) -> i64 {
+  let slen: u64 = u64(r6_get64(segs, u64(idx * 2i64 + 1i64)))
+  if slen != 1u64 { return 0i64 }
+  let sstart: u64 = u64(r6_get64(segs, u64(idx * 2i64)))
+  return if ptr_get8(p, sstart, n) == ch { 1i64 } else { 0i64 }
+}
+
+fn pubsub_priv_seg_eq(pp: u64, pn: u64, psegs: Handle, pi: i64, tp: u64, tn: u64, tsegs: Handle, ti: i64) -> i64 {
+  let plen: u64 = u64(r6_get64(psegs, u64(pi * 2i64 + 1i64)))
+  let tlen: u64 = u64(r6_get64(tsegs, u64(ti * 2i64 + 1i64)))
+  if plen != tlen { return 0i64 }
+  let pstart: u64 = u64(r6_get64(psegs, u64(pi * 2i64)))
+  let tstart: u64 = u64(r6_get64(tsegs, u64(ti * 2i64)))
+  let mut k: u64 = 0u64
+  while k < plen {
+    if ptr_get8(pp, pstart + k, pn) != ptr_get8(tp, tstart + k, tn) {
+      return 0i64
+    }
+    k = k + 1u64
+  }
+  return 1i64
+}
+
+// Matches dot-delimited `topic` against `pattern` supporting:
+//   '*' = exactly one segment
+//   '#' = zero or more segments
+// Returns 1 if matched, 0 otherwise.
+export fn pubsub_topic_match(pattern: str, topic: str) -> i64 {
+  let max_segs: i64 = 128i64
+  let psegs: Handle = r6_alloc(u64(max_segs) * 16u64)
+  let tsegs: Handle = r6_alloc(u64(max_segs) * 16u64)
+  let mut matched: i64 = 0i64
+
+  tether pattern as pp, pn {
+    tether topic as tp, tn {
+      let pc: i64 = pubsub_priv_split_segs(pp, pn, psegs, max_segs)
+      let tc: i64 = pubsub_priv_split_segs(tp, tn, tsegs, max_segs)
+      if pc >= 0i64 && tc >= 0i64 {
+        let mut pi: i64 = 0i64
+        let mut ti: i64 = 0i64
+        let mut hash_pi: i64 = -1i64
+        let mut hash_ti: i64 = 0i64
+        let mut failed: i64 = 0i64
+
+        while ti < tc {
+          if pi < pc && pubsub_priv_seg_is_char(pp, pn, psegs, pi, 35i64) != 0i64 {
+            // '#' matches 0+ segments
+            hash_pi = pi
+            hash_ti = ti
+            pi = pi + 1i64
+          } else if pi < pc && (pubsub_priv_seg_is_char(pp, pn, psegs, pi, 42i64) != 0i64 ||
+                                pubsub_priv_seg_eq(pp, pn, psegs, pi, tp, tn, tsegs, ti) != 0i64) {
+            pi = pi + 1i64
+            ti = ti + 1i64
+          } else if hash_pi >= 0i64 {
+            hash_ti = hash_ti + 1i64
+            ti = hash_ti
+            pi = hash_pi + 1i64
+          } else {
+            failed = 1i64
+            break
+          }
+        }
+        if failed == 0i64 {
+          while pi < pc && pubsub_priv_seg_is_char(pp, pn, psegs, pi, 35i64) != 0i64 {
+            pi = pi + 1i64
+          }
+          if pi == pc {
+            matched = 1i64
+          }
+        }
+      }
+    }
+  }
+
+  r6_free(tsegs)
+  r6_free(psegs)
+  return matched
+}
+
+// ============================================================================
+// 2. Thread-Safe Pub/Sub Broker & Bounded Subscriber Queues
+// ============================================================================
+// Broker layout (48 bytes = 6 x i64):
+//   [0] mu_h         (Handle, guards subscriber registry)
+//   [1] subs_h       (Handle, array of active subscriber Handles)
+//   [2] subs_len     (i64)
+//   [3] subs_cap     (i64)
+//   [4] next_id      (i64)
+//   [5] published_a  (Handle, atomic publish counter)
+//
+// Subscriber layout (72 bytes = 9 x i64):
+//   [0] sub_id       (i64)
+//   [1] pattern_h    (Handle, owned cloned pattern string)
+//   [2] cap          (i64, bounded queue capacity)
+//   [3] head         (i64)
+//   [4] tail         (i64)
+//   [5] count        (i64)
+//   [6] buf_h        (Handle, cap * 8 bytes)
+//   [7] mu_h         (Handle, per-subscriber queue lock)
+//   [8] dropped      (i64, dropped count when queue full)
+//
+// Lock hierarchy: broker.mu_h -> sub.mu_h (never reversed).
+
+fn pubsub_priv_free_sub(sub: Handle) -> i64 {
+  r6_mutex_free(Handle(u64(r6_get64(sub, 7u64))))
+  r6_free(Handle(u64(r6_get64(sub, 6u64))))
+  r6_free(Handle(u64(r6_get64(sub, 1u64))))
+  r6_free(sub)
+  return 0i64
+}
+
+export fn pubsub_new() -> Handle {
+  let b: Handle = r6_alloc(48u64)
+  let init_cap: i64 = 16i64
+  let subs_h: Handle = r6_alloc(u64(init_cap) * 8u64)
+  let mu_h: Handle = r6_mutex_new()
+  let pub_a: Handle = r6_atomic_new(0i64)
+  r6_set64(b, 0u64, i64(u64(mu_h)))
+  r6_set64(b, 1u64, i64(u64(subs_h)))
+  r6_set64(b, 2u64, 0i64)
+  r6_set64(b, 3u64, init_cap)
+  r6_set64(b, 4u64, 1i64)
+  r6_set64(b, 5u64, i64(u64(pub_a)))
+  return b
+}
+
+export fn pubsub_free(b: Handle) -> i64 {
+  let mu_h: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let subs_h: Handle = Handle(u64(r6_get64(b, 1u64)))
+  let len: i64 = r6_get64(b, 2u64)
+  let pub_a: Handle = Handle(u64(r6_get64(b, 5u64)))
+  let mut i: i64 = 0i64
+  while i < len {
+    let sub: Handle = Handle(u64(r6_get64(subs_h, u64(i))))
+    pubsub_priv_free_sub(sub)
+    i = i + 1i64
+  }
+  r6_free(subs_h)
+  r6_atomic_free(pub_a)
+  r6_mutex_free(mu_h)
+  r6_free(b)
+  return 0i64
+}
+
+export fn pubsub_sub_count(b: Handle) -> i64 {
+  let mu_h: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_mutex_lock(mu_h)
+  let n: i64 = r6_get64(b, 2u64)
+  r6_mutex_unlock(mu_h)
+  return n
+}
+
+export fn pubsub_published_total(b: Handle) -> i64 {
+  let pub_a: Handle = Handle(u64(r6_get64(b, 5u64)))
+  return r6_atomic_load(pub_a)
+}
+
+// Registers a subscriber with wildcard `pattern` and bounded `queue_cap` (1..65536).
+// Returned Handle is owned by the broker until pubsub_unsubscribe() or pubsub_free().
+export fn pubsub_subscribe(b: Handle, pattern: str, queue_cap: i64) -> Handle {
+  geis queue_cap >= 1i64 && queue_cap <= 65536i64
+  let plen: u64 = r6_len(pattern)
+  let pat_copy: Handle = r6_alloc(plen)
+  if plen > 0u64 {
+    r6_copy(pat_copy, 0u64, pattern, 0u64, plen)
+  }
+  let sub: Handle = r6_alloc(72u64)
+  let buf_h: Handle = r6_alloc(u64(queue_cap) * 8u64)
+  let smu_h: Handle = r6_mutex_new()
+  r6_set64(sub, 1u64, i64(u64(pat_copy)))
+  r6_set64(sub, 2u64, queue_cap)
+  r6_set64(sub, 3u64, 0i64)
+  r6_set64(sub, 4u64, 0i64)
+  r6_set64(sub, 5u64, 0i64)
+  r6_set64(sub, 6u64, i64(u64(buf_h)))
+  r6_set64(sub, 7u64, i64(u64(smu_h)))
+  r6_set64(sub, 8u64, 0i64)
+
+  let bmu_h: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_mutex_lock(bmu_h)
+  let sid: i64 = r6_get64(b, 4u64)
+  r6_set64(b, 4u64, sid + 1i64)
+  r6_set64(sub, 0u64, sid)
+
+  let len: i64 = r6_get64(b, 2u64)
+  let mut cap: i64 = r6_get64(b, 3u64)
+  let mut subs_h: Handle = Handle(u64(r6_get64(b, 1u64)))
+  if len >= cap {
+    cap = cap * 2i64
+    subs_h = r6_realloc(subs_h, u64(cap) * 8u64)
+    r6_set64(b, 1u64, i64(u64(subs_h)))
+    r6_set64(b, 3u64, cap)
+  }
+  r6_set64(subs_h, u64(len), i64(u64(sub)))
+  r6_set64(b, 2u64, len + 1i64)
+  r6_mutex_unlock(bmu_h)
+  return sub
+}
+
+// Removes and frees subscriber `sub` from broker `b`. Returns 1 if removed, 0 if not found.
+export fn pubsub_unsubscribe(b: Handle, sub: Handle) -> i64 {
+  let bmu_h: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let mut found: i64 = 0i64
+  r6_mutex_lock(bmu_h)
+  let subs_h: Handle = Handle(u64(r6_get64(b, 1u64)))
+  let len: i64 = r6_get64(b, 2u64)
+  let target: i64 = i64(u64(sub))
+  let mut i: i64 = 0i64
+  while i < len {
+    if r6_get64(subs_h, u64(i)) == target {
+      if i < len - 1i64 {
+        r6_set64(subs_h, u64(i), r6_get64(subs_h, u64(len - 1i64)))
+      }
+      r6_set64(b, 2u64, len - 1i64)
+      found = 1i64
+      break
+    }
+    i = i + 1i64
+  }
+  r6_mutex_unlock(bmu_h)
+  if found != 0i64 {
+    pubsub_priv_free_sub(sub)
+  }
+  return found
+}
+
+// Publishes `msg` to all subscribers whose pattern matches `topic`.
+// Returns the number of matching subscribers that enqueued `msg` (bounded full queues drop & count).
+export fn pubsub_publish(b: Handle, topic: str, msg: i64) -> i64 {
+  let pub_a: Handle = Handle(u64(r6_get64(b, 5u64)))
+  r6_atomic_add(pub_a, 1i64)
+  let bmu_h: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let mut delivered: i64 = 0i64
+
+  r6_mutex_lock(bmu_h)
+  let subs_h: Handle = Handle(u64(r6_get64(b, 1u64)))
+  let len: i64 = r6_get64(b, 2u64)
+  let mut i: i64 = 0i64
+  while i < len {
+    let sub: Handle = Handle(u64(r6_get64(subs_h, u64(i))))
+    let pat_h: Handle = Handle(u64(r6_get64(sub, 1u64)))
+    if pubsub_topic_match(pat_h, topic) != 0i64 {
+      let smu_h: Handle = Handle(u64(r6_get64(sub, 7u64)))
+      let qcap: i64 = r6_get64(sub, 2u64)
+      let qbuf: Handle = Handle(u64(r6_get64(sub, 6u64)))
+      r6_mutex_lock(smu_h)
+      let cnt: i64 = r6_get64(sub, 5u64)
+      if cnt < qcap {
+        let tail: i64 = r6_get64(sub, 4u64)
+        r6_set64(qbuf, u64(tail), msg)
+        let mut nt: i64 = tail + 1i64
+        if nt == qcap { nt = 0i64 }
+        r6_set64(sub, 4u64, nt)
+        r6_set64(sub, 5u64, cnt + 1i64)
+        delivered = delivered + 1i64
+      } else {
+        r6_set64(sub, 8u64, r6_get64(sub, 8u64) + 1i64)
+      }
+      r6_mutex_unlock(smu_h)
+    }
+    i = i + 1i64
+  }
+  r6_mutex_unlock(bmu_h)
+  return delivered
+}
+
+// Non-blocking receive from subscriber `sub`'s bounded queue.
+export fn pubsub_try_recv(sub: Handle) -> PubSubRecv {
+  let smu_h: Handle = Handle(u64(r6_get64(sub, 7u64)))
+  let qcap: i64 = r6_get64(sub, 2u64)
+  let qbuf: Handle = Handle(u64(r6_get64(sub, 6u64)))
+  r6_mutex_lock(smu_h)
+  let cnt: i64 = r6_get64(sub, 5u64)
+  if cnt == 0i64 {
+    r6_mutex_unlock(smu_h)
+    return PubSubRecv::Empty
+  }
+  let head: i64 = r6_get64(sub, 3u64)
+  let val: i64 = r6_get64(qbuf, u64(head))
+  let mut nh: i64 = head + 1i64
+  if nh == qcap { nh = 0i64 }
+  r6_set64(sub, 3u64, nh)
+  r6_set64(sub, 5u64, cnt - 1i64)
+  r6_mutex_unlock(smu_h)
+  return PubSubRecv::Msg(val)
+}
+
+export fn pubsub_sub_len(sub: Handle) -> i64 {
+  let smu_h: Handle = Handle(u64(r6_get64(sub, 7u64)))
+  r6_mutex_lock(smu_h)
+  let n: i64 = r6_get64(sub, 5u64)
+  r6_mutex_unlock(smu_h)
+  return n
+}
+
+export fn pubsub_sub_dropped(sub: Handle) -> i64 {
+  let smu_h: Handle = Handle(u64(r6_get64(sub, 7u64)))
+  r6_mutex_lock(smu_h)
+  let d: i64 = r6_get64(sub, 8u64)
+  r6_mutex_unlock(smu_h)
+  return d
+}

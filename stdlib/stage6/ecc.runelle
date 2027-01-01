@@ -1,0 +1,248 @@
+// Runelle Stage-6d Standard Library: Hamming(72,64) SECDED, XXH64 & CRC16-CCITT
+// Pure Stage-6c Runelle (zero heap allocations, SROA structs, pinned tether scans)
+module s6_ecc
+
+extern fn r6_len(h: Handle) -> u64
+
+export const ECC_OK: i64 = 0i64
+export const ECC_CORRECTED: i64 = 1i64
+export const ECC_UNCORRECTABLE: i64 = 2i64
+
+export struct EccWord {
+  data: u64,
+  ecc: u64,
+}
+
+export struct EccDecode {
+  data: u64,
+  status: i64,
+}
+
+// ============================================================================
+// 1. Systematic Hamming(72,64) SECDED (Single-Error Correct, Double-Error Detect)
+//
+// Positions 1..71 use standard Hamming parity positions {1, 2, 4, 8, 16, 32, 64}
+// (stored in ecc bits 0..6); the remaining 64 positions hold data bits 0..63.
+// ecc bit 7 is the overall even-parity bit over all 71 bits (64 data + 7 parity).
+// ============================================================================
+
+fn s6ec_data_bit_to_pos(bit_idx: u64) -> u64 {
+  // Exact 1-based codeword position (in 1..71, skipping powers of 2: 1,2,4,8,16,32,64)
+  if bit_idx == 0u64 { return 3u64 }
+  if bit_idx <= 3u64 { return bit_idx + 4u64 }      // 1..3 -> 5..7
+  if bit_idx <= 10u64 { return bit_idx + 5u64 }     // 4..10 -> 9..15
+  if bit_idx <= 25u64 { return bit_idx + 6u64 }     // 11..25 -> 17..31
+  if bit_idx <= 56u64 { return bit_idx + 7u64 }     // 26..56 -> 33..63
+  return bit_idx + 8u64                             // 57..63 -> 65..71
+}
+
+fn s6ec_pos_to_data_bit(pos: u64) -> i64 {
+  if pos == 0u64 || pos > 71u64 { return -1i64 }
+  // Powers of 2 are Hamming parity positions, not data bits
+  if (pos & (pos - 1u64)) == 0u64 { return -1i64 }
+  if pos == 3u64 { return 0i64 }
+  if pos <= 7u64 { return i64(pos - 4u64) }
+  if pos <= 15u64 { return i64(pos - 5u64) }
+  if pos <= 31u64 { return i64(pos - 6u64) }
+  if pos <= 63u64 { return i64(pos - 7u64) }
+  return i64(pos - 8u64)
+}
+
+fn s6ec_parity_u64(x: u64) -> u64 {
+  let mut v: u64 = x
+  v = v ^ shr(v, 32u64)
+  v = v ^ shr(v, 16u64)
+  v = v ^ shr(v, 8u64)
+  v = v ^ shr(v, 4u64)
+  v = v ^ shr(v, 2u64)
+  v = v ^ shr(v, 1u64)
+  return v & 1u64
+}
+
+// Computes the 8-bit Hamming(72,64) SECDED check byte for a 64-bit data word.
+export fn ecc_check_byte(data: u64) -> u64 {
+  let mut syn: u64 = 0u64
+  let mut bit: u64 = 0u64
+  while bit < 64u64 {
+    if (shr(data, bit) & 1u64) != 0u64 {
+      syn = syn ^ s6ec_data_bit_to_pos(bit)
+    }
+    bit = bit + 1u64
+  }
+  let p7: u64 = s6ec_parity_u64(data) ^ s6ec_parity_u64(syn)
+  return (syn & 127u64) | shl(p7, 7u64)
+}
+
+// Encodes a 64-bit word into an EccWord { data, ecc } (72-bit SECDED codeword).
+export fn ecc_encode(data: u64) -> EccWord {
+  return EccWord { data: data, ecc: ecc_check_byte(data) }
+}
+
+// Decodes a 72-bit Hamming(72,64) SECDED codeword.
+// Returns EccDecode { data, status }:
+//   status == 0 (ECC_OK): no error
+//   status == 1 (ECC_CORRECTED): single-bit error corrected (in data or check byte)
+//   status == 2 (ECC_UNCORRECTABLE): double-bit (or uncorrectable multi-bit) error detected
+export fn ecc_decode(data: u64, ecc: u64) -> EccDecode {
+  let rx_ecc: u64 = ecc & 255u64
+  let calc: u64 = ecc_check_byte(data)
+  let diff: u64 = rx_ecc ^ calc
+  let syndrome: u64 = diff & 127u64
+  // Overall even parity across all 72 received bits:
+  let overall: u64 = s6ec_parity_u64(data) ^ s6ec_parity_u64(rx_ecc)
+
+  if syndrome == 0u64 && overall == 0u64 {
+    return EccDecode { data: data, status: ECC_OK }
+  }
+  if syndrome == 0u64 && overall == 1u64 {
+    // Single-bit error in the overall parity bit p7; data bits are intact
+    return EccDecode { data: data, status: ECC_CORRECTED }
+  }
+  if syndrome != 0u64 && overall == 0u64 {
+    // Even number (>= 2) of bit errors detected
+    return EccDecode { data: data, status: ECC_UNCORRECTABLE }
+  }
+  // syndrome != 0 && overall == 1: single-bit error at 1-based position `syndrome`
+  if syndrome > 71u64 {
+    return EccDecode { data: data, status: ECC_UNCORRECTABLE }
+  }
+  let db: i64 = s6ec_pos_to_data_bit(syndrome)
+  if db < 0i64 {
+    // Single-bit error in one of the 7 Hamming parity bits p0..p6; data bits are intact
+    return EccDecode { data: data, status: ECC_CORRECTED }
+  }
+  let fixed: u64 = data ^ shl(1u64, u64(db))
+  return EccDecode { data: fixed, status: ECC_CORRECTED }
+}
+
+// ============================================================================
+// 2. XXH64 (Official xxHash64 specification)
+// ============================================================================
+
+const S6EC_XXH_P1: u64 = 0x9E3779B185EBCA87u64
+const S6EC_XXH_P2: u64 = 0xC2B2AE3D27D4EB4Fu64
+const S6EC_XXH_P3: u64 = 0x165667B19E3779F9u64
+const S6EC_XXH_P4: u64 = 0x85EBCA77C2B2AE63u64
+const S6EC_XXH_P5: u64 = 0x27D4EB2F165667C5u64
+
+fn s6ec_rotl64(x: u64, r: u64) -> u64 {
+  return shl(x, r) | shr(x, 64u64 - r)
+}
+
+fn s6ec_xxh_round(acc: u64, inp: u64) -> u64 {
+  let a: u64 = acc + inp * S6EC_XXH_P2
+  return s6ec_rotl64(a, 31u64) * S6EC_XXH_P1
+}
+
+fn s6ec_xxh_merge(acc: u64, val: u64) -> u64 {
+  let v: u64 = s6ec_xxh_round(0u64, val)
+  return (acc ^ v) * S6EC_XXH_P1 + S6EC_XXH_P4
+}
+
+fn s6ec_load32_le(p: u64, n: u64, off: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, n)) & 255u64
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, n)) & 255u64
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, n)) & 255u64
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, n)) & 255u64
+  return b0 | shl(b1, 8u64) | shl(b2, 16u64) | shl(b3, 24u64)
+}
+
+fn s6ec_load64_le(p: u64, n: u64, off: u64) -> u64 {
+  let lo: u64 = s6ec_load32_le(p, n, off)
+  let hi: u64 = s6ec_load32_le(p, n, off + 4u64)
+  return lo | shl(hi, 32u64)
+}
+
+// Computes the official 64-bit XXH64 hash of byte buffer `h` with `seed`.
+export fn xxh64(h: Handle, seed: u64) -> u64 {
+  let len: u64 = r6_len(h)
+  let mut h64: u64 = 0u64
+  if len == 0u64 {
+    h64 = seed + S6EC_XXH_P5
+  } else {
+    tether h as p, n {
+      let mut off: u64 = 0u64
+      if n >= 32u64 {
+        let mut v1: u64 = seed + S6EC_XXH_P1 + S6EC_XXH_P2
+        let mut v2: u64 = seed + S6EC_XXH_P2
+        let mut v3: u64 = seed
+        let mut v4: u64 = seed - S6EC_XXH_P1
+        let limit: u64 = n - 32u64
+        while off <= limit {
+          v1 = s6ec_xxh_round(v1, s6ec_load64_le(p, n, off))
+          v2 = s6ec_xxh_round(v2, s6ec_load64_le(p, n, off + 8u64))
+          v3 = s6ec_xxh_round(v3, s6ec_load64_le(p, n, off + 16u64))
+          v4 = s6ec_xxh_round(v4, s6ec_load64_le(p, n, off + 24u64))
+          off = off + 32u64
+        }
+        h64 = s6ec_rotl64(v1, 1u64) + s6ec_rotl64(v2, 7u64) + s6ec_rotl64(v3, 12u64) + s6ec_rotl64(v4, 18u64)
+        h64 = s6ec_xxh_merge(h64, v1)
+        h64 = s6ec_xxh_merge(h64, v2)
+        h64 = s6ec_xxh_merge(h64, v3)
+        h64 = s6ec_xxh_merge(h64, v4)
+      } else {
+        h64 = seed + S6EC_XXH_P5
+      }
+      h64 = h64 + n
+      while n - off >= 8u64 {
+        let k1: u64 = s6ec_xxh_round(0u64, s6ec_load64_le(p, n, off))
+        h64 = s6ec_rotl64(h64 ^ k1, 27u64) * S6EC_XXH_P1 + S6EC_XXH_P4
+        off = off + 8u64
+      }
+      if n - off >= 4u64 {
+        let k4: u64 = s6ec_load32_le(p, n, off) * S6EC_XXH_P1
+        h64 = s6ec_rotl64(h64 ^ k4, 23u64) * S6EC_XXH_P2 + S6EC_XXH_P3
+        off = off + 4u64
+      }
+      while off < n {
+        let b: u64 = u64(ptr_get8(p, off, n)) & 255u64
+        h64 = s6ec_rotl64(h64 ^ (b * S6EC_XXH_P5), 11u64) * S6EC_XXH_P1
+        off = off + 1u64
+      }
+    }
+  }
+  h64 = h64 ^ shr(h64, 33u64)
+  h64 = h64 * S6EC_XXH_P2
+  h64 = h64 ^ shr(h64, 29u64)
+  h64 = h64 * S6EC_XXH_P3
+  h64 = h64 ^ shr(h64, 32u64)
+  return h64
+}
+
+// ============================================================================
+// 3. CRC16-CCITT (CRC-16/CCITT-FALSE poly 0x1021, init 0xFFFF) & CRC16-XMODEM
+// ============================================================================
+
+fn s6ec_crc16_raw(h: Handle, init: u64) -> u64 {
+  let mut crc: u64 = init & 0xFFFFu64
+  if r6_len(h) > 0u64 {
+    tether h as p, n {
+      let mut i: u64 = 0u64
+      while i < n {
+        let b: u64 = u64(ptr_get8(p, i, n)) & 255u64
+        crc = crc ^ shl(b, 8u64)
+        let mut bit: i64 = 0i64
+        while bit < 8i64 {
+          if (crc & 0x8000u64) != 0u64 {
+            crc = (shl(crc, 1u64) ^ 0x1021u64) & 0xFFFFu64
+          } else {
+            crc = shl(crc, 1u64) & 0xFFFFu64
+          }
+          bit = bit + 1i64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return crc & 0xFFFFu64
+}
+
+// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF; check("123456789") == 0x29B1).
+export fn crc16_ccitt(h: Handle) -> u64 {
+  return s6ec_crc16_raw(h, 0xFFFFu64)
+}
+
+// CRC-16/XMODEM (poly 0x1021, init 0x0000; check("123456789") == 0x31C3).
+export fn crc16_xmodem(h: Handle) -> u64 {
+  return s6ec_crc16_raw(h, 0u64)
+}

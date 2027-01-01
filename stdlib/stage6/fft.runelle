@@ -1,0 +1,285 @@
+module s6_fft
+
+// Runelle Stage-6 Radix-2 Cooley-Tukey FFT / IFFT, Power Spectrum & Hann Window (v2f64 SIMD)
+// Complex buffer format: interleaved f64 [re0, im0, re1, im1, ...] (16 * n bytes).
+
+const FFT_TWO_PI: f64 = 6.28318530717958647692
+const FFT_INV_PI_HALF: f64 = 0.63661977236758134308
+const FFT_PI_HALF_HI: f64 = 1.57079632673412561417
+const FFT_PI_HALF_LO: f64 = 6.07710050650619224932e-11
+
+fn fft_sin_poly(r: f64) -> f64 {
+  let r2: f64 = r * r
+  let mut p: f64 = -1.0 / 1307674368000.0
+  p = (1.0 / 6227020800.0) + r2 * p
+  p = (-1.0 / 39916800.0) + r2 * p
+  p = (1.0 / 362880.0) + r2 * p
+  p = (-1.0 / 5040.0) + r2 * p
+  p = (1.0 / 120.0) + r2 * p
+  p = (-1.0 / 6.0) + r2 * p
+  return r * (1.0 + r2 * p)
+}
+
+fn fft_cos_poly(r: f64) -> f64 {
+  let r2: f64 = r * r
+  let mut p: f64 = 1.0 / 20922789888000.0
+  p = (-1.0 / 87178291200.0) + r2 * p
+  p = (1.0 / 479001600.0) + r2 * p
+  p = (-1.0 / 3628800.0) + r2 * p
+  p = (1.0 / 40320.0) + r2 * p
+  p = (-1.0 / 720.0) + r2 * p
+  p = (1.0 / 24.0) + r2 * p
+  p = -0.5 + r2 * p
+  return 1.0 + r2 * p
+}
+
+fn fft_sin(x: f64) -> f64 {
+  let qf: f64 = x * FFT_INV_PI_HALF
+  let q: i64 = if qf >= 0.0 { i64_from_f64(qf + 0.5) } else { i64_from_f64(qf - 0.5) }
+  let fq: f64 = f64(q)
+  let r: f64 = (x - fq * FFT_PI_HALF_HI) - fq * FFT_PI_HALF_LO
+  let quad: i64 = q & 3i64
+  if quad == 0i64 { return fft_sin_poly(r) }
+  if quad == 1i64 { return fft_cos_poly(r) }
+  if quad == 2i64 { return -fft_sin_poly(r) }
+  return -fft_cos_poly(r)
+}
+
+fn fft_cos(x: f64) -> f64 {
+  let qf: f64 = x * FFT_INV_PI_HALF
+  let q: i64 = if qf >= 0.0 { i64_from_f64(qf + 0.5) } else { i64_from_f64(qf - 0.5) }
+  let fq: f64 = f64(q)
+  let r: f64 = (x - fq * FFT_PI_HALF_HI) - fq * FFT_PI_HALF_LO
+  let quad: i64 = q & 3i64
+  if quad == 0i64 { return fft_cos_poly(r) }
+  if quad == 1i64 { return -fft_sin_poly(r) }
+  if quad == 2i64 { return -fft_cos_poly(r) }
+  return fft_sin_poly(r)
+}
+
+fn fft_is_pow2(n: i64) -> i64 {
+  if n <= 0i64 {
+    return 0i64
+  }
+  let un: u64 = u64(n)
+  return if (un & (un - 1u64)) == 0u64 { 1i64 } else { 0i64 }
+}
+
+// Pack n real f64 samples into interleaved complex buffer [re0, 0.0, re1, 0.0, ...].
+export fn fft_pack_real(real_in: Handle, cplx_out: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  tether real_in as pr, nr {
+    tether cplx_out as pc, nc {
+      let cap_r: u64 = nr / 8u64
+      let cap_c: u64 = nc / 8u64
+      geis un <= cap_r
+      geis un * 2u64 <= cap_c
+      let mut i: u64 = 0u64
+      while i < un {
+        let idx: u64 = i * 2u64
+        ptr_setf64(pc, idx, cap_c, ptr_getf64(pr, i, cap_r))
+        ptr_setf64(pc, idx + 1u64, cap_c, 0.0)
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+fn fft_exec(buf: Handle, n: i64, inverse: i64) -> i64 {
+  if fft_is_pow2(n) == 0i64 {
+    return -1i64
+  }
+  if n == 1i64 {
+    return 0i64
+  }
+  let un: u64 = u64(n)
+  tether buf as p, nb {
+    let cap: u64 = nb / 8u64
+    geis un * 2u64 <= cap
+
+    // 1. In-place bit-reversal permutation
+    let mut j: u64 = 0u64
+    let mut i: u64 = 1u64
+    while i < un {
+      let mut bit: u64 = un >> 1u64
+      while (j & bit) != 0u64 {
+        j = j ^ bit
+        bit = bit >> 1u64
+      }
+      j = j ^ bit
+      if i < j {
+        let i2: u64 = i * 2u64
+        let j2: u64 = j * 2u64
+        let tr: f64 = ptr_getf64(p, i2, cap)
+        let ti: f64 = ptr_getf64(p, i2 + 1u64, cap)
+        ptr_setf64(p, i2, cap, ptr_getf64(p, j2, cap))
+        ptr_setf64(p, i2 + 1u64, cap, ptr_getf64(p, j2 + 1u64, cap))
+        ptr_setf64(p, j2, cap, tr)
+        ptr_setf64(p, j2 + 1u64, cap, ti)
+      }
+      i = i + 1u64
+    }
+
+    // 2. Iterative Cooley-Tukey radix-2 butterfly stages (v2f64 SIMD)
+    let sign: f64 = if inverse != 0i64 { 1.0 } else { -1.0 }
+    let mut len: u64 = 2u64
+    while len <= un {
+      let half: u64 = len >> 1u64
+      let step_ang: f64 = (sign * FFT_TWO_PI) / f64(len)
+      let mut base: u64 = 0u64
+      while base < un {
+        let mut k: u64 = 0u64
+        while k < half {
+          let theta: f64 = step_ang * f64(k)
+          let wr: f64 = fft_cos(theta)
+          let wi: f64 = fft_sin(theta)
+          let u2: u64 = (base + k) * 2u64
+          let v2: u64 = (base + k + half) * 2u64
+          let ur: f64 = ptr_getf64(p, u2, cap)
+          let ui: f64 = ptr_getf64(p, u2 + 1u64, cap)
+          let vr: f64 = ptr_getf64(p, v2, cap)
+          let vi: f64 = ptr_getf64(p, v2 + 1u64, cap)
+          let tr: f64 = wr * vr - wi * vi
+          let ti: f64 = wr * vi + wi * vr
+          let vu: v2f64 = v2f64_make(ur, ui)
+          let vt: v2f64 = v2f64_make(tr, ti)
+          let vadd: v2f64 = vu + vt
+          let vsub: v2f64 = vu - vt
+          ptr_setf64(p, u2, cap, v2f64_lo(vadd))
+          ptr_setf64(p, u2 + 1u64, cap, v2f64_hi(vadd))
+          ptr_setf64(p, v2, cap, v2f64_lo(vsub))
+          ptr_setf64(p, v2 + 1u64, cap, v2f64_hi(vsub))
+          k = k + 1u64
+        }
+        base = base + len
+      }
+      len = len << 1u64
+    }
+
+    // 3. Inverse scaling by 1 / n (v2f64 SIMD)
+    if inverse != 0i64 {
+      let vinv: v2f64 = v2f64_splat(1.0 / f64(n))
+      let mut idx: u64 = 0u64
+      while idx < un {
+        let p2: u64 = idx * 2u64
+        let vc: v2f64 = v2f64_make(ptr_getf64(p, p2, cap), ptr_getf64(p, p2 + 1u64, cap)) * vinv
+        ptr_setf64(p, p2, cap, v2f64_lo(vc))
+        ptr_setf64(p, p2 + 1u64, cap, v2f64_hi(vc))
+        idx = idx + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+// Forward radix-2 FFT in-place: X[k] = sum_{m=0}^{n-1} x[m] * exp(-2*pi*i*k*m/n).
+export fn fft_forward(buf: Handle, n: i64) -> i64 {
+  return fft_exec(buf, n, 0i64)
+}
+
+// Inverse radix-2 FFT in-place: x[m] = (1/n) * sum_{k=0}^{n-1} X[k] * exp(+2*pi*i*k*m/n).
+export fn fft_inverse(buf: Handle, n: i64) -> i64 {
+  return fft_exec(buf, n, 1i64)
+}
+
+// Power spectrum: out_power[k] = re[k]^2 + im[k]^2 (v2f64 SIMD).
+export fn fft_power_spectrum(cplx_buf: Handle, out_power: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  tether cplx_buf as pc, nc {
+    tether out_power as po, no {
+      let cap_c: u64 = nc / 8u64
+      let cap_o: u64 = no / 8u64
+      geis un * 2u64 <= cap_c
+      geis un <= cap_o
+      let mut k: u64 = 0u64
+      while k < un {
+        let k2: u64 = k * 2u64
+        let vc: v2f64 = v2f64_make(ptr_getf64(pc, k2, cap_c), ptr_getf64(pc, k2 + 1u64, cap_c))
+        ptr_setf64(po, k, cap_o, v2f64_hsum(vc * vc))
+        k = k + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+// Magnitude spectrum: out_mag[k] = sqrt(re[k]^2 + im[k]^2) (v2f64 SIMD).
+export fn fft_magnitude_spectrum(cplx_buf: Handle, out_mag: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  tether cplx_buf as pc, nc {
+    tether out_mag as po, no {
+      let cap_c: u64 = nc / 8u64
+      let cap_o: u64 = no / 8u64
+      geis un * 2u64 <= cap_c
+      geis un <= cap_o
+      let mut k: u64 = 0u64
+      while k < un {
+        let k2: u64 = k * 2u64
+        let vc: v2f64 = v2f64_make(ptr_getf64(pc, k2, cap_c), ptr_getf64(pc, k2 + 1u64, cap_c))
+        ptr_setf64(po, k, cap_o, sqrt(v2f64_hsum(vc * vc)))
+        k = k + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+// Apply Hann window in-place to real f64 buffer: x[i] *= 0.5 * (1 - cos(2*pi*i/(n-1))).
+export fn fft_hann_window(real_buf: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  if n == 1i64 {
+    return 0i64
+  }
+  let un: u64 = u64(n)
+  let denom: f64 = f64(n - 1i64)
+  tether real_buf as p, nb {
+    let cap: u64 = nb / 8u64
+    geis un <= cap
+    let mut i: u64 = 0u64
+    while i < un {
+      let w: f64 = 0.5 * (1.0 - fft_cos((FFT_TWO_PI * f64(i)) / denom))
+      ptr_setf64(p, i, cap, ptr_getf64(p, i, cap) * w)
+      i = i + 1u64
+    }
+  }
+  return 0i64
+}
+
+// Apply Hann window in-place to interleaved complex buffer (v2f64 SIMD).
+export fn fft_apply_hann_complex(cplx_buf: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  if n == 1i64 {
+    return 0i64
+  }
+  let un: u64 = u64(n)
+  let denom: f64 = f64(n - 1i64)
+  tether cplx_buf as p, nb {
+    let cap: u64 = nb / 8u64
+    geis un * 2u64 <= cap
+    let mut i: u64 = 0u64
+    while i < un {
+      let w: f64 = 0.5 * (1.0 - fft_cos((FFT_TWO_PI * f64(i)) / denom))
+      let vw: v2f64 = v2f64_splat(w)
+      let i2: u64 = i * 2u64
+      let vc: v2f64 = v2f64_make(ptr_getf64(p, i2, cap), ptr_getf64(p, i2 + 1u64, cap)) * vw
+      ptr_setf64(p, i2, cap, v2f64_lo(vc))
+      ptr_setf64(p, i2 + 1u64, cap, v2f64_hi(vc))
+      i = i + 1u64
+    }
+  }
+  return 0i64
+}

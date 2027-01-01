@@ -10,9 +10,11 @@
 // Usage:
 //   node tools/runelle-unified-check.js [--json] [--out <report.json>] [--include-qualify]
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const EXPECTED_SHA256_PINS = 73;
@@ -111,6 +113,158 @@ function checkNoCrossWorktreeRefs() {
       ? `0 cross-worktree/home refs across ${files.length} tracked files`
       : `found cross-worktree/home refs in: ${hits.join(', ')}`,
   };
+}
+
+function prepareStage6SharedCompiler() {
+  const start = Date.now();
+  if (process.platform !== 'linux' || process.arch !== 'x64') {
+    return {
+      id: 'stage6-shared-compiler',
+      label: 'Shared Stage-6 rc6_3 + runtime-stage6-vheap.o cache (/tmp/rc6_shared)',
+      command: 'internal prepareStage6SharedCompiler',
+      ok: true,
+      exitCode: 0,
+      durationMs: Date.now() - start,
+      testsPassed: 1,
+      testsTotal: 1,
+      testsFailed: 0,
+      note: `skipped on ${process.platform}/${process.arch}`,
+    };
+  }
+  const sharedDir = '/tmp/rc6_shared';
+  const sharedRc6 = path.join(sharedDir, 'rc6_3');
+  const sharedRt6 = path.join(sharedDir, 'runtime-stage6-vheap.o');
+  const stampPath = path.join(sharedDir, 'source.sha256');
+  const stage4Dir = path.join(ROOT, 'bootstrap', 'linux', 'x64', 'stage4');
+  const stage6Dir = path.join(ROOT, 'bootstrap', 'linux', 'x64', 'stage6');
+  const rt4Src = path.join(stage4Dir, 'runtime-stage4.c');
+  const rc4OptSrc = path.join(stage4Dir, 'runellec4-opt.runelle');
+  const rt6Src = path.join(stage6Dir, 'runtime-stage6-vheap.c');
+  const rc6SsaSrc = path.join(stage6Dir, 'runellec6-ssa.runelle');
+  const rc6SelfSrc = path.join(stage6Dir, 'runellec6-selfhost.runelle');
+
+  const h = crypto.createHash('sha256');
+  h.update(fs.readFileSync(rc6SsaSrc));
+  h.update(fs.readFileSync(rc6SelfSrc));
+  h.update(fs.readFileSync(rt6Src));
+  const wantStamp = h.digest('hex');
+
+  try {
+    if (
+      fs.existsSync(sharedRc6) &&
+      fs.existsSync(sharedRt6) &&
+      fs.existsSync(stampPath) &&
+      fs.readFileSync(stampPath, 'utf8').trim() === wantStamp
+    ) {
+      return {
+        id: 'stage6-shared-compiler',
+        label: 'Shared Stage-6 rc6_3 + runtime-stage6-vheap.o cache (/tmp/rc6_shared)',
+        command: 'internal prepareStage6SharedCompiler',
+        ok: true,
+        exitCode: 0,
+        durationMs: Date.now() - start,
+        testsPassed: 1,
+        testsTotal: 1,
+        testsFailed: 0,
+        note: `reused verified /tmp/rc6_shared/rc6_3 (${wantStamp.slice(0, 12)})`,
+      };
+    }
+
+    const cleanEnv = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
+    const { bootstrapStage4Compilers } = require(path.join(ROOT, 'tools', 'ci', 'stage4-cross-verify.js'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-rc6-shared-'));
+    try {
+      const rt4Obj = path.join(tmp, 'runtime-stage4.o');
+      const rt6Obj = path.join(tmp, 'runtime-stage6-vheap.o');
+      execFileSync('gcc', ['-std=c11', '-O2', '-c', rt4Src, '-o', rt4Obj], { env: cleanEnv, timeout: 30000 });
+      execFileSync('gcc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-c', rt6Src, '-o', rt6Obj], {
+        env: cleanEnv,
+        timeout: 30000,
+      });
+
+      const boot = bootstrapStage4Compilers(path.join(tmp, 'boot'), ['linux-x64']);
+      const rc4 = boot['linux-x64'];
+      const c4 = (comp, srcBuf, outObj) => {
+        const r = spawnSync(comp, [], { input: srcBuf, env: cleanEnv, maxBuffer: 64 << 20, timeout: 60000 });
+        if (r.status !== 0) throw new Error(`${path.basename(comp)} failed: ${r.stderr ? r.stderr.toString() : r.status}`);
+        fs.writeFileSync(outObj, r.stdout);
+      };
+      const rc4OptBuf = fs.readFileSync(rc4OptSrc);
+      for (let i = 1; i <= 3; i++) {
+        const prev = i === 1 ? rc4 : path.join(tmp, `rc4opt_${i - 1}`);
+        const obj = path.join(tmp, `rc4opt_${i}.o`);
+        c4(prev, rc4OptBuf, obj);
+        execFileSync('gcc', ['-no-pie', '-Wl,-z,noexecstack', obj, rt4Obj, '-o', path.join(tmp, `rc4opt_${i}`)], {
+          env: cleanEnv,
+          timeout: 30000,
+        });
+      }
+      c4(path.join(tmp, 'rc4opt_3'), fs.readFileSync(rc6SsaSrc), path.join(tmp, 's0.o'));
+      const s0 = path.join(tmp, 's0');
+      execFileSync('gcc', ['-no-pie', '-Wl,-z,noexecstack', path.join(tmp, 's0.o'), rt4Obj, '-o', s0], {
+        env: cleanEnv,
+        timeout: 30000,
+      });
+
+      for (let i = 1; i <= 3; i++) {
+        const prev = i === 1 ? s0 : path.join(tmp, `rc6_${i - 1}`);
+        const obj = path.join(tmp, `rc6_${i}.o`);
+        const r = spawnSync(prev, [rc6SelfSrc, '-o', obj], { env: cleanEnv, maxBuffer: 64 << 20, timeout: 60000 });
+        if (r.status !== 0) throw new Error(`rc6_${i} failed: ${r.stderr ? r.stderr.toString() : r.status}`);
+        execFileSync('gcc', ['-no-pie', '-Wl,-z,noexecstack', obj, rt6Obj, '-o', path.join(tmp, `rc6_${i}`)], {
+          env: cleanEnv,
+          timeout: 30000,
+        });
+      }
+      const b2 = fs.readFileSync(path.join(tmp, 'rc6_2.o'));
+      const b3 = fs.readFileSync(path.join(tmp, 'rc6_3.o'));
+      if (!b2.equals(b3)) throw new Error('rc6_2.o !== rc6_3.o fixed-point mismatch');
+
+      fs.mkdirSync(sharedDir, { recursive: true });
+      const rtTmp = `${sharedRt6}.${process.pid}.tmp`;
+      fs.copyFileSync(rt6Obj, rtTmp);
+      fs.chmodSync(rtTmp, 0o444);
+      fs.renameSync(rtTmp, sharedRt6);
+
+      const binTmp = `${sharedRc6}.${process.pid}.tmp`;
+      fs.copyFileSync(path.join(tmp, 'rc6_3'), binTmp);
+      fs.chmodSync(binTmp, 0o555);
+      fs.renameSync(binTmp, sharedRc6);
+
+      const stampTmp = `${stampPath}.${process.pid}.tmp`;
+      fs.writeFileSync(stampTmp, `${wantStamp}\n`);
+      fs.renameSync(stampTmp, stampPath);
+
+      const binSize = fs.statSync(sharedRc6).size;
+      return {
+        id: 'stage6-shared-compiler',
+        label: 'Shared Stage-6 rc6_3 + runtime-stage6-vheap.o cache (/tmp/rc6_shared)',
+        command: 'internal prepareStage6SharedCompiler',
+        ok: true,
+        exitCode: 0,
+        durationMs: Date.now() - start,
+        testsPassed: 1,
+        testsTotal: 1,
+        testsFailed: 0,
+        note: `built rc6_3=${binSize}B (rc6_2.o===rc6_3.o, ${wantStamp.slice(0, 12)})`,
+      };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  } catch (err) {
+    return {
+      id: 'stage6-shared-compiler',
+      label: 'Shared Stage-6 rc6_3 + runtime-stage6-vheap.o cache (/tmp/rc6_shared)',
+      command: 'internal prepareStage6SharedCompiler',
+      ok: false,
+      exitCode: 1,
+      durationMs: Date.now() - start,
+      testsPassed: 0,
+      testsTotal: 1,
+      testsFailed: 1,
+      note: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 function runCheck({ id, label, bin, args, timeoutMs = 120000, postCheck = null }) {
@@ -612,6 +766,49 @@ function main() {
     },
   ];
 
+  const STAGE6_CORE_FILES = new Set([
+    'tests/stage6-prototype.test.js',
+    'tests/stage6b-full-foundation.test.js',
+    'tests/stage6c-lang-parity.test.js',
+    'tests/stage6d-mt-stdlib.test.js',
+  ]);
+  const STAGE6_TOOLING_FILES = new Set([
+    'tests/stage6-cli-incremental.test.js',
+    'tests/stage6-tooling-migrate.test.js',
+    'tests/stage6-release-pack.test.js',
+    'tests/stage6-native-tools.test.js',
+    'tests/stage6-native-doc-inspect.test.js',
+    'tests/stage6-native-eval.test.js',
+    'tests/stage6-fmt-testrunner.test.js',
+    'tests/stage6-examples-bench.test.js',
+    'tests/stage6-hardening-fuzz.test.js',
+    'tests/stage6-stdlib-catalog.test.js',
+  ]);
+  const allStage6Extra = listTestFiles('tests').filter(
+    rel => path.basename(rel).startsWith('stage6-') && !STAGE6_CORE_FILES.has(rel)
+  );
+  const stage6ToolingTests = allStage6Extra.filter(rel => STAGE6_TOOLING_FILES.has(rel));
+  const stage6StdlibTests = allStage6Extra.filter(rel => !STAGE6_TOOLING_FILES.has(rel));
+
+  if (stage6ToolingTests.length > 0) {
+    checks.push({
+      id: 'stage6-tooling-cli-pack',
+      label: `Stage-6 tooling, native CLIs, release packaging, fuzzer, benchmarks & 94-module catalog (${stage6ToolingTests.length} suites)`,
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', ...stage6ToolingTests],
+      timeoutMs: 300000,
+    });
+  }
+  if (stage6StdlibTests.length > 0) {
+    checks.push({
+      id: 'stage6-stdlib-suite',
+      label: `Stage-6 native stdlib/stage6 expansion suite (${stage6StdlibTests.length} suites covering all 94 modules)`,
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', ...stage6StdlibTests],
+      timeoutMs: 300000,
+    });
+  }
+
   if (includeQualify) {
     checks.push({
       id: 'qualify-standalone',
@@ -639,6 +836,11 @@ function main() {
       const refRes = checkNoCrossWorktreeRefs();
       results.push(refRes);
       logResult(refRes);
+    }
+    if (spec.id === 'stage6d-mt-stdlib') {
+      const sharedRes = prepareStage6SharedCompiler();
+      results.push(sharedRes);
+      logResult(sharedRes);
     }
   }
 

@@ -1,0 +1,360 @@
+module s6_math3d
+
+// Runelle Stage-6 3D Math Library
+// Multi-field sret structs (Vec3, Vec4, Quat), row-major 4x4 matrices in 128-byte Handles,
+// and ray-sphere / ray-AABB intersection kernels.
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+
+export struct Vec3 { x: f64, y: f64, z: f64 }
+export struct Vec4 { x: f64, y: f64, z: f64, w: f64 }
+export struct Quat { x: f64, y: f64, z: f64, w: f64 }
+
+const M3_INV_PI_HALF: f64 = 0.63661977236758134308
+const M3_PI_HALF_HI: f64 = 1.57079632673412561417
+const M3_PI_HALF_LO: f64 = 6.07710050650619224932e-11
+
+fn m3_sin_poly(r: f64) -> f64 {
+  let r2: f64 = r * r
+  let mut p: f64 = -1.0 / 1307674368000.0
+  p = (1.0 / 6227020800.0) + r2 * p
+  p = (-1.0 / 39916800.0) + r2 * p
+  p = (1.0 / 362880.0) + r2 * p
+  p = (-1.0 / 5040.0) + r2 * p
+  p = (1.0 / 120.0) + r2 * p
+  p = (-1.0 / 6.0) + r2 * p
+  return r * (1.0 + r2 * p)
+}
+
+fn m3_cos_poly(r: f64) -> f64 {
+  let r2: f64 = r * r
+  let mut p: f64 = 1.0 / 20922789888000.0
+  p = (-1.0 / 87178291200.0) + r2 * p
+  p = (1.0 / 479001600.0) + r2 * p
+  p = (-1.0 / 3628800.0) + r2 * p
+  p = (1.0 / 40320.0) + r2 * p
+  p = (-1.0 / 720.0) + r2 * p
+  p = (1.0 / 24.0) + r2 * p
+  p = -0.5 + r2 * p
+  return 1.0 + r2 * p
+}
+
+fn m3_sin(x: f64) -> f64 {
+  let qf: f64 = x * M3_INV_PI_HALF
+  let q: i64 = if qf >= 0.0 { i64_from_f64(qf + 0.5) } else { i64_from_f64(qf - 0.5) }
+  let fq: f64 = f64(q)
+  let r: f64 = (x - fq * M3_PI_HALF_HI) - fq * M3_PI_HALF_LO
+  let quad: i64 = q & 3i64
+  if quad == 0i64 { return m3_sin_poly(r) }
+  if quad == 1i64 { return m3_cos_poly(r) }
+  if quad == 2i64 { return -m3_sin_poly(r) }
+  return -m3_cos_poly(r)
+}
+
+fn m3_cos(x: f64) -> f64 {
+  let qf: f64 = x * M3_INV_PI_HALF
+  let q: i64 = if qf >= 0.0 { i64_from_f64(qf + 0.5) } else { i64_from_f64(qf - 0.5) }
+  let fq: f64 = f64(q)
+  let r: f64 = (x - fq * M3_PI_HALF_HI) - fq * M3_PI_HALF_LO
+  let quad: i64 = q & 3i64
+  if quad == 0i64 { return m3_cos_poly(r) }
+  if quad == 1i64 { return -m3_sin_poly(r) }
+  if quad == 2i64 { return -m3_cos_poly(r) }
+  return m3_sin_poly(r)
+}
+
+// ============================================================================
+// Vec3 operations (sret multi-field struct returns)
+// ============================================================================
+
+export fn vec3_new(x: f64, y: f64, z: f64) -> Vec3 {
+  return Vec3 { x: x, y: y, z: z }
+}
+
+export fn vec3_add(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+export fn vec3_sub(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+export fn vec3_scale(v: Vec3, s: f64) -> Vec3 {
+  return Vec3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+export fn vec3_dot(a: Vec3, b: Vec3) -> f64 {
+  return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+export fn vec3_cross(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  }
+}
+
+export fn vec3_len(v: Vec3) -> f64 {
+  return sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+}
+
+export fn vec3_normalize(v: Vec3) -> Vec3 {
+  let l: f64 = vec3_len(v)
+  if l <= 0.0 {
+    return Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+  }
+  let inv: f64 = 1.0 / l
+  return Vec3 { x: v.x * inv, y: v.y * inv, z: v.z * inv }
+}
+
+export fn vec4_new(x: f64, y: f64, z: f64, w: f64) -> Vec4 {
+  return Vec4 { x: x, y: y, z: z, w: w }
+}
+
+// ============================================================================
+// Quaternion operations (x, y, z, w)
+// ============================================================================
+
+export fn quat_identity() -> Quat {
+  return Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+}
+
+export fn quat_from_axis_angle(axis: Vec3, angle_rad: f64) -> Quat {
+  let n: Vec3 = vec3_normalize(axis)
+  let half: f64 = angle_rad * 0.5
+  let s: f64 = m3_sin(half)
+  let c: f64 = m3_cos(half)
+  return Quat { x: n.x * s, y: n.y * s, z: n.z * s, w: c }
+}
+
+export fn quat_mul(a: Quat, b: Quat) -> Quat {
+  return Quat {
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  }
+}
+
+export fn quat_normalize(q: Quat) -> Quat {
+  let l: f64 = sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+  if l <= 0.0 {
+    return Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+  }
+  let inv: f64 = 1.0 / l
+  return Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+}
+
+export fn quat_rotate_vec3(q: Quat, v: Vec3) -> Vec3 {
+  let qv: Vec3 = Vec3 { x: q.x, y: q.y, z: q.z }
+  let t: Vec3 = vec3_scale(vec3_cross(qv, v), 2.0)
+  let r1: Vec3 = vec3_add(v, vec3_scale(t, q.w))
+  return vec3_add(r1, vec3_cross(qv, t))
+}
+
+// ============================================================================
+// Row-major 4x4 Matrix stored in 128-byte Handle (16 f64 elements, M[r*4 + c])
+// Column-vector transform convention: v' = M * v
+// ============================================================================
+
+export fn mat4_free(m: Handle) -> i64 {
+  return r6_free(m)
+}
+
+export fn mat4_identity() -> Handle {
+  let m: Handle = r6_alloc(128u64)
+  tether m as p, n {
+    let cap: u64 = n / 8u64
+    ptr_setf64(p, 0u64, cap, 1.0)
+    ptr_setf64(p, 5u64, cap, 1.0)
+    ptr_setf64(p, 10u64, cap, 1.0)
+    ptr_setf64(p, 15u64, cap, 1.0)
+  }
+  return m
+}
+
+export fn mat4_translate(tx: f64, ty: f64, tz: f64) -> Handle {
+  let m: Handle = mat4_identity()
+  tether m as p, n {
+    let cap: u64 = n / 8u64
+    ptr_setf64(p, 3u64, cap, tx)
+    ptr_setf64(p, 7u64, cap, ty)
+    ptr_setf64(p, 11u64, cap, tz)
+  }
+  return m
+}
+
+export fn mat4_scale(sx: f64, sy: f64, sz: f64) -> Handle {
+  let m: Handle = r6_alloc(128u64)
+  tether m as p, n {
+    let cap: u64 = n / 8u64
+    ptr_setf64(p, 0u64, cap, sx)
+    ptr_setf64(p, 5u64, cap, sy)
+    ptr_setf64(p, 10u64, cap, sz)
+    ptr_setf64(p, 15u64, cap, 1.0)
+  }
+  return m
+}
+
+// Standard right-handed perspective projection (NDC z in [-1, 1], camera looks down -Z).
+export fn mat4_perspective(fov_y_rad: f64, aspect: f64, znear: f64, zfar: f64) -> Handle {
+  let m: Handle = r6_alloc(128u64)
+  let half: f64 = fov_y_rad * 0.5
+  let s: f64 = m3_sin(half)
+  let c: f64 = m3_cos(half)
+  let f: f64 = c / s
+  let inv_range: f64 = 1.0 / (znear - zfar)
+  tether m as p, n {
+    let cap: u64 = n / 8u64
+    ptr_setf64(p, 0u64, cap, f / aspect)
+    ptr_setf64(p, 5u64, cap, f)
+    ptr_setf64(p, 10u64, cap, (zfar + znear) * inv_range)
+    ptr_setf64(p, 11u64, cap, (2.0 * zfar * znear) * inv_range)
+    ptr_setf64(p, 14u64, cap, -1.0)
+  }
+  return m
+}
+
+export fn mat4_mul(a: Handle, b: Handle) -> Handle {
+  let out: Handle = r6_alloc(128u64)
+  tether a as pa, na {
+    tether b as pb, nb {
+      tether out as po, no {
+        let cap_a: u64 = na / 8u64
+        let cap_b: u64 = nb / 8u64
+        let cap_o: u64 = no / 8u64
+        geis 16u64 <= cap_a
+        geis 16u64 <= cap_b
+        geis 16u64 <= cap_o
+        let mut r: u64 = 0u64
+        while r < 4u64 {
+          let r4: u64 = r * 4u64
+          let mut c: u64 = 0u64
+          while c < 4u64 {
+            let a01: v2f64 = v2f64_make(ptr_getf64(pa, r4, cap_a), ptr_getf64(pa, r4 + 1u64, cap_a))
+            let b01: v2f64 = v2f64_make(ptr_getf64(pb, c, cap_b), ptr_getf64(pb, 4u64 + c, cap_b))
+            let a23: v2f64 = v2f64_make(ptr_getf64(pa, r4 + 2u64, cap_a), ptr_getf64(pa, r4 + 3u64, cap_a))
+            let b23: v2f64 = v2f64_make(ptr_getf64(pb, 8u64 + c, cap_b), ptr_getf64(pb, 12u64 + c, cap_b))
+            let sum: f64 = v2f64_hsum(a01 * b01 + a23 * b23)
+            ptr_setf64(po, r4 + c, cap_o, sum)
+            c = c + 1u64
+          }
+          r = r + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+export fn mat4_transform_vec4(m: Handle, v: Vec4) -> Vec4 {
+  let mut rx: f64 = 0.0
+  let mut ry: f64 = 0.0
+  let mut rz: f64 = 0.0
+  let mut rw: f64 = 0.0
+  let v01: v2f64 = v2f64_make(v.x, v.y)
+  let v23: v2f64 = v2f64_make(v.z, v.w)
+  tether m as p, n {
+    let cap: u64 = n / 8u64
+    geis 16u64 <= cap
+    rx = v2f64_hsum(
+      v2f64_make(ptr_getf64(p, 0u64, cap), ptr_getf64(p, 1u64, cap)) * v01 +
+      v2f64_make(ptr_getf64(p, 2u64, cap), ptr_getf64(p, 3u64, cap)) * v23
+    )
+    ry = v2f64_hsum(
+      v2f64_make(ptr_getf64(p, 4u64, cap), ptr_getf64(p, 5u64, cap)) * v01 +
+      v2f64_make(ptr_getf64(p, 6u64, cap), ptr_getf64(p, 7u64, cap)) * v23
+    )
+    rz = v2f64_hsum(
+      v2f64_make(ptr_getf64(p, 8u64, cap), ptr_getf64(p, 9u64, cap)) * v01 +
+      v2f64_make(ptr_getf64(p, 10u64, cap), ptr_getf64(p, 11u64, cap)) * v23
+    )
+    rw = v2f64_hsum(
+      v2f64_make(ptr_getf64(p, 12u64, cap), ptr_getf64(p, 13u64, cap)) * v01 +
+      v2f64_make(ptr_getf64(p, 14u64, cap), ptr_getf64(p, 15u64, cap)) * v23
+    )
+  }
+  return Vec4 { x: rx, y: ry, z: rz, w: rw }
+}
+
+// ============================================================================
+// Ray Intersection Kernels (returns nearest t >= 0.0, or -1.0 on miss)
+// ============================================================================
+
+export fn ray_sphere_hit(ro: Vec3, rd: Vec3, center: Vec3, radius: f64) -> f64 {
+  let oc: Vec3 = vec3_sub(ro, center)
+  let a: f64 = vec3_dot(rd, rd)
+  if a <= 0.0 {
+    return -1.0
+  }
+  let half_b: f64 = vec3_dot(oc, rd)
+  let c: f64 = vec3_dot(oc, oc) - radius * radius
+  let disc: f64 = half_b * half_b - a * c
+  if disc < 0.0 {
+    return -1.0
+  }
+  let sd: f64 = sqrt(disc)
+  let t0: f64 = (-half_b - sd) / a
+  if t0 >= 0.0 {
+    return t0
+  }
+  let t1: f64 = (-half_b + sd) / a
+  if t1 >= 0.0 {
+    return t1
+  }
+  return -1.0
+}
+
+export fn ray_aabb_hit(ro: Vec3, rd: Vec3, bmin: Vec3, bmax: Vec3) -> f64 {
+  let mut tmin: f64 = -1.0e300
+  let mut tmax: f64 = 1.0e300
+
+  // X slab
+  if rd.x == 0.0 {
+    if ro.x < bmin.x || ro.x > bmax.x { return -1.0 }
+  } else {
+    let inv_x: f64 = 1.0 / rd.x
+    let tx1: f64 = (bmin.x - ro.x) * inv_x
+    let tx2: f64 = (bmax.x - ro.x) * inv_x
+    let lo_x: f64 = if tx1 < tx2 { tx1 } else { tx2 }
+    let hi_x: f64 = if tx1 > tx2 { tx1 } else { tx2 }
+    if lo_x > tmin { tmin = lo_x }
+    if hi_x < tmax { tmax = hi_x }
+  }
+
+  // Y slab
+  if rd.y == 0.0 {
+    if ro.y < bmin.y || ro.y > bmax.y { return -1.0 }
+  } else {
+    let inv_y: f64 = 1.0 / rd.y
+    let ty1: f64 = (bmin.y - ro.y) * inv_y
+    let ty2: f64 = (bmax.y - ro.y) * inv_y
+    let lo_y: f64 = if ty1 < ty2 { ty1 } else { ty2 }
+    let hi_y: f64 = if ty1 > ty2 { ty1 } else { ty2 }
+    if lo_y > tmin { tmin = lo_y }
+    if hi_y < tmax { tmax = hi_y }
+  }
+
+  // Z slab
+  if rd.z == 0.0 {
+    if ro.z < bmin.z || ro.z > bmax.z { return -1.0 }
+  } else {
+    let inv_z: f64 = 1.0 / rd.z
+    let tz1: f64 = (bmin.z - ro.z) * inv_z
+    let tz2: f64 = (bmax.z - ro.z) * inv_z
+    let lo_z: f64 = if tz1 < tz2 { tz1 } else { tz2 }
+    let hi_z: f64 = if tz1 > tz2 { tz1 } else { tz2 }
+    if lo_z > tmin { tmin = lo_z }
+    if hi_z < tmax { tmax = hi_z }
+  }
+
+  if tmax < tmin || tmax < 0.0 {
+    return -1.0
+  }
+  if tmin >= 0.0 {
+    return tmin
+  }
+  return 0.0
+}

@@ -1,0 +1,393 @@
+// Runelle Stage-6d Standard Library: Directed Weighted Graph Algorithms & Disjoint Set Union
+module s6_graph
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// ============================================================================
+// Directed Weighted Graph (Forward-Star Adjacency List)
+// Header (56 bytes): [0]=n, [1]=edge_cnt, [2]=edge_cap,
+//                    [3]=head_h, [4]=to_h, [5]=weight_h, [6]=next_h
+// ============================================================================
+
+export fn graph_new(n: i64) -> Handle {
+  geis n >= 0i64
+  let ecap: i64 = 16i64
+  let g: Handle = r6_alloc(56u64)
+  let head: Handle = r6_alloc(u64(n) * 8u64)
+  let to: Handle = r6_alloc(u64(ecap) * 8u64)
+  let weight: Handle = r6_alloc(u64(ecap) * 8u64)
+  let next: Handle = r6_alloc(u64(ecap) * 8u64)
+  if n > 0i64 {
+    tether head as ph, bh {
+      let ch: u64 = bh / 8u64
+      let nu: u64 = u64(n)
+      let mut i: u64 = 0u64
+      while i < nu {
+        ptr_set64(ph, i, ch, -1i64)
+        i = i + 1u64
+      }
+    }
+  }
+  r6_set64(g, 0u64, n)
+  r6_set64(g, 1u64, 0i64)
+  r6_set64(g, 2u64, ecap)
+  r6_set64(g, 3u64, i64(u64(head)))
+  r6_set64(g, 4u64, i64(u64(to)))
+  r6_set64(g, 5u64, i64(u64(weight)))
+  r6_set64(g, 6u64, i64(u64(next)))
+  return g
+}
+
+export fn graph_free(g: Handle) -> i64 {
+  r6_free(Handle(u64(r6_get64(g, 3u64))))
+  r6_free(Handle(u64(r6_get64(g, 4u64))))
+  r6_free(Handle(u64(r6_get64(g, 5u64))))
+  r6_free(Handle(u64(r6_get64(g, 6u64))))
+  return r6_free(g)
+}
+
+export fn graph_add_edge(g: Handle, u: i64, v: i64, w: i64) -> i64 {
+  let n: i64 = r6_get64(g, 0u64)
+  geis u >= 0i64 && u < n && v >= 0i64 && v < n
+  let ec: i64 = r6_get64(g, 1u64)
+  let mut ecap: i64 = r6_get64(g, 2u64)
+  let head: Handle = Handle(u64(r6_get64(g, 3u64)))
+  let mut to: Handle = Handle(u64(r6_get64(g, 4u64)))
+  let mut weight: Handle = Handle(u64(r6_get64(g, 5u64)))
+  let mut next: Handle = Handle(u64(r6_get64(g, 6u64)))
+  if ec >= ecap {
+    ecap = ecap * 2i64
+    let nbytes: u64 = u64(ecap) * 8u64
+    to = r6_realloc(to, nbytes)
+    weight = r6_realloc(weight, nbytes)
+    next = r6_realloc(next, nbytes)
+    r6_set64(g, 2u64, ecap)
+    r6_set64(g, 4u64, i64(u64(to)))
+    r6_set64(g, 5u64, i64(u64(weight)))
+    r6_set64(g, 6u64, i64(u64(next)))
+  }
+  let prev: i64 = r6_get64(head, u64(u))
+  r6_set64(to, u64(ec), v)
+  r6_set64(weight, u64(ec), w)
+  r6_set64(next, u64(ec), prev)
+  r6_set64(head, u64(u), ec)
+  r6_set64(g, 1u64, ec + 1i64)
+  return ec
+}
+
+// Unweighted shortest-path distances from `src` (-1 for unreachable vertices).
+export fn graph_bfs_dist(g: Handle, src: i64) -> Handle {
+  let n: i64 = r6_get64(g, 0u64)
+  geis src >= 0i64 && src < n
+  let head: Handle = Handle(u64(r6_get64(g, 3u64)))
+  let to: Handle = Handle(u64(r6_get64(g, 4u64)))
+  let next: Handle = Handle(u64(r6_get64(g, 6u64)))
+  let dist: Handle = r6_alloc(u64(n) * 8u64)
+  let queue: Handle = r6_alloc(u64(n) * 8u64)
+  let nu: u64 = u64(n)
+  tether dist as pd, bd {
+    let cd: u64 = bd / 8u64
+    let mut i: u64 = 0u64
+    while i < nu {
+      ptr_set64(pd, i, cd, -1i64)
+      i = i + 1u64
+    }
+    ptr_set64(pd, u64(src), cd, 0i64)
+  }
+  r6_set64(queue, 0u64, src)
+  let mut qh: u64 = 0u64
+  let mut qt: u64 = 1u64
+  while qh < qt {
+    let u: i64 = r6_get64(queue, qh)
+    qh = qh + 1u64
+    let du: i64 = r6_get64(dist, u64(u))
+    let mut e: i64 = r6_get64(head, u64(u))
+    while e >= 0i64 {
+      let v: i64 = r6_get64(to, u64(e))
+      if r6_get64(dist, u64(v)) < 0i64 {
+        r6_set64(dist, u64(v), du + 1i64)
+        r6_set64(queue, qt, v)
+        qt = qt + 1u64
+      }
+      e = r6_get64(next, u64(e))
+    }
+  }
+  r6_free(queue)
+  return dist
+}
+
+// Kahn's topological sort. Returns Handle of `n` i64 vertex IDs, or Handle(0u64) if cyclic.
+export fn graph_topo_sort(g: Handle) -> Handle {
+  let n: i64 = r6_get64(g, 0u64)
+  if n == 0i64 {
+    return r6_alloc(0u64)
+  }
+  let ec: i64 = r6_get64(g, 1u64)
+  let head: Handle = Handle(u64(r6_get64(g, 3u64)))
+  let to: Handle = Handle(u64(r6_get64(g, 4u64)))
+  let next: Handle = Handle(u64(r6_get64(g, 6u64)))
+  let indeg: Handle = r6_alloc(u64(n) * 8u64)
+  let queue: Handle = r6_alloc(u64(n) * 8u64)
+  let out: Handle = r6_alloc(u64(n) * 8u64)
+
+  let mut e: i64 = 0i64
+  while e < ec {
+    let v: i64 = r6_get64(to, u64(e))
+    r6_set64(indeg, u64(v), r6_get64(indeg, u64(v)) + 1i64)
+    e = e + 1i64
+  }
+
+  let mut qh: u64 = 0u64
+  let mut qt: u64 = 0u64
+  let mut u: i64 = 0i64
+  while u < n {
+    if r6_get64(indeg, u64(u)) == 0i64 {
+      r6_set64(queue, qt, u)
+      qt = qt + 1u64
+    }
+    u = u + 1i64
+  }
+
+  let mut out_cnt: i64 = 0i64
+  while qh < qt {
+    let cur: i64 = r6_get64(queue, qh)
+    qh = qh + 1u64
+    r6_set64(out, u64(out_cnt), cur)
+    out_cnt = out_cnt + 1i64
+    let mut ei: i64 = r6_get64(head, u64(cur))
+    while ei >= 0i64 {
+      let v: i64 = r6_get64(to, u64(ei))
+      let rem: i64 = r6_get64(indeg, u64(v)) - 1i64
+      r6_set64(indeg, u64(v), rem)
+      if rem == 0i64 {
+        r6_set64(queue, qt, v)
+        qt = qt + 1u64
+      }
+      ei = r6_get64(next, u64(ei))
+    }
+  }
+
+  r6_free(indeg)
+  r6_free(queue)
+  if out_cnt != n {
+    r6_free(out)
+    return Handle(0u64)
+  }
+  return out
+}
+
+// Internal binary MinHeap of (distance, vertex) pairs for Dijkstra.
+fn _s6gr_pq_push(hd: Handle, hv: Handle, len: i64, d: i64, v: i64) -> i64 {
+  tether hd as pd, bd {
+    tether hv as pv, bv {
+      let cd: u64 = bd / 8u64
+      let cv: u64 = bv / 8u64
+      let mut i: i64 = len
+      while i > 0i64 {
+        let p: i64 = (i - 1i64) / 2i64
+        let pd_val: i64 = ptr_get64(pd, u64(p), cd)
+        if pd_val <= d {
+          break
+        }
+        ptr_set64(pd, u64(i), cd, pd_val)
+        ptr_set64(pv, u64(i), cv, ptr_get64(pv, u64(p), cv))
+        i = p
+      }
+      ptr_set64(pd, u64(i), cd, d)
+      ptr_set64(pv, u64(i), cv, v)
+    }
+  }
+  return len + 1i64
+}
+
+fn _s6gr_pq_sift_down(hd: Handle, hv: Handle, next_len: i64) -> i64 {
+  if next_len <= 0i64 {
+    return 0i64
+  }
+  tether hd as pd, bd {
+    tether hv as pv, bv {
+      let cd: u64 = bd / 8u64
+      let cv: u64 = bv / 8u64
+      let last_d: i64 = ptr_get64(pd, u64(next_len), cd)
+      let last_v: i64 = ptr_get64(pv, u64(next_len), cv)
+      let mut i: i64 = 0i64
+      while 1i64 == 1i64 {
+        let left: i64 = i * 2i64 + 1i64
+        if left >= next_len {
+          break
+        }
+        let mut best: i64 = left
+        let mut best_d: i64 = ptr_get64(pd, u64(left), cd)
+        let right: i64 = left + 1i64
+        if right < next_len {
+          let rd: i64 = ptr_get64(pd, u64(right), cd)
+          if rd < best_d {
+            best = right
+            best_d = rd
+          }
+        }
+        if last_d <= best_d {
+          break
+        }
+        ptr_set64(pd, u64(i), cd, best_d)
+        ptr_set64(pv, u64(i), cv, ptr_get64(pv, u64(best), cv))
+        i = best
+      }
+      ptr_set64(pd, u64(i), cd, last_d)
+      ptr_set64(pv, u64(i), cv, last_v)
+    }
+  }
+  return 0i64
+}
+
+// Dijkstra non-negative shortest paths using binary MinHeap (-1 for unreachable vertices).
+export fn graph_dijkstra(g: Handle, src: i64) -> Handle {
+  let n: i64 = r6_get64(g, 0u64)
+  geis src >= 0i64 && src < n
+  let ec: i64 = r6_get64(g, 1u64)
+  let head: Handle = Handle(u64(r6_get64(g, 3u64)))
+  let to: Handle = Handle(u64(r6_get64(g, 4u64)))
+  let weight: Handle = Handle(u64(r6_get64(g, 5u64)))
+  let next: Handle = Handle(u64(r6_get64(g, 6u64)))
+
+  let dist: Handle = r6_alloc(u64(n) * 8u64)
+  let nu: u64 = u64(n)
+  tether dist as pd, bd {
+    let cd: u64 = bd / 8u64
+    let mut i: u64 = 0u64
+    while i < nu {
+      ptr_set64(pd, i, cd, -1i64)
+      i = i + 1u64
+    }
+    ptr_set64(pd, u64(src), cd, 0i64)
+  }
+
+  let mut pq_cap: i64 = ec + n + 16i64
+  let mut pq_len: i64 = 0i64
+  let mut pq_d: Handle = r6_alloc(u64(pq_cap) * 8u64)
+  let mut pq_v: Handle = r6_alloc(u64(pq_cap) * 8u64)
+  pq_len = _s6gr_pq_push(pq_d, pq_v, pq_len, 0i64, src)
+
+  while pq_len > 0i64 {
+    let du: i64 = r6_get64(pq_d, 0u64)
+    let u: i64 = r6_get64(pq_v, 0u64)
+    pq_len = pq_len - 1i64
+    _s6gr_pq_sift_down(pq_d, pq_v, pq_len)
+
+    let cur_best: i64 = r6_get64(dist, u64(u))
+    if cur_best >= 0i64 && du > cur_best {
+      continue
+    }
+    let mut e: i64 = r6_get64(head, u64(u))
+    while e >= 0i64 {
+      let v: i64 = r6_get64(to, u64(e))
+      let w: i64 = r6_get64(weight, u64(e))
+      geis w >= 0i64
+      let nd: i64 = du + w
+      let dv: i64 = r6_get64(dist, u64(v))
+      if dv < 0i64 || nd < dv {
+        r6_set64(dist, u64(v), nd)
+        if pq_len >= pq_cap {
+          pq_cap = pq_cap * 2i64
+          pq_d = r6_realloc(pq_d, u64(pq_cap) * 8u64)
+          pq_v = r6_realloc(pq_v, u64(pq_cap) * 8u64)
+        }
+        pq_len = _s6gr_pq_push(pq_d, pq_v, pq_len, nd, v)
+      }
+      e = r6_get64(next, u64(e))
+    }
+  }
+
+  r6_free(pq_d)
+  r6_free(pq_v)
+  return dist
+}
+
+// ============================================================================
+// Dsu: Disjoint Set Union (Path Compression + Union by Rank)
+// Header (24 bytes): [0]=n, [1]=parent_h, [2]=rank_h
+// ============================================================================
+
+export fn dsu_new(n: i64) -> Handle {
+  geis n >= 0i64
+  let d: Handle = r6_alloc(24u64)
+  let parent: Handle = r6_alloc(u64(n) * 8u64)
+  let rank: Handle = r6_alloc(u64(n) * 8u64)
+  if n > 0i64 {
+    tether parent as pp, bp {
+      let cp: u64 = bp / 8u64
+      let nu: u64 = u64(n)
+      let mut i: u64 = 0u64
+      while i < nu {
+        ptr_set64(pp, i, cp, i64(i))
+        i = i + 1u64
+      }
+    }
+  }
+  r6_set64(d, 0u64, n)
+  r6_set64(d, 1u64, i64(u64(parent)))
+  r6_set64(d, 2u64, i64(u64(rank)))
+  return d
+}
+
+export fn dsu_free(d: Handle) -> i64 {
+  r6_free(Handle(u64(r6_get64(d, 1u64))))
+  r6_free(Handle(u64(r6_get64(d, 2u64))))
+  return r6_free(d)
+}
+
+export fn dsu_find(d: Handle, x: i64) -> i64 {
+  let n: i64 = r6_get64(d, 0u64)
+  geis x >= 0i64 && x < n
+  let parent: Handle = Handle(u64(r6_get64(d, 1u64)))
+  let mut root: i64 = x
+  tether parent as pp, bp {
+    let cp: u64 = bp / 8u64
+    while 1i64 == 1i64 {
+      let p: i64 = ptr_get64(pp, u64(root), cp)
+      if p == root {
+        break
+      }
+      root = p
+    }
+    let mut cur: i64 = x
+    while cur != root {
+      let nxt: i64 = ptr_get64(pp, u64(cur), cp)
+      ptr_set64(pp, u64(cur), cp, root)
+      cur = nxt
+    }
+  }
+  return root
+}
+
+export fn dsu_unite(d: Handle, a: i64, b: i64) -> i64 {
+  let ra: i64 = dsu_find(d, a)
+  let rb: i64 = dsu_find(d, b)
+  if ra == rb {
+    return 0i64
+  }
+  let parent: Handle = Handle(u64(r6_get64(d, 1u64)))
+  let rank: Handle = Handle(u64(r6_get64(d, 2u64)))
+  let rka: i64 = r6_get64(rank, u64(ra))
+  let rkb: i64 = r6_get64(rank, u64(rb))
+  if rka < rkb {
+    r6_set64(parent, u64(ra), rb)
+  } else if rka > rkb {
+    r6_set64(parent, u64(rb), ra)
+  } else {
+    r6_set64(parent, u64(rb), ra)
+    r6_set64(rank, u64(ra), rka + 1i64)
+  }
+  return 1i64
+}
+
+export fn dsu_same(d: Handle, a: i64, b: i64) -> i64 {
+  if dsu_find(d, a) == dsu_find(d, b) {
+    return 1i64
+  }
+  return 0i64
+}

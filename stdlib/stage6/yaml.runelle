@@ -1,0 +1,708 @@
+// Runelle Stage-6d Standard Library: Pragmatic Indented YAML-Subset Parser
+// Pure Stage-6c Runelle (nested dotted keys, `- list` items, inline `[a, b]`, `# comments`, typed accessors)
+module s6_yaml
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+
+const S6YM_MAX_DEPTH: u64 = 32u64
+
+fn s6ym_is_space(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 { return 1i64 }
+  return 0i64
+}
+
+fn s6ym_clone(s: str) -> String {
+  let n: u64 = r6_len(s)
+  let out: Handle = r6_alloc(n)
+  if n > 0u64 {
+    tether s as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < sn {
+          ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn s6ym_slice(sp: u64, sn: u64, start: u64, end: u64) -> String {
+  if end <= start {
+    return r6_alloc(0u64)
+  }
+  let len: u64 = end - start
+  let out: Handle = r6_alloc(len)
+  tether out as dp, dn {
+    let mut i: u64 = 0u64
+    while i < len {
+      ptr_set8(dp, i, dn, ptr_get8(sp, start + i, sn))
+      i = i + 1u64
+    }
+  }
+  return out
+}
+
+fn s6ym_u64_to_str(v: u64) -> String {
+  let mut digs: u64 = 1u64
+  let mut tmp: u64 = v / 10u64
+  while tmp > 0u64 {
+    digs = digs + 1u64
+    tmp = tmp / 10u64
+  }
+  let out: Handle = r6_alloc(digs)
+  tether out as dp, dn {
+    let mut cur: u64 = v
+    let mut idx: u64 = digs
+    while idx > 0u64 {
+      idx = idx - 1u64
+      ptr_set8(dp, idx, dn, 48i64 + i64(cur % 10u64))
+      cur = cur / 10u64
+    }
+  }
+  return out
+}
+
+fn s6ym_join_dot(prefix: str, child: str) -> String {
+  let lp: u64 = r6_len(prefix)
+  let lc: u64 = r6_len(child)
+  if lp == 0u64 {
+    return s6ym_clone(child)
+  }
+  let out: Handle = r6_alloc(lp + 1u64 + lc)
+  tether out as dp, dn {
+    tether prefix as pp, pn {
+      let mut i: u64 = 0u64
+      while i < pn {
+        ptr_set8(dp, i, dn, ptr_get8(pp, i, pn))
+        i = i + 1u64
+      }
+    }
+    ptr_set8(dp, lp, dn, 46i64)
+    if lc > 0u64 {
+      tether child as cp, cn {
+        let mut j: u64 = 0u64
+        while j < cn {
+          ptr_set8(dp, lp + 1u64 + j, dn, ptr_get8(cp, j, cn))
+          j = j + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn s6ym_strip_comment_end(sp: u64, sn: u64, start: u64, end: u64) -> u64 {
+  let mut in_dq: i64 = 0i64
+  let mut in_sq: i64 = 0i64
+  let mut i: u64 = start
+  while i < end {
+    let c: i64 = ptr_get8(sp, i, sn)
+    if in_dq != 0i64 {
+      if c == 92i64 && i + 1u64 < end {
+        i = i + 2u64
+        continue
+      }
+      if c == 34i64 { in_dq = 0i64 }
+    } else if in_sq != 0i64 {
+      if c == 39i64 {
+        if i + 1u64 < end && ptr_get8(sp, i + 1u64, sn) == 39i64 {
+          i = i + 2u64
+          continue
+        }
+        in_sq = 0i64
+      }
+    } else {
+      if c == 34i64 { in_dq = 1i64 }
+      else if c == 39i64 { in_sq = 1i64 }
+      else if c == 35i64 {
+        if i == start || s6ym_is_space(ptr_get8(sp, i - 1u64, sn)) != 0i64 {
+          return i
+        }
+      }
+    }
+    i = i + 1u64
+  }
+  return end
+}
+
+fn s6ym_parse_scalar(sp: u64, sn: u64, raw_start: u64, raw_end: u64) -> String {
+  let mut s: u64 = raw_start
+  let mut e: u64 = s6ym_strip_comment_end(sp, sn, raw_start, raw_end)
+  while s < e && s6ym_is_space(ptr_get8(sp, s, sn)) != 0i64 { s = s + 1u64 }
+  while e > s && s6ym_is_space(ptr_get8(sp, e - 1u64, sn)) != 0i64 { e = e - 1u64 }
+  if e <= s {
+    return r6_alloc(0u64)
+  }
+  let c0: i64 = ptr_get8(sp, s, sn)
+  let cl: i64 = ptr_get8(sp, e - 1u64, sn)
+  if c0 == 34i64 && cl == 34i64 && e - s >= 2u64 {
+    let is_s: u64 = s + 1u64
+    let is_e: u64 = e - 1u64
+    let mut out_len: u64 = 0u64
+    let mut i: u64 = is_s
+    while i < is_e {
+      if ptr_get8(sp, i, sn) == 92i64 && i + 1u64 < is_e {
+        out_len = out_len + 1u64
+        i = i + 2u64
+      } else {
+        out_len = out_len + 1u64
+        i = i + 1u64
+      }
+    }
+    let out: Handle = r6_alloc(out_len)
+    if out_len > 0u64 {
+      tether out as dp, dn {
+        let mut wp: u64 = 0u64
+        i = is_s
+        while i < is_e {
+          let ch: i64 = ptr_get8(sp, i, sn)
+          if ch == 92i64 && i + 1u64 < is_e {
+            let esc: i64 = ptr_get8(sp, i + 1u64, sn)
+            if esc == 110i64 { ptr_set8(dp, wp, dn, 10i64) }
+            else if esc == 116i64 { ptr_set8(dp, wp, dn, 9i64) }
+            else if esc == 114i64 { ptr_set8(dp, wp, dn, 13i64) }
+            else if esc == 34i64 { ptr_set8(dp, wp, dn, 34i64) }
+            else if esc == 92i64 { ptr_set8(dp, wp, dn, 92i64) }
+            else { ptr_set8(dp, wp, dn, esc) }
+            wp = wp + 1u64
+            i = i + 2u64
+          } else {
+            ptr_set8(dp, wp, dn, ch)
+            wp = wp + 1u64
+            i = i + 1u64
+          }
+        }
+      }
+    }
+    return out
+  }
+  if c0 == 39i64 && cl == 39i64 && e - s >= 2u64 {
+    let is_s: u64 = s + 1u64
+    let is_e: u64 = e - 1u64
+    let mut out_len: u64 = 0u64
+    let mut i: u64 = is_s
+    while i < is_e {
+      if ptr_get8(sp, i, sn) == 39i64 && i + 1u64 < is_e && ptr_get8(sp, i + 1u64, sn) == 39i64 {
+        out_len = out_len + 1u64
+        i = i + 2u64
+      } else {
+        out_len = out_len + 1u64
+        i = i + 1u64
+      }
+    }
+    let out: Handle = r6_alloc(out_len)
+    if out_len > 0u64 {
+      tether out as dp, dn {
+        let mut wp: u64 = 0u64
+        i = is_s
+        while i < is_e {
+          let ch: i64 = ptr_get8(sp, i, sn)
+          if ch == 39i64 && i + 1u64 < is_e && ptr_get8(sp, i + 1u64, sn) == 39i64 {
+            ptr_set8(dp, wp, dn, 39i64)
+            wp = wp + 1u64
+            i = i + 2u64
+          } else {
+            ptr_set8(dp, wp, dn, ch)
+            wp = wp + 1u64
+            i = i + 1u64
+          }
+        }
+      }
+    }
+    return out
+  }
+  return s6ym_slice(sp, sn, s, e)
+}
+
+// Finds unquoted key:value separator `:` (followed by space/tab/end-of-line) or returns -1.
+fn s6ym_find_colon(sp: u64, sn: u64, start: u64, end: u64) -> i64 {
+  let mut in_dq: i64 = 0i64
+  let mut in_sq: i64 = 0i64
+  let mut i: u64 = start
+  while i < end {
+    let c: i64 = ptr_get8(sp, i, sn)
+    if in_dq != 0i64 {
+      if c == 92i64 && i + 1u64 < end { i = i + 2u64 continue }
+      if c == 34i64 { in_dq = 0i64 }
+    } else if in_sq != 0i64 {
+      if c == 39i64 { in_sq = 0i64 }
+    } else {
+      if c == 34i64 { in_dq = 1i64 }
+      else if c == 39i64 { in_sq = 1i64 }
+      else if c == 58i64 {
+        if i + 1u64 >= end || s6ym_is_space(ptr_get8(sp, i + 1u64, sn)) != 0i64 {
+          return i64(i)
+        }
+      }
+    }
+    i = i + 1u64
+  }
+  return -1i64
+}
+
+// Document handle layout (64B = 8 x u64):
+//   [0]=kv_cnt, [1]=kv_cap, [2]=keys_h, [3]=vals_h,
+//   [4]=list_cnt, [5]=list_cap, [6]=list_keys_h, [7]=list_lens_h
+
+fn s6ym_doc_new() -> Handle {
+  let doc: Handle = r6_alloc(64u64)
+  r6_set64(doc, 0u64, 0i64)
+  r6_set64(doc, 1u64, 16i64)
+  r6_set64(doc, 2u64, i64(u64(r6_alloc(16u64 * 8u64))))
+  r6_set64(doc, 3u64, i64(u64(r6_alloc(16u64 * 8u64))))
+  r6_set64(doc, 4u64, 0i64)
+  r6_set64(doc, 5u64, 8i64)
+  r6_set64(doc, 6u64, i64(u64(r6_alloc(8u64 * 8u64))))
+  r6_set64(doc, 7u64, i64(u64(r6_alloc(8u64 * 8u64))))
+  return doc
+}
+
+fn s6ym_doc_put(doc: Handle, kh: Handle, vh: Handle) -> i64 {
+  let cnt: u64 = u64(r6_get64(doc, 0u64))
+  let mut cap: u64 = u64(r6_get64(doc, 1u64))
+  let mut keys: Handle = Handle(u64(r6_get64(doc, 2u64)))
+  let mut vals: Handle = Handle(u64(r6_get64(doc, 3u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    if r6_str_eq(Handle(u64(r6_get64(keys, i))), kh) != 0i64 {
+      r6_free(kh)
+      r6_free(Handle(u64(r6_get64(vals, i))))
+      r6_set64(vals, i, i64(u64(vh)))
+      return i64(cnt)
+    }
+    i = i + 1u64
+  }
+  if cnt >= cap {
+    cap = cap * 2u64
+    keys = r6_realloc(keys, cap * 8u64)
+    vals = r6_realloc(vals, cap * 8u64)
+    r6_set64(doc, 1u64, i64(cap))
+    r6_set64(doc, 2u64, i64(u64(keys)))
+    r6_set64(doc, 3u64, i64(u64(vals)))
+  }
+  r6_set64(keys, cnt, i64(u64(kh)))
+  r6_set64(vals, cnt, i64(u64(vh)))
+  r6_set64(doc, 0u64, i64(cnt + 1u64))
+  return i64(cnt + 1u64)
+}
+
+fn s6ym_doc_inc_list(doc: Handle, list_key: str) -> u64 {
+  let lcnt: u64 = u64(r6_get64(doc, 4u64))
+  let mut lcap: u64 = u64(r6_get64(doc, 5u64))
+  let mut lkeys: Handle = Handle(u64(r6_get64(doc, 6u64)))
+  let mut llens: Handle = Handle(u64(r6_get64(doc, 7u64)))
+  let mut i: u64 = 0u64
+  while i < lcnt {
+    if r6_str_eq(Handle(u64(r6_get64(lkeys, i))), list_key) != 0i64 {
+      let idx: u64 = u64(r6_get64(llens, i))
+      r6_set64(llens, i, i64(idx + 1u64))
+      return idx
+    }
+    i = i + 1u64
+  }
+  if lcnt >= lcap {
+    lcap = lcap * 2u64
+    lkeys = r6_realloc(lkeys, lcap * 8u64)
+    llens = r6_realloc(llens, lcap * 8u64)
+    r6_set64(doc, 5u64, i64(lcap))
+    r6_set64(doc, 6u64, i64(u64(lkeys)))
+    r6_set64(doc, 7u64, i64(u64(llens)))
+  }
+  r6_set64(lkeys, lcnt, i64(u64(s6ym_clone(list_key))))
+  r6_set64(llens, lcnt, 1i64)
+  r6_set64(doc, 4u64, i64(lcnt + 1u64))
+  return 0u64
+}
+
+fn s6ym_parse_flow_list(doc: Handle, full_key: str, sp: u64, sn: u64, fstart: u64, fend: u64) -> i64 {
+  let mut pos: u64 = fstart + 1u64
+  let limit: u64 = fend - 1u64
+  while pos < limit {
+    while pos < limit && s6ym_is_space(ptr_get8(sp, pos, sn)) != 0i64 { pos = pos + 1u64 }
+    if pos >= limit { break }
+    let item_s: u64 = pos
+    let mut in_dq: i64 = 0i64
+    let mut in_sq: i64 = 0i64
+    while pos < limit {
+      let c: i64 = ptr_get8(sp, pos, sn)
+      if in_dq != 0i64 {
+        if c == 92i64 && pos + 1u64 < limit { pos = pos + 2u64 continue }
+        if c == 34i64 { in_dq = 0i64 }
+      } else if in_sq != 0i64 {
+        if c == 39i64 { in_sq = 0i64 }
+      } else {
+        if c == 34i64 { in_dq = 1i64 }
+        else if c == 39i64 { in_sq = 1i64 }
+        else if c == 44i64 { break }
+      }
+      pos = pos + 1u64
+    }
+    let idx: u64 = s6ym_doc_inc_list(doc, full_key)
+    let idx_s: String = s6ym_u64_to_str(idx)
+    let item_key: String = s6ym_join_dot(full_key, idx_s)
+    r6_free(idx_s)
+    let item_val: String = s6ym_parse_scalar(sp, sn, item_s, pos)
+    s6ym_doc_put(doc, item_key, item_val)
+    if pos < limit && ptr_get8(sp, pos, sn) == 44i64 { pos = pos + 1u64 }
+  }
+  return 0i64
+}
+
+// Parses an indented YAML-subset document into an owned handle (release via yaml_free).
+export fn yaml_parse(src: str) -> Handle {
+  let doc: Handle = s6ym_doc_new()
+  let slen: u64 = r6_len(src)
+  if slen == 0u64 {
+    return doc
+  }
+
+  let stk_indent: Handle = r6_alloc(S6YM_MAX_DEPTH * 8u64)
+  let stk_prefix: Handle = r6_alloc(S6YM_MAX_DEPTH * 8u64)
+  let mut sp_top: u64 = 0u64
+
+  tether src as sp, sn {
+    let mut pos: u64 = 0u64
+    while pos < sn {
+      let line_s: u64 = pos
+      while pos < sn && ptr_get8(sp, pos, sn) != 10i64 {
+        pos = pos + 1u64
+      }
+      let mut line_e: u64 = pos
+      if line_e > line_s && ptr_get8(sp, line_e - 1u64, sn) == 13i64 {
+        line_e = line_e - 1u64
+      }
+      if pos < sn && ptr_get8(sp, pos, sn) == 10i64 {
+        pos = pos + 1u64
+      }
+
+      // Measure leading indentation
+      let mut cur: u64 = line_s
+      let mut indent: i64 = 0i64
+      while cur < line_e {
+        let ch: i64 = ptr_get8(sp, cur, sn)
+        if ch == 32i64 { indent = indent + 1i64 cur = cur + 1u64 }
+        else if ch == 9i64 { indent = indent + 2i64 cur = cur + 1u64 }
+        else { break }
+      }
+      if cur >= line_e || ptr_get8(sp, cur, sn) == 35i64 {
+        continue
+      }
+      // Skip YAML document start/end markers `---` / `...`
+      if indent == 0i64 && line_e - cur == 3u64 {
+        let c0: i64 = ptr_get8(sp, cur, sn)
+        let c1: i64 = ptr_get8(sp, cur + 1u64, sn)
+        let c2: i64 = ptr_get8(sp, cur + 2u64, sn)
+        if (c0 == 45i64 && c1 == 45i64 && c2 == 45i64) || (c0 == 46i64 && c1 == 46i64 && c2 == 46i64) {
+          continue
+        }
+      }
+
+      // Check for sequence item `- ` (or bare `-`)
+      let is_seq: i64 = if ptr_get8(sp, cur, sn) == 45i64 && (cur + 1u64 == line_e || s6ym_is_space(ptr_get8(sp, cur + 1u64, sn)) != 0i64) { 1i64 } else { 0i64 }
+
+      // Pop frames strictly deeper than current indent (or equal indent for non-seq siblings)
+      while sp_top > 0u64 {
+        let top_ind: i64 = r6_get64(stk_indent, sp_top - 1u64)
+        if top_ind > indent || (top_ind == indent && is_seq == 0i64) {
+          r6_free(Handle(u64(r6_get64(stk_prefix, sp_top - 1u64))))
+          sp_top = sp_top - 1u64
+        } else {
+          break
+        }
+      }
+
+      let cur_prefix: Handle = if sp_top > 0u64 { Handle(u64(r6_get64(stk_prefix, sp_top - 1u64))) } else { Handle(0u64) }
+
+      if is_seq != 0i64 {
+        let list_base: String = if u64(cur_prefix) != 0u64 { s6ym_clone(cur_prefix) } else { r6_alloc(0u64) }
+        let idx: u64 = s6ym_doc_inc_list(doc, list_base)
+        let idx_s: String = s6ym_u64_to_str(idx)
+        let item_key: String = s6ym_join_dot(list_base, idx_s)
+        r6_free(idx_s)
+        r6_free(list_base)
+
+        let mut after_dash: u64 = cur + 1u64
+        while after_dash < line_e && s6ym_is_space(ptr_get8(sp, after_dash, sn)) != 0i64 {
+          after_dash = after_dash + 1u64
+        }
+        let eff_end: u64 = s6ym_strip_comment_end(sp, sn, after_dash, line_e)
+        let colon_i: i64 = s6ym_find_colon(sp, sn, after_dash, eff_end)
+        if colon_i >= 0i64 {
+          // Sequence item starting an inline map: `- key: val`
+          let k_raw: String = s6ym_parse_scalar(sp, sn, after_dash, u64(colon_i))
+          let full_k: String = s6ym_join_dot(item_key, k_raw)
+          r6_free(k_raw)
+          let mut vs: u64 = u64(colon_i) + 1u64
+          let mut ve: u64 = eff_end
+          while vs < ve && s6ym_is_space(ptr_get8(sp, vs, sn)) != 0i64 { vs = vs + 1u64 }
+          while ve > vs && s6ym_is_space(ptr_get8(sp, ve - 1u64, sn)) != 0i64 { ve = ve - 1u64 }
+          if vs < ve {
+            let val_s: String = s6ym_parse_scalar(sp, sn, vs, ve)
+            s6ym_doc_put(doc, full_k, val_s)
+          } else {
+            r6_free(full_k)
+          }
+          if sp_top < S6YM_MAX_DEPTH {
+            r6_set64(stk_indent, sp_top, indent + 1i64)
+            r6_set64(stk_prefix, sp_top, i64(u64(item_key)))
+            sp_top = sp_top + 1u64
+          } else {
+            r6_free(item_key)
+          }
+        } else if after_dash < eff_end {
+          let val_s: String = s6ym_parse_scalar(sp, sn, after_dash, eff_end)
+          s6ym_doc_put(doc, item_key, val_s)
+        } else if sp_top < S6YM_MAX_DEPTH {
+          r6_set64(stk_indent, sp_top, indent + 1i64)
+          r6_set64(stk_prefix, sp_top, i64(u64(item_key)))
+          sp_top = sp_top + 1u64
+        } else {
+          r6_free(item_key)
+        }
+      } else {
+        let eff_end: u64 = s6ym_strip_comment_end(sp, sn, cur, line_e)
+        let colon_i: i64 = s6ym_find_colon(sp, sn, cur, eff_end)
+        if colon_i >= 0i64 {
+          let k_part: String = s6ym_parse_scalar(sp, sn, cur, u64(colon_i))
+          let full_k: String = if u64(cur_prefix) != 0u64 { s6ym_join_dot(cur_prefix, k_part) } else { s6ym_clone(k_part) }
+          r6_free(k_part)
+
+          let mut vs: u64 = u64(colon_i) + 1u64
+          let mut ve: u64 = eff_end
+          while vs < ve && s6ym_is_space(ptr_get8(sp, vs, sn)) != 0i64 { vs = vs + 1u64 }
+          while ve > vs && s6ym_is_space(ptr_get8(sp, ve - 1u64, sn)) != 0i64 { ve = ve - 1u64 }
+          if vs >= ve {
+            // Nested block mapping or sequence header
+            if sp_top < S6YM_MAX_DEPTH {
+              r6_set64(stk_indent, sp_top, indent)
+              r6_set64(stk_prefix, sp_top, i64(u64(full_k)))
+              sp_top = sp_top + 1u64
+            } else {
+              r6_free(full_k)
+            }
+          } else if ptr_get8(sp, vs, sn) == 91i64 && ptr_get8(sp, ve - 1u64, sn) == 93i64 {
+            // Inline flow list: `key: [a, b, c]`
+            s6ym_parse_flow_list(doc, full_k, sp, sn, vs, ve)
+            r6_free(full_k)
+          } else {
+            let val_s: String = s6ym_parse_scalar(sp, sn, vs, ve)
+            s6ym_doc_put(doc, full_k, val_s)
+          }
+        }
+      }
+    }
+  }
+
+  while sp_top > 0u64 {
+    sp_top = sp_top - 1u64
+    r6_free(Handle(u64(r6_get64(stk_prefix, sp_top))))
+  }
+  r6_free(stk_prefix)
+  r6_free(stk_indent)
+  return doc
+}
+
+// Frees a parsed YAML document and all owned strings.
+export fn yaml_free(doc: Handle) -> i64 {
+  let cnt: u64 = u64(r6_get64(doc, 0u64))
+  let keys: Handle = Handle(u64(r6_get64(doc, 2u64)))
+  let vals: Handle = Handle(u64(r6_get64(doc, 3u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    r6_free(Handle(u64(r6_get64(keys, i))))
+    r6_free(Handle(u64(r6_get64(vals, i))))
+    i = i + 1u64
+  }
+  r6_free(keys)
+  r6_free(vals)
+
+  let lcnt: u64 = u64(r6_get64(doc, 4u64))
+  let lkeys: Handle = Handle(u64(r6_get64(doc, 6u64)))
+  let llens: Handle = Handle(u64(r6_get64(doc, 7u64)))
+  i = 0u64
+  while i < lcnt {
+    r6_free(Handle(u64(r6_get64(lkeys, i))))
+    i = i + 1u64
+  }
+  r6_free(lkeys)
+  r6_free(llens)
+  return r6_free(doc)
+}
+
+// Returns total number of scalar entries in `doc`.
+export fn yaml_count(doc: Handle) -> i64 {
+  return r6_get64(doc, 0u64)
+}
+
+fn s6ym_find_val_borrowed(doc: Handle, key: str) -> Handle {
+  let cnt: u64 = u64(r6_get64(doc, 0u64))
+  let keys: Handle = Handle(u64(r6_get64(doc, 2u64)))
+  let vals: Handle = Handle(u64(r6_get64(doc, 3u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    if r6_str_eq(Handle(u64(r6_get64(keys, i))), key) != 0i64 {
+      return Handle(u64(r6_get64(vals, i)))
+    }
+    i = i + 1u64
+  }
+  return Handle(0u64)
+}
+
+// Returns 1 if dotted `key` exists in `doc`, else 0.
+export fn yaml_has(doc: Handle, key: str) -> i64 {
+  if u64(s6ym_find_val_borrowed(doc, key)) != 0u64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+// Returns a newly allocated String value for dotted `key`, or Handle(0u64) if absent.
+export fn yaml_get_str(doc: Handle, key: str) -> String {
+  let v: Handle = s6ym_find_val_borrowed(doc, key)
+  if u64(v) == 0u64 {
+    return Handle(0u64)
+  }
+  return s6ym_clone(v)
+}
+
+// Parses dotted `key` as a signed 64-bit integer (decimal or `0x` hex), or returns `default_val`.
+export fn yaml_get_i64(doc: Handle, key: str, default_val: i64) -> i64 {
+  let v: Handle = s6ym_find_val_borrowed(doc, key)
+  if u64(v) == 0u64 {
+    return default_val
+  }
+  let vlen: u64 = r6_len(v)
+  if vlen == 0u64 {
+    return default_val
+  }
+  let mut neg: i64 = 0i64
+  let mut ok: i64 = 1i64
+  let mut acc: u64 = 0u64
+  tether v as vp, vn {
+    let mut i: u64 = 0u64
+    let c0: i64 = ptr_get8(vp, 0u64, vn)
+    if c0 == 45i64 { neg = 1i64 i = 1u64 }
+    else if c0 == 43i64 { i = 1u64 }
+    if i >= vn {
+      ok = 0i64
+    } else if vn - i >= 2u64 && ptr_get8(vp, i, vn) == 48i64 && (ptr_get8(vp, i + 1u64, vn) == 120i64 || ptr_get8(vp, i + 1u64, vn) == 88i64) {
+      i = i + 2u64
+      if i >= vn { ok = 0i64 }
+      let limit: u64 = if neg != 0i64 { 9223372036854775808u64 } else { 9223372036854775807u64 }
+      while i < vn {
+        let ch: i64 = ptr_get8(vp, i, vn)
+        let mut hv: i64 = -1i64
+        if ch >= 48i64 && ch <= 57i64 { hv = ch - 48i64 }
+        else if ch >= 65i64 && ch <= 70i64 { hv = ch - 55i64 }
+        else if ch >= 97i64 && ch <= 102i64 { hv = ch - 87i64 }
+        if hv < 0i64 || acc > (limit - u64(hv)) / 16u64 {
+          ok = 0i64
+          break
+        }
+        acc = acc * 16u64 + u64(hv)
+        i = i + 1u64
+      }
+    } else {
+      let limit: u64 = if neg != 0i64 { 9223372036854775808u64 } else { 9223372036854775807u64 }
+      while i < vn {
+        let ch: i64 = ptr_get8(vp, i, vn)
+        if ch < 48i64 || ch > 57i64 {
+          ok = 0i64
+          break
+        }
+        let d: u64 = u64(ch - 48i64)
+        if acc > (limit - d) / 10u64 {
+          ok = 0i64
+          break
+        }
+        acc = acc * 10u64 + d
+        i = i + 1u64
+      }
+    }
+  }
+  if ok == 0i64 {
+    return default_val
+  }
+  if neg != 0i64 {
+    if acc == 9223372036854775808u64 { return i64(0x8000000000000000u64) }
+    return -i64(acc)
+  }
+  return i64(acc)
+}
+
+fn s6ym_lower_ch(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c + 32i64 }
+  return c
+}
+
+// Parses dotted `key` as a YAML boolean (true/yes/on -> 1, false/no/off -> 0, case-insensitive),
+// or returns `default_val` if absent or non-boolean.
+export fn yaml_get_bool(doc: Handle, key: str, default_val: i64) -> i64 {
+  let v: Handle = s6ym_find_val_borrowed(doc, key)
+  if u64(v) == 0u64 {
+    return default_val
+  }
+  let vlen: u64 = r6_len(v)
+  if vlen == 0u64 {
+    return default_val
+  }
+  tether v as vp, vn {
+    if vn == 4u64 {
+      if s6ym_lower_ch(ptr_get8(vp, 0u64, vn)) == 116i64 && s6ym_lower_ch(ptr_get8(vp, 1u64, vn)) == 114i64 && s6ym_lower_ch(ptr_get8(vp, 2u64, vn)) == 117i64 && s6ym_lower_ch(ptr_get8(vp, 3u64, vn)) == 101i64 {
+        return 1i64
+      }
+    } else if vn == 5u64 {
+      if s6ym_lower_ch(ptr_get8(vp, 0u64, vn)) == 102i64 && s6ym_lower_ch(ptr_get8(vp, 1u64, vn)) == 97i64 && s6ym_lower_ch(ptr_get8(vp, 2u64, vn)) == 108i64 && s6ym_lower_ch(ptr_get8(vp, 3u64, vn)) == 115i64 && s6ym_lower_ch(ptr_get8(vp, 4u64, vn)) == 101i64 {
+        return 0i64
+      }
+    } else if vn == 3u64 {
+      let c0: i64 = s6ym_lower_ch(ptr_get8(vp, 0u64, vn))
+      let c1: i64 = s6ym_lower_ch(ptr_get8(vp, 1u64, vn))
+      let c2: i64 = s6ym_lower_ch(ptr_get8(vp, 2u64, vn))
+      if c0 == 121i64 && c1 == 101i64 && c2 == 115i64 { return 1i64 }
+      if c0 == 111i64 && c1 == 102i64 && c2 == 102i64 { return 0i64 }
+    } else if vn == 2u64 {
+      let c0: i64 = s6ym_lower_ch(ptr_get8(vp, 0u64, vn))
+      let c1: i64 = s6ym_lower_ch(ptr_get8(vp, 1u64, vn))
+      if c0 == 111i64 && c1 == 110i64 { return 1i64 }
+      if c0 == 110i64 && c1 == 111i64 { return 0i64 }
+    }
+  }
+  return default_val
+}
+
+// Returns the number of sequence items stored under dotted `key` (or 0 if absent).
+export fn yaml_list_len(doc: Handle, key: str) -> i64 {
+  let lcnt: u64 = u64(r6_get64(doc, 4u64))
+  let lkeys: Handle = Handle(u64(r6_get64(doc, 6u64)))
+  let llens: Handle = Handle(u64(r6_get64(doc, 7u64)))
+  let mut i: u64 = 0u64
+  while i < lcnt {
+    if r6_str_eq(Handle(u64(r6_get64(lkeys, i))), key) != 0i64 {
+      return r6_get64(llens, i)
+    }
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+// Returns the `idx`-th (0-based) scalar item of sequence `key`, or Handle(0u64) if out of range.
+export fn yaml_list_get(doc: Handle, key: str, idx: i64) -> String {
+  if idx < 0i64 {
+    return Handle(0u64)
+  }
+  let idx_s: String = s6ym_u64_to_str(u64(idx))
+  let full_k: String = s6ym_join_dot(key, idx_s)
+  r6_free(idx_s)
+  let res: String = yaml_get_str(doc, full_k)
+  r6_free(full_k)
+  return res
+}

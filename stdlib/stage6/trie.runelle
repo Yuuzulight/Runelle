@@ -1,0 +1,320 @@
+// Runelle Stage-6d Standard Library: Compact Byte Prefix Trie & Deterministic Finite-State Machine
+module s6_trie
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// ============================================================================
+// Prefix Trie (First-Child / Next-Sibling Flat Pool; 6 x i64 = 48 bytes/node)
+// Header (24 bytes): [0]=node_cnt, [1]=node_cap, [2]=nodes_h
+// Node `u` at word offset `u * 6`:
+//   [0]=edge_byte (-1 for root), [1]=first_child (-1), [2]=next_sib (-1),
+//   [3]=parent (-1), [4]=is_terminal (0/1), [5]=sub_cnt (distinct keys in subtree)
+// ============================================================================
+
+export fn trie_new() -> Handle {
+  let cap: i64 = 32i64
+  let t: Handle = r6_alloc(24u64)
+  let nodes: Handle = r6_alloc(u64(cap) * 48u64)
+  r6_set64(nodes, 0u64, -1i64)
+  r6_set64(nodes, 1u64, -1i64)
+  r6_set64(nodes, 2u64, -1i64)
+  r6_set64(nodes, 3u64, -1i64)
+  r6_set64(nodes, 4u64, 0i64)
+  r6_set64(nodes, 5u64, 0i64)
+  r6_set64(t, 0u64, 1i64)
+  r6_set64(t, 1u64, cap)
+  r6_set64(t, 2u64, i64(u64(nodes)))
+  return t
+}
+
+export fn trie_free(t: Handle) -> i64 {
+  r6_free(Handle(u64(r6_get64(t, 2u64))))
+  return r6_free(t)
+}
+
+fn _s6tr_find_child(nodes: Handle, u: i64, b: i64) -> i64 {
+  let mut c: i64 = r6_get64(nodes, u64(u * 6i64 + 1i64))
+  while c >= 0i64 {
+    if r6_get64(nodes, u64(c * 6i64)) == b {
+      return c
+    }
+    c = r6_get64(nodes, u64(c * 6i64 + 2i64))
+  }
+  return -1i64
+}
+
+fn _s6tr_alloc_node(t: Handle, parent: i64, b: i64) -> i64 {
+  let cnt: i64 = r6_get64(t, 0u64)
+  let mut cap: i64 = r6_get64(t, 1u64)
+  let mut nodes: Handle = Handle(u64(r6_get64(t, 2u64)))
+  if cnt >= cap {
+    cap = cap * 2i64
+    nodes = r6_realloc(nodes, u64(cap) * 48u64)
+    r6_set64(t, 1u64, cap)
+    r6_set64(t, 2u64, i64(u64(nodes)))
+  }
+  let old_first: i64 = r6_get64(nodes, u64(parent * 6i64 + 1i64))
+  let base: u64 = u64(cnt * 6i64)
+  r6_set64(nodes, base, b)
+  r6_set64(nodes, base + 1u64, -1i64)
+  r6_set64(nodes, base + 2u64, old_first)
+  r6_set64(nodes, base + 3u64, parent)
+  r6_set64(nodes, base + 4u64, 0i64)
+  r6_set64(nodes, base + 5u64, 0i64)
+  r6_set64(nodes, u64(parent * 6i64 + 1i64), cnt)
+  r6_set64(t, 0u64, cnt + 1i64)
+  return cnt
+}
+
+// Insert key into trie. Returns 1 if newly inserted, 0 if key already existed.
+export fn trie_insert(t: Handle, key: str) -> i64 {
+  let n: u64 = r6_len(key)
+  let mut cur: i64 = 0i64
+  let mut i: u64 = 0u64
+  while i < n {
+    let b: i64 = r6_get8(key, i)
+    let nodes: Handle = Handle(u64(r6_get64(t, 2u64)))
+    let nxt: i64 = _s6tr_find_child(nodes, cur, b)
+    if nxt >= 0i64 {
+      cur = nxt
+    } else {
+      cur = _s6tr_alloc_node(t, cur, b)
+    }
+    i = i + 1u64
+  }
+  let nodes_final: Handle = Handle(u64(r6_get64(t, 2u64)))
+  if r6_get64(nodes_final, u64(cur * 6i64 + 4i64)) != 0i64 {
+    return 0i64
+  }
+  r6_set64(nodes_final, u64(cur * 6i64 + 4i64), 1i64)
+  let mut p: i64 = cur
+  while p >= 0i64 {
+    let sc_idx: u64 = u64(p * 6i64 + 5i64)
+    r6_set64(nodes_final, sc_idx, r6_get64(nodes_final, sc_idx) + 1i64)
+    p = r6_get64(nodes_final, u64(p * 6i64 + 3i64))
+  }
+  return 1i64
+}
+
+export fn trie_has(t: Handle, key: str) -> i64 {
+  let nodes: Handle = Handle(u64(r6_get64(t, 2u64)))
+  let mut cur: i64 = 0i64
+  tether key as pk, nk {
+    tether nodes as pn, bn {
+      let cn: u64 = bn / 8u64
+      let mut i: u64 = 0u64
+      while i < nk {
+        let b: i64 = ptr_get8(pk, i, nk)
+        let mut c: i64 = ptr_get64(pn, u64(cur * 6i64 + 1i64), cn)
+        let mut found: i64 = -1i64
+        while c >= 0i64 {
+          if ptr_get64(pn, u64(c * 6i64), cn) == b {
+            found = c
+            break
+          }
+          c = ptr_get64(pn, u64(c * 6i64 + 2i64), cn)
+        }
+        if found < 0i64 {
+          return 0i64
+        }
+        cur = found
+        i = i + 1u64
+      }
+      if ptr_get64(pn, u64(cur * 6i64 + 4i64), cn) != 0i64 {
+        return 1i64
+      }
+    }
+  }
+  return 0i64
+}
+
+// Count distinct stored keys starting with `prefix`.
+export fn trie_count_prefix(t: Handle, prefix: str) -> i64 {
+  let nodes: Handle = Handle(u64(r6_get64(t, 2u64)))
+  let mut cur: i64 = 0i64
+  let mut ans: i64 = 0i64
+  tether prefix as pk, nk {
+    tether nodes as pn, bn {
+      let cn: u64 = bn / 8u64
+      let mut i: u64 = 0u64
+      while i < nk {
+        let b: i64 = ptr_get8(pk, i, nk)
+        let mut c: i64 = ptr_get64(pn, u64(cur * 6i64 + 1i64), cn)
+        let mut found: i64 = -1i64
+        while c >= 0i64 {
+          if ptr_get64(pn, u64(c * 6i64), cn) == b {
+            found = c
+            break
+          }
+          c = ptr_get64(pn, u64(c * 6i64 + 2i64), cn)
+        }
+        if found < 0i64 {
+          return 0i64
+        }
+        cur = found
+        i = i + 1u64
+      }
+      ans = ptr_get64(pn, u64(cur * 6i64 + 5i64), cn)
+    }
+  }
+  return ans
+}
+
+// Return byte length of the longest stored complete key that is a prefix of `text` (0 if none).
+export fn trie_longest_prefix_len(t: Handle, text: str) -> i64 {
+  let nodes: Handle = Handle(u64(r6_get64(t, 2u64)))
+  let mut best: i64 = 0i64
+  tether text as pt, nt {
+    tether nodes as pn, bn {
+      let cn: u64 = bn / 8u64
+      let mut cur: i64 = 0i64
+      let mut i: u64 = 0u64
+      while i < nt {
+        let b: i64 = ptr_get8(pt, i, nt)
+        let mut c: i64 = ptr_get64(pn, u64(cur * 6i64 + 1i64), cn)
+        let mut found: i64 = -1i64
+        while c >= 0i64 {
+          if ptr_get64(pn, u64(c * 6i64), cn) == b {
+            found = c
+            break
+          }
+          c = ptr_get64(pn, u64(c * 6i64 + 2i64), cn)
+        }
+        if found < 0i64 {
+          break
+        }
+        cur = found
+        i = i + 1u64
+        if ptr_get64(pn, u64(cur * 6i64 + 4i64), cn) != 0i64 {
+          best = i64(i)
+        }
+      }
+    }
+  }
+  return best
+}
+
+// ============================================================================
+// Deterministic Finite-State Table Machine (DFA / FSM)
+// Header (40 bytes): [0]=num_states, [1]=alpha, [2]=start_state, [3]=trans_h, [4]=accept_h
+// ============================================================================
+
+export fn fsm_new(num_states: i64, alpha: i64, start_state: i64) -> Handle {
+  geis num_states > 0i64 && alpha > 0i64 && alpha <= 256i64
+  geis start_state >= 0i64 && start_state < num_states
+  let f: Handle = r6_alloc(40u64)
+  let total: i64 = num_states * alpha
+  let trans: Handle = r6_alloc(u64(total) * 8u64)
+  let accept: Handle = r6_alloc(u64(num_states))
+  tether trans as pt, bt {
+    let ct: u64 = bt / 8u64
+    let tu: u64 = u64(total)
+    let mut i: u64 = 0u64
+    while i < tu {
+      ptr_set64(pt, i, ct, -1i64)
+      i = i + 1u64
+    }
+  }
+  r6_set64(f, 0u64, num_states)
+  r6_set64(f, 1u64, alpha)
+  r6_set64(f, 2u64, start_state)
+  r6_set64(f, 3u64, i64(u64(trans)))
+  r6_set64(f, 4u64, i64(u64(accept)))
+  return f
+}
+
+export fn fsm_free(f: Handle) -> i64 {
+  r6_free(Handle(u64(r6_get64(f, 3u64))))
+  r6_free(Handle(u64(r6_get64(f, 4u64))))
+  return r6_free(f)
+}
+
+export fn fsm_set_trans(f: Handle, state: i64, sym: i64, next_state: i64) -> i64 {
+  let ns: i64 = r6_get64(f, 0u64)
+  let alpha: i64 = r6_get64(f, 1u64)
+  geis state >= 0i64 && state < ns && sym >= 0i64 && sym < alpha
+  geis next_state >= -1i64 && next_state < ns
+  let trans: Handle = Handle(u64(r6_get64(f, 3u64)))
+  return r6_set64(trans, u64(state * alpha + sym), next_state)
+}
+
+export fn fsm_set_trans_range(f: Handle, state: i64, lo_sym: i64, hi_sym: i64, next_state: i64) -> i64 {
+  let ns: i64 = r6_get64(f, 0u64)
+  let alpha: i64 = r6_get64(f, 1u64)
+  geis state >= 0i64 && state < ns && lo_sym >= 0i64 && lo_sym <= hi_sym && hi_sym < alpha
+  geis next_state >= -1i64 && next_state < ns
+  let trans: Handle = Handle(u64(r6_get64(f, 3u64)))
+  tether trans as pt, bt {
+    let ct: u64 = bt / 8u64
+    let base: i64 = state * alpha
+    let mut s: i64 = lo_sym
+    while s <= hi_sym {
+      ptr_set64(pt, u64(base + s), ct, next_state)
+      s = s + 1i64
+    }
+  }
+  return 0i64
+}
+
+export fn fsm_set_accept(f: Handle, state: i64, is_accept: i64) -> i64 {
+  let ns: i64 = r6_get64(f, 0u64)
+  geis state >= 0i64 && state < ns
+  let accept: Handle = Handle(u64(r6_get64(f, 4u64)))
+  return r6_set8(accept, u64(state), if is_accept != 0i64 { 1i64 } else { 0i64 })
+}
+
+export fn fsm_is_accepting(f: Handle, state: i64) -> i64 {
+  let ns: i64 = r6_get64(f, 0u64)
+  if state < 0i64 || state >= ns {
+    return 0i64
+  }
+  let accept: Handle = Handle(u64(r6_get64(f, 4u64)))
+  return r6_get8(accept, u64(state))
+}
+
+export fn fsm_step(f: Handle, state: i64, sym: i64) -> i64 {
+  let ns: i64 = r6_get64(f, 0u64)
+  let alpha: i64 = r6_get64(f, 1u64)
+  if state < 0i64 || state >= ns || sym < 0i64 || sym >= alpha {
+    return -1i64
+  }
+  let trans: Handle = Handle(u64(r6_get64(f, 3u64)))
+  return r6_get64(trans, u64(state * alpha + sym))
+}
+
+// Run FSM from start_state across all bytes in `input`. Returns final state or -1 on dead transition.
+export fn fsm_run_bytes(f: Handle, input: Handle) -> i64 {
+  let alpha: i64 = r6_get64(f, 1u64)
+  let mut st: i64 = r6_get64(f, 2u64)
+  let trans: Handle = Handle(u64(r6_get64(f, 3u64)))
+  tether input as pi, ni {
+    tether trans as pt, bt {
+      let ct: u64 = bt / 8u64
+      let mut i: u64 = 0u64
+      while i < ni {
+        let sym: i64 = ptr_get8(pi, i, ni)
+        if sym >= alpha {
+          return -1i64
+        }
+        st = ptr_get64(pt, u64(st * alpha + sym), ct)
+        if st < 0i64 {
+          return -1i64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return st
+}
+
+export fn fsm_accepts_bytes(f: Handle, input: Handle) -> i64 {
+  let final_st: i64 = fsm_run_bytes(f, input)
+  return fsm_is_accepting(f, final_st)
+}

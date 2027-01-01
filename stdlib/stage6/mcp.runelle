@@ -1,0 +1,657 @@
+module s6_mcp
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// ---------------------------------------------------------------------------
+// Capability-Scoped Policy & Budget Service (Standard `service`/`provide`
+// and Spell `foundation`/`channel` compatible)
+// ---------------------------------------------------------------------------
+
+export service McpPolicy {
+  fn allow_tool(tool_name: Handle) -> i64
+  fn consume_budget(cost: i64) -> i64
+}
+
+export fn mcp_policy_allow_all(tool_name: Handle) -> i64 {
+  let _unused: u64 = u64(tool_name)
+  return 1i64
+}
+
+export fn mcp_policy_deny_all(tool_name: Handle) -> i64 {
+  let _unused: u64 = u64(tool_name)
+  return 0i64
+}
+
+export fn mcp_budget_unlimited(cost: i64) -> i64 {
+  let _unused: i64 = cost
+  return 1i64
+}
+
+// ---------------------------------------------------------------------------
+// Internal Byte Buffer & JSON Helpers (zero handle leaks)
+// ---------------------------------------------------------------------------
+
+fn mcp_priv_buf_new(init_cap: i64) -> Handle {
+  let cap: i64 = if init_cap < 32i64 { 32i64 } else { init_cap }
+  let b: Handle = r6_alloc(24u64)
+  let d: Handle = r6_alloc(u64(cap))
+  r6_set64(b, 0u64, i64(u64(d)))
+  r6_set64(b, 1u64, 0i64)
+  r6_set64(b, 2u64, cap)
+  return b
+}
+
+fn mcp_priv_buf_ensure(b: Handle, extra: i64) -> i64 {
+  let cur: i64 = r6_get64(b, 1u64)
+  let mut cap: i64 = r6_get64(b, 2u64)
+  let need: i64 = cur + extra
+  if need <= cap { return 0i64 }
+  while cap < need { cap = cap * 2i64 }
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let nd: Handle = r6_realloc(d, u64(cap))
+  r6_set64(b, 0u64, i64(u64(nd)))
+  r6_set64(b, 2u64, cap)
+  return 0i64
+}
+
+fn mcp_priv_buf_push(b: Handle, ch: i64) -> i64 {
+  mcp_priv_buf_ensure(b, 1i64)
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_set8(d, u64(cur), ch & 255i64)
+  r6_set64(b, 1u64, cur + 1i64)
+  return 0i64
+}
+
+fn mcp_priv_buf_append_slice(b: Handle, src: Handle, start: i64, count: i64) -> i64 {
+  if count <= 0i64 { return 0i64 }
+  mcp_priv_buf_ensure(b, count)
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  tether src as sp, sn {
+    tether d as dp, dn {
+      let mut i: i64 = 0i64
+      while i < count {
+        ptr_set8(dp, u64(cur + i), dn, ptr_get8(sp, u64(start + i), sn))
+        i = i + 1i64
+      }
+    }
+  }
+  r6_set64(b, 1u64, cur + count)
+  return 0i64
+}
+
+fn mcp_priv_buf_append_h(b: Handle, src: Handle) -> i64 {
+  if u64(src) == 0u64 { return 0i64 }
+  return mcp_priv_buf_append_slice(b, src, 0i64, i64(r6_len(src)))
+}
+
+fn mcp_priv_buf_append_lit(b: Handle, lit: Handle) -> i64 {
+  mcp_priv_buf_append_h(b, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn mcp_priv_buf_append_json_str(b: Handle, s: Handle) -> i64 {
+  mcp_priv_buf_push(b, 34i64)
+  if u64(s) != 0u64 {
+    let n: i64 = i64(r6_len(s))
+    let mut i: i64 = 0i64
+    while i < n {
+      let c: i64 = r6_get8(s, u64(i))
+      if c == 34i64 {
+        mcp_priv_buf_push(b, 92i64)
+        mcp_priv_buf_push(b, 34i64)
+      } else if c == 92i64 {
+        mcp_priv_buf_push(b, 92i64)
+        mcp_priv_buf_push(b, 92i64)
+      } else if c == 10i64 {
+        mcp_priv_buf_push(b, 92i64)
+        mcp_priv_buf_push(b, 110i64)
+      } else if c == 13i64 {
+        mcp_priv_buf_push(b, 92i64)
+        mcp_priv_buf_push(b, 114i64)
+      } else if c == 9i64 {
+        mcp_priv_buf_push(b, 92i64)
+        mcp_priv_buf_push(b, 116i64)
+      } else {
+        mcp_priv_buf_push(b, c)
+      }
+      i = i + 1i64
+    }
+  }
+  mcp_priv_buf_push(b, 34i64)
+  return 0i64
+}
+
+fn mcp_priv_buf_append_i64(b: Handle, val: i64) -> i64 {
+  if val == 0i64 { return mcp_priv_buf_push(b, 48i64) }
+  let mut uv: u64 = 0u64
+  if val < 0i64 {
+    mcp_priv_buf_push(b, 45i64)
+    uv = 0u64 - u64(val)
+  } else {
+    uv = u64(val)
+  }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut cnt: i64 = 0i64
+  while uv > 0u64 {
+    let dig: i64 = i64(uv % 10u64)
+    r6_set8(tmp, u64(cnt), 48i64 + dig)
+    cnt = cnt + 1i64
+    uv = uv / 10u64
+  }
+  let mut i: i64 = cnt - 1i64
+  while i >= 0i64 {
+    mcp_priv_buf_push(b, r6_get8(tmp, u64(i)))
+    i = i - 1i64
+  }
+  r6_free(tmp)
+  return 0i64
+}
+
+fn mcp_priv_buf_finish(b: Handle) -> Handle {
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let out: Handle = r6_realloc(d, u64(cur))
+  r6_free(b)
+  return out
+}
+
+fn mcp_priv_clone(src: Handle) -> Handle {
+  if u64(src) == 0u64 { return r6_alloc(0u64) }
+  let n: u64 = r6_len(src)
+  let out: Handle = r6_alloc(n)
+  if n == 0u64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < n {
+        ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+fn mcp_priv_slice(src: Handle, s0: i64, s1: i64) -> Handle {
+  let cnt: i64 = if s1 > s0 { s1 - s0 } else { 0i64 }
+  let out: Handle = r6_alloc(u64(cnt))
+  if cnt == 0i64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: i64 = 0i64
+      while i < cnt {
+        ptr_set8(dp, u64(i), dn, ptr_get8(sp, u64(s0 + i), sn))
+        i = i + 1i64
+      }
+    }
+  }
+  return out
+}
+
+fn mcp_priv_h_eq(a: Handle, b: Handle) -> i64 {
+  if u64(a) == 0u64 || u64(b) == 0u64 { return 0i64 }
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  if la != lb { return 0i64 }
+  if la == 0u64 { return 1i64 }
+  let mut eq: i64 = 1i64
+  tether a as ap, an {
+    tether b as bp, bn {
+      let mut i: u64 = 0u64
+      while i < an {
+        if ptr_get8(ap, i, an) != ptr_get8(bp, i, bn) {
+          eq = 0i64
+          break
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return eq
+}
+
+fn mcp_priv_h_eq_lit(a: Handle, lit: Handle) -> i64 {
+  let eq: i64 = mcp_priv_h_eq(a, lit)
+  r6_free(lit)
+  return eq
+}
+
+fn mcp_priv_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 { return 1i64 }
+  return 0i64
+}
+
+fn mcp_priv_skip_ws(src: Handle, pos: i64, n: i64) -> i64 {
+  let mut p: i64 = pos
+  while p < n && mcp_priv_is_ws(r6_get8(src, u64(p))) != 0i64 {
+    p = p + 1i64
+  }
+  return p
+}
+
+fn mcp_priv_skip_str(src: Handle, pos: i64, n: i64) -> i64 {
+  if pos >= n || r6_get8(src, u64(pos)) != 34i64 { return -1i64 }
+  let mut p: i64 = pos + 1i64
+  while p < n {
+    let c: i64 = r6_get8(src, u64(p))
+    if c == 92i64 {
+      p = p + 2i64
+      continue
+    }
+    if c == 34i64 {
+      return p + 1i64
+    }
+    p = p + 1i64
+  }
+  return -1i64
+}
+
+fn mcp_priv_decode_str(src: Handle, pos: i64, n: i64) -> Handle {
+  if pos >= n || r6_get8(src, u64(pos)) != 34i64 { return Handle(0u64) }
+  let b: Handle = mcp_priv_buf_new(32i64)
+  let mut p: i64 = pos + 1i64
+  let mut ok: i64 = 0i64
+  while p < n {
+    let c: i64 = r6_get8(src, u64(p))
+    if c == 34i64 {
+      ok = 1i64
+      break
+    }
+    if c == 92i64 {
+      p = p + 1i64
+      if p >= n { break }
+      let e: i64 = r6_get8(src, u64(p))
+      if e == 34i64 { mcp_priv_buf_push(b, 34i64) }
+      else if e == 92i64 { mcp_priv_buf_push(b, 92i64) }
+      else if e == 47i64 { mcp_priv_buf_push(b, 47i64) }
+      else if e == 110i64 { mcp_priv_buf_push(b, 10i64) }
+      else if e == 114i64 { mcp_priv_buf_push(b, 13i64) }
+      else if e == 116i64 { mcp_priv_buf_push(b, 9i64) }
+      else if e == 98i64 { mcp_priv_buf_push(b, 8i64) }
+      else if e == 102i64 { mcp_priv_buf_push(b, 12i64) }
+      else { mcp_priv_buf_push(b, e) }
+      p = p + 1i64
+      continue
+    }
+    mcp_priv_buf_push(b, c)
+    p = p + 1i64
+  }
+  if ok == 0i64 {
+    let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+    r6_free(d)
+    r6_free(b)
+    return Handle(0u64)
+  }
+  return mcp_priv_buf_finish(b)
+}
+
+fn mcp_priv_skip_value(src: Handle, pos: i64, n: i64) -> i64 {
+  let mut p: i64 = mcp_priv_skip_ws(src, pos, n)
+  if p >= n { return -1i64 }
+  let c: i64 = r6_get8(src, u64(p))
+  if c == 34i64 {
+    return mcp_priv_skip_str(src, p, n)
+  }
+  if c == 123i64 || c == 91i64 {
+    let mut depth: i64 = 1i64
+    p = p + 1i64
+    while p < n && depth > 0i64 {
+      let ch: i64 = r6_get8(src, u64(p))
+      if ch == 34i64 {
+        let np: i64 = mcp_priv_skip_str(src, p, n)
+        if np < 0i64 { return -1i64 }
+        p = np
+        continue
+      }
+      if ch == 123i64 || ch == 91i64 {
+        depth = depth + 1i64
+      } else if ch == 125i64 || ch == 93i64 {
+        depth = depth - 1i64
+      }
+      p = p + 1i64
+    }
+    if depth != 0i64 { return -1i64 }
+    return p
+  }
+  // Primitive literal (number / true / false / null)
+  let start: i64 = p
+  while p < n {
+    let ch: i64 = r6_get8(src, u64(p))
+    if mcp_priv_is_ws(ch) != 0i64 || ch == 44i64 || ch == 125i64 || ch == 93i64 { break }
+    p = p + 1i64
+  }
+  if p == start { return -1i64 }
+  return p
+}
+
+// Finds the value start offset of a top-level field `key_h` inside JSON object `src`.
+fn mcp_priv_find_field(src: Handle, key_h: Handle) -> i64 {
+  if u64(src) == 0u64 || u64(key_h) == 0u64 { return -1i64 }
+  let n: i64 = i64(r6_len(src))
+  let mut p: i64 = mcp_priv_skip_ws(src, 0i64, n)
+  if p >= n || r6_get8(src, u64(p)) != 123i64 { return -1i64 }
+  p = p + 1i64
+
+  while p < n {
+    p = mcp_priv_skip_ws(src, p, n)
+    if p >= n || r6_get8(src, u64(p)) == 125i64 { return -1i64 }
+    if r6_get8(src, u64(p)) != 34i64 { return -1i64 }
+
+    let k_h: Handle = mcp_priv_decode_str(src, p, n)
+    if u64(k_h) == 0u64 { return -1i64 }
+    let after_k: i64 = mcp_priv_skip_str(src, p, n)
+    if after_k < 0i64 {
+      r6_free(k_h)
+      return -1i64
+    }
+    p = mcp_priv_skip_ws(src, after_k, n)
+    if p >= n || r6_get8(src, u64(p)) != 58i64 {
+      r6_free(k_h)
+      return -1i64
+    }
+    p = mcp_priv_skip_ws(src, p + 1i64, n)
+
+    let matched: i64 = mcp_priv_h_eq(k_h, key_h)
+    r6_free(k_h)
+    if matched != 0i64 {
+      return p
+    }
+
+    let next_p: i64 = mcp_priv_skip_value(src, p, n)
+    if next_p < 0i64 { return -1i64 }
+    p = mcp_priv_skip_ws(src, next_p, n)
+    if p < n && r6_get8(src, u64(p)) == 44i64 {
+      p = p + 1i64
+      continue
+    }
+    return -1i64
+  }
+  return -1i64
+}
+
+fn mcp_priv_find_field_lit(src: Handle, key_lit: Handle) -> i64 {
+  let off: i64 = mcp_priv_find_field(src, key_lit)
+  r6_free(key_lit)
+  return off
+}
+
+fn mcp_priv_build_error_lit(id: i64, code: i64, msg_lit: Handle) -> Handle {
+  let out: Handle = mcp_build_error(id, code, msg_lit)
+  r6_free(msg_lit)
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// 1. JSON-RPC 2.0 / MCP Message Builders & Extractors
+// ---------------------------------------------------------------------------
+
+export fn mcp_build_request(id: i64, method: Handle, params_json: Handle) -> Handle {
+  let b: Handle = mcp_priv_buf_new(128i64)
+  mcp_priv_buf_append_lit(b, "{\"jsonrpc\":\"2.0\",\"id\":")
+  mcp_priv_buf_append_i64(b, id)
+  mcp_priv_buf_append_lit(b, ",\"method\":")
+  mcp_priv_buf_append_json_str(b, method)
+  mcp_priv_buf_append_lit(b, ",\"params\":")
+  if u64(params_json) != 0u64 && r6_len(params_json) > 0u64 {
+    mcp_priv_buf_append_h(b, params_json)
+  } else {
+    mcp_priv_buf_append_lit(b, "{}")
+  }
+  mcp_priv_buf_push(b, 125i64)
+  return mcp_priv_buf_finish(b)
+}
+
+export fn mcp_build_result(id: i64, result_json: Handle) -> Handle {
+  let b: Handle = mcp_priv_buf_new(128i64)
+  mcp_priv_buf_append_lit(b, "{\"jsonrpc\":\"2.0\",\"id\":")
+  mcp_priv_buf_append_i64(b, id)
+  mcp_priv_buf_append_lit(b, ",\"result\":")
+  if u64(result_json) != 0u64 && r6_len(result_json) > 0u64 {
+    mcp_priv_buf_append_h(b, result_json)
+  } else {
+    mcp_priv_buf_append_lit(b, "null")
+  }
+  mcp_priv_buf_push(b, 125i64)
+  return mcp_priv_buf_finish(b)
+}
+
+export fn mcp_build_error(id: i64, code: i64, msg: Handle) -> Handle {
+  let b: Handle = mcp_priv_buf_new(128i64)
+  mcp_priv_buf_append_lit(b, "{\"jsonrpc\":\"2.0\",\"id\":")
+  mcp_priv_buf_append_i64(b, id)
+  mcp_priv_buf_append_lit(b, ",\"error\":{\"code\":")
+  mcp_priv_buf_append_i64(b, code)
+  mcp_priv_buf_append_lit(b, ",\"message\":")
+  mcp_priv_buf_append_json_str(b, msg)
+  mcp_priv_buf_append_lit(b, "}}")
+  return mcp_priv_buf_finish(b)
+}
+
+export fn mcp_extract_method(msg: Handle) -> Handle {
+  if u64(msg) == 0u64 { return Handle(0u64) }
+  let off: i64 = mcp_priv_find_field_lit(msg, "method")
+  if off < 0i64 { return Handle(0u64) }
+  return mcp_priv_decode_str(msg, off, i64(r6_len(msg)))
+}
+
+export fn mcp_extract_id(msg: Handle) -> i64 {
+  if u64(msg) == 0u64 { return -1i64 }
+  let off: i64 = mcp_priv_find_field_lit(msg, "id")
+  if off < 0i64 { return -1i64 }
+  let n: i64 = i64(r6_len(msg))
+  let mut p: i64 = off
+  let mut neg: i64 = 0i64
+  if p < n && r6_get8(msg, u64(p)) == 45i64 {
+    neg = 1i64
+    p = p + 1i64
+  }
+  let mut acc: i64 = 0i64
+  let mut digs: i64 = 0i64
+  while p < n {
+    let d: i64 = r6_get8(msg, u64(p)) - 48i64
+    if d < 0i64 || d > 9i64 { break }
+    acc = acc * 10i64 + d
+    digs = digs + 1i64
+    p = p + 1i64
+  }
+  if digs == 0i64 { return -1i64 }
+  if p < n {
+    let tc: i64 = r6_get8(msg, u64(p))
+    if mcp_priv_is_ws(tc) == 0i64 && tc != 44i64 && tc != 125i64 {
+      return -1i64
+    }
+  }
+  if neg != 0i64 { return -acc }
+  return acc
+}
+
+export fn mcp_extract_params(msg: Handle) -> Handle {
+  if u64(msg) == 0u64 { return "{}" }
+  let off: i64 = mcp_priv_find_field_lit(msg, "params")
+  if off < 0i64 { return "{}" }
+  let n: i64 = i64(r6_len(msg))
+  let end_p: i64 = mcp_priv_skip_value(msg, off, n)
+  if end_p <= off { return "{}" }
+  return mcp_priv_slice(msg, off, end_p)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Dynamic MCP Tool Registry (Stage-6c fn(Handle) -> Handle pointers
+//    + Lexical McpPolicy service/foundation capability guard)
+//
+// Layout (32 bytes = 4 x i64):
+//   [0] count
+//   [1] cap
+//   [2] names_h (array of cloned Handle tool names)
+//   [3] fns_h   (array of fn(Handle) -> Handle pointers as u64/i64)
+// ---------------------------------------------------------------------------
+
+export fn mcp_registry_new() -> Handle {
+  let cap: i64 = 8i64
+  let reg: Handle = r6_alloc(32u64)
+  let names_h: Handle = r6_alloc(u64(cap * 8i64))
+  let fns_h: Handle = r6_alloc(u64(cap * 8i64))
+  r6_set64(reg, 0u64, 0i64)
+  r6_set64(reg, 1u64, cap)
+  r6_set64(reg, 2u64, i64(u64(names_h)))
+  r6_set64(reg, 3u64, i64(u64(fns_h)))
+  return reg
+}
+
+fn mcp_priv_reg_find(reg: Handle, name: Handle) -> i64 {
+  let cnt: i64 = r6_get64(reg, 0u64)
+  let names_h: Handle = Handle(u64(r6_get64(reg, 2u64)))
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let nh: Handle = Handle(u64(r6_get64(names_h, u64(i))))
+    if mcp_priv_h_eq(nh, name) != 0i64 { return i }
+    i = i + 1i64
+  }
+  return -1i64
+}
+
+export fn mcp_registry_register(reg: Handle, name: Handle, handler_fn_ptr: fn(Handle) -> Handle) -> i64 {
+  if u64(reg) == 0u64 || u64(name) == 0u64 { return -1i64 }
+  let fp_u64: u64 = handler_fn_ptr
+  if fp_u64 == 0u64 { return -1i64 }
+
+  let existing: i64 = mcp_priv_reg_find(reg, name)
+  if existing >= 0i64 {
+    let fns_h: Handle = Handle(u64(r6_get64(reg, 3u64)))
+    r6_set64(fns_h, u64(existing), i64(fp_u64))
+    return 0i64
+  }
+
+  let cnt: i64 = r6_get64(reg, 0u64)
+  let mut cap: i64 = r6_get64(reg, 1u64)
+  let mut names_h: Handle = Handle(u64(r6_get64(reg, 2u64)))
+  let mut fns_h: Handle = Handle(u64(r6_get64(reg, 3u64)))
+
+  if cnt == cap {
+    cap = cap * 2i64
+    names_h = r6_realloc(names_h, u64(cap * 8i64))
+    fns_h = r6_realloc(fns_h, u64(cap * 8i64))
+    r6_set64(reg, 1u64, cap)
+    r6_set64(reg, 2u64, i64(u64(names_h)))
+    r6_set64(reg, 3u64, i64(u64(fns_h)))
+  }
+
+  let name_copy: Handle = mcp_priv_clone(name)
+  r6_set64(names_h, u64(cnt), i64(u64(name_copy)))
+  r6_set64(fns_h, u64(cnt), i64(fp_u64))
+  r6_set64(reg, 0u64, cnt + 1i64)
+  return 0i64
+}
+
+export fn mcp_registry_dispatch(reg: Handle, req_json: Handle) -> Handle {
+  if u64(reg) == 0u64 || u64(req_json) == 0u64 {
+    return mcp_priv_build_error_lit(-1i64, -32600i64, "Invalid Request")
+  }
+  let id: i64 = mcp_extract_id(req_json)
+  let method: Handle = mcp_extract_method(req_json)
+  if u64(method) == 0u64 {
+    return mcp_priv_build_error_lit(id, -32600i64, "Invalid Request")
+  }
+
+  let params: Handle = mcp_extract_params(req_json)
+  let mut target_name: Handle = method
+  let mut target_args: Handle = params
+  let mut idx: i64 = mcp_priv_reg_find(reg, method)
+
+  // Support standard MCP tools/call envelope: {"method":"tools/call","params":{"name":"...","arguments":{...}}}
+  if idx < 0i64 && mcp_priv_h_eq_lit(method, "tools/call") != 0i64 {
+    let name_off: i64 = mcp_priv_find_field_lit(params, "name")
+    if name_off < 0i64 {
+      r6_free(method)
+      r6_free(params)
+      return mcp_priv_build_error_lit(id, -32602i64, "Invalid params")
+    }
+    let tool_name: Handle = mcp_priv_decode_str(params, name_off, i64(r6_len(params)))
+    if u64(tool_name) == 0u64 {
+      r6_free(method)
+      r6_free(params)
+      return mcp_priv_build_error_lit(id, -32602i64, "Invalid params")
+    }
+    let args_off: i64 = mcp_priv_find_field_lit(params, "arguments")
+    let mut tool_args: Handle = Handle(0u64)
+    if args_off >= 0i64 {
+      let pn: i64 = i64(r6_len(params))
+      let args_end: i64 = mcp_priv_skip_value(params, args_off, pn)
+      if args_end > args_off {
+        tool_args = mcp_priv_slice(params, args_off, args_end)
+      }
+    }
+    if u64(tool_args) == 0u64 {
+      tool_args = "{}"
+    }
+    r6_free(method)
+    r6_free(params)
+    target_name = tool_name
+    target_args = tool_args
+    idx = mcp_priv_reg_find(reg, target_name)
+  }
+
+  // Enforce lexical capability policy via Stage-6 service / Spell foundation
+  let allowed: i64 = McpPolicy::allow_tool(target_name)
+  if allowed == 0i64 {
+    r6_free(target_name)
+    r6_free(target_args)
+    return mcp_priv_build_error_lit(id, -32001i64, "Policy denied")
+  }
+
+  if idx < 0i64 {
+    r6_free(target_name)
+    r6_free(target_args)
+    return mcp_priv_build_error_lit(id, -32601i64, "Method not found")
+  }
+
+  // Enforce lexical call budget via Stage-6 service / Spell foundation
+  let budget_ok: i64 = McpPolicy::consume_budget(1i64)
+  if budget_ok == 0i64 {
+    r6_free(target_name)
+    r6_free(target_args)
+    return mcp_priv_build_error_lit(id, -32002i64, "Budget exceeded")
+  }
+
+  let fns_h: Handle = Handle(u64(r6_get64(reg, 3u64)))
+  let fp_u64: u64 = u64(r6_get64(fns_h, u64(idx)))
+  let handler: fn(Handle) -> Handle = fp_u64
+  let res_json: Handle = handler(target_args)
+
+  r6_free(target_name)
+  r6_free(target_args)
+
+  if u64(res_json) == 0u64 {
+    return mcp_priv_build_error_lit(id, -32603i64, "Internal error")
+  }
+  let resp: Handle = mcp_build_result(id, res_json)
+  r6_free(res_json)
+  return resp
+}
+
+export fn mcp_registry_free(reg: Handle) -> i64 {
+  if u64(reg) == 0u64 { return 0i64 }
+  let cnt: i64 = r6_get64(reg, 0u64)
+  let names_h: Handle = Handle(u64(r6_get64(reg, 2u64)))
+  let fns_h: Handle = Handle(u64(r6_get64(reg, 3u64)))
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let nh: Handle = Handle(u64(r6_get64(names_h, u64(i))))
+    if u64(nh) != 0u64 { r6_free(nh) }
+    i = i + 1i64
+  }
+  r6_free(names_h)
+  r6_free(fns_h)
+  r6_free(reg)
+  return 0i64
+}

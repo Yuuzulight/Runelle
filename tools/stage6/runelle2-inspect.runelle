@@ -1,0 +1,919 @@
+program
+
+// ============================================================================
+// Runelle 2.0 Stage-6 Native Object & RMI1 Inspector CLI (`runelle2-inspect`)
+//
+// Pure Stage-6c native executable compiled with `rc6_3` + `runtime-stage6-vheap.o`.
+// Zero Node.js dependency, zero Stage-4 runtime dependency, libc.so.6 only.
+//
+// Inspects:
+//   - RMI1 (.rmi interface files: hash, module, ABI, struct/enum/service/fn counts)
+//   - ELF64 (.o / executables: arch, kind, sections, .text bytes + FNV64, symtab, GNU_STACK RW)
+//   - COFF (.obj Win64/ARM64: arch, sections, .text bytes + FNV64, symbols)
+//   - Mach-O 64 (.macho.o / binaries: arch, kind, load cmds, sections, __text bytes + FNV64, symbols)
+//   - WebAssembly 1.0 (.wasm: version, LEB128 sections, code section bytes + FNV64)
+//
+// Commands:
+//   runelle2-inspect --version
+//   runelle2-inspect --help
+//   runelle2-inspect [--json] <file1> [file2...]
+// ============================================================================
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_file_read(path_h: Handle) -> Handle
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_write_handle(data_h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+const FNV64_OFFSET: u64 = 0xcbf29ce484222325u64
+const FNV64_PRIME: u64 = 0x00000100000001b3u64
+
+// ----------------------------------------------------------------------------
+// 1. Ownership, Little-Endian Readers, Hash & Buffer Helpers
+// ----------------------------------------------------------------------------
+
+fn free_opt(h: Handle) -> i64 {
+  if u64(h) != 0u64 { r6_free(h) }
+  return 0i64
+}
+
+fn print_lit(s: str) -> i64 {
+  let rc: i64 = r6_print_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_lit(s: str) -> i64 {
+  let rc: i64 = r6_eprint_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_pair(prefix: str, detail: Handle) -> i64 {
+  if u64(detail) == 0u64 {
+    r6_eprint_str(prefix)
+    r6_free(prefix)
+    return 0i64
+  }
+  let full: Handle = r6_str_concat(prefix, detail)
+  r6_free(prefix)
+  r6_eprint_str(full)
+  r6_free(full)
+  return 0i64
+}
+
+fn eq_lit(a: Handle, lit: str) -> i64 {
+  if u64(a) == 0u64 {
+    r6_free(lit)
+    return 0i64
+  }
+  let r: i64 = r6_str_eq(a, lit)
+  r6_free(lit)
+  return r
+}
+
+fn str_slice(s: Handle, start: u64, end_pos: u64) -> Handle {
+  let n: u64 = r6_len(s)
+  let mut st: u64 = start
+  let mut en: u64 = end_pos
+  if st > n { st = n }
+  if en > n { en = n }
+  if en < st { en = st }
+  let out_len: u64 = en - st
+  let out: Handle = r6_alloc(out_len)
+  if out_len > 0u64 {
+    r6_copy(out, 0u64, s, st, out_len)
+  }
+  return out
+}
+
+fn str_starts_with_at(s: Handle, pos: u64, limit: u64, lit: str) -> i64 {
+  let flen: u64 = r6_len(lit)
+  if pos + flen > limit {
+    r6_free(lit)
+    return 0i64
+  }
+  let mut ok: i64 = 1i64
+  tether s as sp, sn {
+    tether lit as fp, fn_len {
+      let mut i: u64 = 0u64
+      while i < flen {
+        if ptr_get8(sp, pos + i, sn) != ptr_get8(fp, i, fn_len) {
+          ok = 0i64
+          break
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  r6_free(lit)
+  return ok
+}
+
+fn cstr_eq_at(buf: Handle, off: u64, max_len: u64, lit: str) -> i64 {
+  let blen: u64 = r6_len(buf)
+  let llen: u64 = r6_len(lit)
+  if off >= blen || llen > max_len || off + llen > blen {
+    r6_free(lit)
+    return 0i64
+  }
+  let mut ok: i64 = 1i64
+  tether buf as bp, bn {
+    tether lit as lp, ln {
+      let mut i: u64 = 0u64
+      while i < llen {
+        if ptr_get8(bp, off + i, bn) != ptr_get8(lp, i, ln) {
+          ok = 0i64
+          break
+        }
+        i = i + 1u64
+      }
+      if ok != 0i64 && llen < max_len && off + llen < blen {
+        if ptr_get8(bp, off + llen, bn) != 0i64 {
+          ok = 0i64
+        }
+      }
+    }
+  }
+  r6_free(lit)
+  return ok
+}
+
+fn rd_u16(buf: Handle, off: u64) -> u64 {
+  let b0: u64 = u64(r6_get8(buf, off))
+  let b1: u64 = u64(r6_get8(buf, off + 1u64))
+  return b0 | (b1 << 8)
+}
+
+fn rd_u32(buf: Handle, off: u64) -> u64 {
+  let b0: u64 = u64(r6_get8(buf, off))
+  let b1: u64 = u64(r6_get8(buf, off + 1u64))
+  let b2: u64 = u64(r6_get8(buf, off + 2u64))
+  let b3: u64 = u64(r6_get8(buf, off + 3u64))
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn rd_u64(buf: Handle, off: u64) -> u64 {
+  let lo: u64 = rd_u32(buf, off)
+  let hi: u64 = rd_u32(buf, off + 4u64)
+  return lo | (hi << 32)
+}
+
+fn fnv1a64_range(buf: Handle, off: u64, len: u64) -> u64 {
+  let blen: u64 = r6_len(buf)
+  let mut h: u64 = FNV64_OFFSET
+  if len == 0u64 || off > blen || len > blen - off {
+    return h
+  }
+  tether buf as p, plen {
+    let mut i: u64 = 0u64
+    while i < len {
+      let b: u64 = u64(ptr_get8(p, off + i, plen))
+      h = (h ^ b) * FNV64_PRIME
+      i = i + 1u64
+    }
+  }
+  return h
+}
+
+fn hex_nibble(v: u64) -> i64 {
+  let d: u64 = v & 15u64
+  if d < 10u64 { return 48i64 + i64(d) }
+  return 87i64 + i64(d)
+}
+
+fn u64_to_hex16(val: u64) -> Handle {
+  let out: Handle = r6_alloc(16u64)
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let shift: u64 = (15u64 - i) * 4u64
+    let nib: u64 = (val >> shift) & 15u64
+    r6_set8(out, i, hex_nibble(nib))
+    i = i + 1u64
+  }
+  return out
+}
+
+fn u64_to_dec(val: u64) -> Handle {
+  if val == 0u64 { return "0" }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut v: u64 = val
+  let mut cnt: u64 = 0u64
+  while v > 0u64 {
+    let d: u64 = v % 10u64
+    r6_set8(tmp, cnt, 48i64 + i64(d))
+    v = v / 10u64
+    cnt = cnt + 1u64
+  }
+  let out: Handle = r6_alloc(cnt)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    r6_set8(out, i, r6_get8(tmp, cnt - 1u64 - i))
+    i = i + 1u64
+  }
+  r6_free(tmp)
+  return out
+}
+
+fn buf_new(init_cap: u64) -> Handle {
+  let cap: u64 = if init_cap < 64u64 { 64u64 } else { init_cap }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(cap)
+  r6_set64(hdr, 0u64, i64(u64(data)))
+  r6_set64(hdr, 1u64, 0i64)
+  r6_set64(hdr, 2u64, i64(cap))
+  return hdr
+}
+
+fn buf_ensure(hdr: Handle, extra: u64) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  let mut cap: u64 = u64(r6_get64(hdr, 2u64))
+  let need: u64 = cur_len + extra
+  if need <= cap { return 0i64 }
+  while cap < need { cap = cap * 2u64 }
+  r6_realloc(data, cap)
+  r6_set64(hdr, 2u64, i64(cap))
+  return 0i64
+}
+
+fn buf_push_byte(hdr: Handle, b: i64) -> i64 {
+  buf_ensure(hdr, 1u64)
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_set8(data, cur_len, b)
+  r6_set64(hdr, 1u64, i64(cur_len + 1u64))
+  return 0i64
+}
+
+fn buf_push_slice(hdr: Handle, src: Handle, off: u64, n: u64) -> i64 {
+  if n == 0u64 { return 0i64 }
+  buf_ensure(hdr, n)
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_copy(data, cur_len, src, off, n)
+  r6_set64(hdr, 1u64, i64(cur_len + n))
+  return 0i64
+}
+
+fn buf_push_handle(hdr: Handle, s: Handle) -> i64 {
+  return buf_push_slice(hdr, s, 0u64, r6_len(s))
+}
+
+fn buf_push_lit(hdr: Handle, lit: str) -> i64 {
+  buf_push_handle(hdr, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn buf_push_u64(hdr: Handle, v: u64) -> i64 {
+  let d: Handle = u64_to_dec(v)
+  buf_push_handle(hdr, d)
+  r6_free(d)
+  return 0i64
+}
+
+fn buf_push_hex16(hdr: Handle, v: u64) -> i64 {
+  let h: Handle = u64_to_hex16(v)
+  buf_push_handle(hdr, h)
+  r6_free(h)
+  return 0i64
+}
+
+fn buf_push_json_str(hdr: Handle, s: Handle) -> i64 {
+  buf_push_byte(hdr, 34i64)
+  let n: u64 = r6_len(s)
+  let mut i: u64 = 0u64
+  while i < n {
+    let c: i64 = r6_get8(s, i)
+    if c == 34i64 {
+      buf_push_lit(hdr, "\\\"")
+    } else if c == 92i64 {
+      buf_push_lit(hdr, "\\\\")
+    } else if c == 10i64 {
+      buf_push_lit(hdr, "\\n")
+    } else if c == 13i64 {
+      buf_push_lit(hdr, "\\r")
+    } else if c == 9i64 {
+      buf_push_lit(hdr, "\\t")
+    } else if c >= 32i64 && c <= 126i64 {
+      buf_push_byte(hdr, c)
+    } else {
+      buf_push_byte(hdr, 63i64)
+    }
+    i = i + 1u64
+  }
+  buf_push_byte(hdr, 34i64)
+  return 0i64
+}
+
+fn buf_push_json_lit(hdr: Handle, lit: str) -> i64 {
+  buf_push_json_str(hdr, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn buf_finish(hdr: Handle) -> Handle {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_realloc(data, cur_len)
+  r6_free(hdr)
+  return data
+}
+
+fn buf_free(hdr: Handle) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  r6_free(data)
+  r6_free(hdr)
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 2. Format Inspectors (RMI1, ELF64, COFF, Mach-O 64, Wasm 1.0)
+// ----------------------------------------------------------------------------
+
+fn inspect_rmi(buf: Handle, path: Handle, out: Handle, as_json: i64) -> i64 {
+  let n: u64 = r6_len(buf)
+  let mut mod_name: Handle = Handle(0u64)
+  let mut hash_str: Handle = Handle(0u64)
+  let mut abi_str: Handle = Handle(0u64)
+  let mut n_structs: u64 = 0u64
+  let mut n_enums: u64 = 0u64
+  let mut n_services: u64 = 0u64
+  let mut n_fns: u64 = 0u64
+
+  let mut pos: u64 = 0u64
+  while pos < n {
+    let ls: u64 = pos
+    let mut le: u64 = pos
+    while le < n && r6_get8(buf, le) != 10i64 { le = le + 1u64 }
+    let next_p: u64 = if le < n { le + 1u64 } else { n }
+    let mut te: u64 = le
+    if te > ls && r6_get8(buf, te - 1u64) == 13i64 { te = te - 1u64 }
+
+    if str_starts_with_at(buf, ls, te, "MODULE ") != 0i64 {
+      free_opt(mod_name)
+      mod_name = str_slice(buf, ls + 7u64, te)
+    } else if str_starts_with_at(buf, ls, te, "HASH ") != 0i64 {
+      free_opt(hash_str)
+      hash_str = str_slice(buf, ls + 5u64, te)
+    } else if str_starts_with_at(buf, ls, te, "ABI ") != 0i64 {
+      free_opt(abi_str)
+      abi_str = str_slice(buf, ls + 4u64, te)
+    } else if str_starts_with_at(buf, ls, te, "STRUCT ") != 0i64 {
+      n_structs = n_structs + 1u64
+    } else if str_starts_with_at(buf, ls, te, "ENUM ") != 0i64 {
+      n_enums = n_enums + 1u64
+    } else if str_starts_with_at(buf, ls, te, "SERVICE ") != 0i64 {
+      n_services = n_services + 1u64
+    } else if str_starts_with_at(buf, ls, te, "FN ") != 0i64 {
+      n_fns = n_fns + 1u64
+    }
+    pos = next_p
+  }
+
+  if u64(mod_name) == 0u64 { mod_name = "unknown" }
+  if u64(hash_str) == 0u64 { hash_str = "0000000000000000" }
+  if u64(abi_str) == 0u64 { abi_str = "unknown" }
+
+  if as_json != 0i64 {
+    buf_push_lit(out, "{\"path\":")
+    buf_push_json_str(out, path)
+    buf_push_lit(out, ",\"format\":\"rmi1\",\"bytes\":")
+    buf_push_u64(out, n)
+    buf_push_lit(out, ",\"module\":")
+    buf_push_json_str(out, mod_name)
+    buf_push_lit(out, ",\"abi\":")
+    buf_push_json_str(out, abi_str)
+    buf_push_lit(out, ",\"hash\":")
+    buf_push_json_str(out, hash_str)
+    buf_push_lit(out, ",\"structs\":")
+    buf_push_u64(out, n_structs)
+    buf_push_lit(out, ",\"enums\":")
+    buf_push_u64(out, n_enums)
+    buf_push_lit(out, ",\"services\":")
+    buf_push_u64(out, n_services)
+    buf_push_lit(out, ",\"functions\":")
+    buf_push_u64(out, n_fns)
+    buf_push_lit(out, "}")
+  } else {
+    buf_push_lit(out, "file: ")
+    buf_push_handle(out, path)
+    buf_push_lit(out, "\nformat: rmi1\nbytes: ")
+    buf_push_u64(out, n)
+    buf_push_lit(out, "\nmodule: ")
+    buf_push_handle(out, mod_name)
+    buf_push_lit(out, "\nabi: ")
+    buf_push_handle(out, abi_str)
+    buf_push_lit(out, "\nhash: ")
+    buf_push_handle(out, hash_str)
+    buf_push_lit(out, "\nstructs: ")
+    buf_push_u64(out, n_structs)
+    buf_push_lit(out, "\nenums: ")
+    buf_push_u64(out, n_enums)
+    buf_push_lit(out, "\nservices: ")
+    buf_push_u64(out, n_services)
+    buf_push_lit(out, "\nfunctions: ")
+    buf_push_u64(out, n_fns)
+    buf_push_byte(out, 10i64)
+  }
+
+  r6_free(mod_name)
+  r6_free(hash_str)
+  r6_free(abi_str)
+  return 0i64
+}
+
+fn inspect_elf64(buf: Handle, path: Handle, out: Handle, as_json: i64) -> i64 {
+  let n: u64 = r6_len(buf)
+  if n < 64u64 { return 1i64 }
+  let e_type: u64 = rd_u16(buf, 16u64)
+  let e_machine: u64 = rd_u16(buf, 18u64)
+  let e_phoff: u64 = rd_u64(buf, 32u64)
+  let e_shoff: u64 = rd_u64(buf, 40u64)
+  let e_phentsize: u64 = rd_u16(buf, 54u64)
+  let e_phnum: u64 = rd_u16(buf, 56u64)
+  let e_shentsize: u64 = rd_u16(buf, 58u64)
+  let e_shnum: u64 = rd_u16(buf, 60u64)
+  let e_shstrndx: u64 = rd_u16(buf, 62u64)
+
+  let kind: Handle = if e_type == 1u64 { "relocatable" } else if e_type == 2u64 { "executable" } else if e_type == 3u64 { "shared" } else { "other" }
+  let arch: Handle = if e_machine == 62u64 { "x86_64" } else if e_machine == 183u64 { "aarch64" } else if e_machine == 243u64 { "riscv64" } else { "unknown" }
+
+  // Locate .shstrtab to resolve section names
+  let mut shstr_off: u64 = 0u64
+  let mut shstr_sz: u64 = 0u64
+  if e_shoff > 0u64 && e_shentsize >= 64u64 && e_shstrndx < e_shnum {
+    let shs_hdr: u64 = e_shoff + e_shstrndx * e_shentsize
+    if shs_hdr + 64u64 <= n {
+      shstr_off = rd_u64(buf, shs_hdr + 24u64)
+      shstr_sz = rd_u64(buf, shs_hdr + 32u64)
+    }
+  }
+
+  let mut text_bytes: u64 = 0u64
+  let mut text_hash: u64 = FNV64_OFFSET
+  let mut sym_count: u64 = 0u64
+  if e_shoff > 0u64 && e_shentsize >= 64u64 {
+    let mut si: u64 = 0u64
+    while si < e_shnum {
+      let sh: u64 = e_shoff + si * e_shentsize
+      if sh + 64u64 > n { break }
+      let sh_name: u64 = rd_u32(buf, sh)
+      let sh_type: u64 = rd_u32(buf, sh + 4u64)
+      let sh_off: u64 = rd_u64(buf, sh + 24u64)
+      let sh_size: u64 = rd_u64(buf, sh + 32u64)
+      let sh_entsz: u64 = rd_u64(buf, sh + 56u64)
+
+      if shstr_sz > 0u64 && sh_name < shstr_sz {
+        if cstr_eq_at(buf, shstr_off + sh_name, shstr_sz - sh_name, ".text") != 0i64 {
+          text_bytes = sh_size
+          text_hash = fnv1a64_range(buf, sh_off, sh_size)
+        }
+      }
+      if sh_type == 2u64 && sh_entsz > 0u64 {
+        sym_count = sh_size / sh_entsz
+      }
+      si = si + 1u64
+    }
+  }
+
+  // Check PT_GNU_STACK (0x6474e551) flags == 6 (PF_R | PF_W)
+  let mut gnu_stack_rw: i64 = 0i64
+  if e_phoff > 0u64 && e_phentsize >= 56u64 {
+    let mut pi: u64 = 0u64
+    while pi < e_phnum {
+      let ph: u64 = e_phoff + pi * e_phentsize
+      if ph + 56u64 > n { break }
+      let p_type: u64 = rd_u32(buf, ph)
+      let p_flags: u64 = rd_u32(buf, ph + 4u64)
+      if p_type == 0x6474e551u64 && p_flags == 6u64 {
+        gnu_stack_rw = 1i64
+      }
+      pi = pi + 1u64
+    }
+  }
+
+  if as_json != 0i64 {
+    buf_push_lit(out, "{\"path\":")
+    buf_push_json_str(out, path)
+    buf_push_lit(out, ",\"format\":\"elf64\",\"arch\":")
+    buf_push_json_str(out, arch)
+    buf_push_lit(out, ",\"kind\":")
+    buf_push_json_str(out, kind)
+    buf_push_lit(out, ",\"bytes\":")
+    buf_push_u64(out, n)
+    buf_push_lit(out, ",\"sections\":")
+    buf_push_u64(out, e_shnum)
+    buf_push_lit(out, ",\"symbols\":")
+    buf_push_u64(out, sym_count)
+    buf_push_lit(out, ",\"text_bytes\":")
+    buf_push_u64(out, text_bytes)
+    buf_push_lit(out, ",\"text_hash\":\"")
+    buf_push_hex16(out, text_hash)
+    buf_push_lit(out, "\",\"gnu_stack_rw\":")
+    if gnu_stack_rw != 0i64 { buf_push_lit(out, "true}") } else { buf_push_lit(out, "false}") }
+  } else {
+    buf_push_lit(out, "file: ")
+    buf_push_handle(out, path)
+    buf_push_lit(out, "\nformat: elf64\narch: ")
+    buf_push_handle(out, arch)
+    buf_push_lit(out, "\nkind: ")
+    buf_push_handle(out, kind)
+    buf_push_lit(out, "\nbytes: ")
+    buf_push_u64(out, n)
+    buf_push_lit(out, "\nsections: ")
+    buf_push_u64(out, e_shnum)
+    buf_push_lit(out, "\nsymbols: ")
+    buf_push_u64(out, sym_count)
+    buf_push_lit(out, "\ntext_bytes: ")
+    buf_push_u64(out, text_bytes)
+    buf_push_lit(out, "\ntext_hash: ")
+    buf_push_hex16(out, text_hash)
+    buf_push_lit(out, "\ngnu_stack_rw: ")
+    if gnu_stack_rw != 0i64 { buf_push_lit(out, "true\n") } else { buf_push_lit(out, "false\n") }
+  }
+
+  r6_free(kind)
+  r6_free(arch)
+  return 0i64
+}
+
+fn inspect_coff(buf: Handle, path: Handle, out: Handle, as_json: i64) -> i64 {
+  let n: u64 = r6_len(buf)
+  if n < 20u64 { return 1i64 }
+  let machine: u64 = rd_u16(buf, 0u64)
+  let n_secs: u64 = rd_u16(buf, 2u64)
+  let n_syms: u64 = rd_u32(buf, 12u64)
+  let opt_sz: u64 = rd_u16(buf, 16u64)
+
+  let arch: Handle = if machine == 0x8664u64 { "x86_64" } else if machine == 0xaa64u64 { "aarch64" } else { "unknown" }
+
+  let mut text_bytes: u64 = 0u64
+  let mut text_hash: u64 = FNV64_OFFSET
+  let sec_off: u64 = 20u64 + opt_sz
+  let mut si: u64 = 0u64
+  while si < n_secs {
+    let sh: u64 = sec_off + si * 40u64
+    if sh + 40u64 > n { break }
+    if cstr_eq_at(buf, sh, 8u64, ".text") != 0i64 {
+      text_bytes = rd_u32(buf, sh + 16u64)
+      let raw_ptr: u64 = rd_u32(buf, sh + 20u64)
+      text_hash = fnv1a64_range(buf, raw_ptr, text_bytes)
+    }
+    si = si + 1u64
+  }
+
+  if as_json != 0i64 {
+    buf_push_lit(out, "{\"path\":")
+    buf_push_json_str(out, path)
+    buf_push_lit(out, ",\"format\":\"coff\",\"arch\":")
+    buf_push_json_str(out, arch)
+    buf_push_lit(out, ",\"kind\":\"relocatable\",\"bytes\":")
+    buf_push_u64(out, n)
+    buf_push_lit(out, ",\"sections\":")
+    buf_push_u64(out, n_secs)
+    buf_push_lit(out, ",\"symbols\":")
+    buf_push_u64(out, n_syms)
+    buf_push_lit(out, ",\"text_bytes\":")
+    buf_push_u64(out, text_bytes)
+    buf_push_lit(out, ",\"text_hash\":\"")
+    buf_push_hex16(out, text_hash)
+    buf_push_lit(out, "\"}")
+  } else {
+    buf_push_lit(out, "file: ")
+    buf_push_handle(out, path)
+    buf_push_lit(out, "\nformat: coff\narch: ")
+    buf_push_handle(out, arch)
+    buf_push_lit(out, "\nkind: relocatable\nbytes: ")
+    buf_push_u64(out, n)
+    buf_push_lit(out, "\nsections: ")
+    buf_push_u64(out, n_secs)
+    buf_push_lit(out, "\nsymbols: ")
+    buf_push_u64(out, n_syms)
+    buf_push_lit(out, "\ntext_bytes: ")
+    buf_push_u64(out, text_bytes)
+    buf_push_lit(out, "\ntext_hash: ")
+    buf_push_hex16(out, text_hash)
+    buf_push_byte(out, 10i64)
+  }
+
+  r6_free(arch)
+  return 0i64
+}
+
+fn inspect_macho64(buf: Handle, path: Handle, out: Handle, as_json: i64) -> i64 {
+  let n: u64 = r6_len(buf)
+  if n < 32u64 { return 1i64 }
+  let cputype: u64 = rd_u32(buf, 4u64)
+  let filetype: u64 = rd_u32(buf, 12u64)
+  let ncmds: u64 = rd_u32(buf, 16u64)
+
+  let arch: Handle = if cputype == 0x0100000cu64 { "aarch64" } else if cputype == 0x01000007u64 { "x86_64" } else { "unknown" }
+  let kind: Handle = if filetype == 1u64 { "relocatable" } else if filetype == 2u64 { "executable" } else if filetype == 6u64 { "dylib" } else { "other" }
+
+  let mut n_secs: u64 = 0u64
+  let mut sym_count: u64 = 0u64
+  let mut text_bytes: u64 = 0u64
+  let mut text_hash: u64 = FNV64_OFFSET
+
+  let mut off: u64 = 32u64
+  let mut ci: u64 = 0u64
+  while ci < ncmds && off + 8u64 <= n {
+    let cmd: u64 = rd_u32(buf, off)
+    let cmdsize: u64 = rd_u32(buf, off + 4u64)
+    if cmdsize < 8u64 || off + cmdsize > n { break }
+
+    if cmd == 0x19u64 && cmdsize >= 72u64 {
+      // LC_SEGMENT_64
+      let seg_nsects: u64 = rd_u32(buf, off + 64u64)
+      n_secs = n_secs + seg_nsects
+      let mut si: u64 = 0u64
+      let mut soff: u64 = off + 72u64
+      while si < seg_nsects && soff + 80u64 <= off + cmdsize {
+        if cstr_eq_at(buf, soff, 16u64, "__text") != 0i64 {
+          text_bytes = rd_u64(buf, soff + 40u64)
+          let text_off: u64 = rd_u32(buf, soff + 48u64)
+          text_hash = fnv1a64_range(buf, text_off, text_bytes)
+        }
+        soff = soff + 80u64
+        si = si + 1u64
+      }
+    } else if cmd == 0x02u64 && cmdsize >= 24u64 {
+      // LC_SYMTAB
+      sym_count = rd_u32(buf, off + 12u64)
+    }
+
+    off = off + cmdsize
+    ci = ci + 1u64
+  }
+
+  if as_json != 0i64 {
+    buf_push_lit(out, "{\"path\":")
+    buf_push_json_str(out, path)
+    buf_push_lit(out, ",\"format\":\"macho64\",\"arch\":")
+    buf_push_json_str(out, arch)
+    buf_push_lit(out, ",\"kind\":")
+    buf_push_json_str(out, kind)
+    buf_push_lit(out, ",\"bytes\":")
+    buf_push_u64(out, n)
+    buf_push_lit(out, ",\"load_commands\":")
+    buf_push_u64(out, ncmds)
+    buf_push_lit(out, ",\"sections\":")
+    buf_push_u64(out, n_secs)
+    buf_push_lit(out, ",\"symbols\":")
+    buf_push_u64(out, sym_count)
+    buf_push_lit(out, ",\"text_bytes\":")
+    buf_push_u64(out, text_bytes)
+    buf_push_lit(out, ",\"text_hash\":\"")
+    buf_push_hex16(out, text_hash)
+    buf_push_lit(out, "\"}")
+  } else {
+    buf_push_lit(out, "file: ")
+    buf_push_handle(out, path)
+    buf_push_lit(out, "\nformat: macho64\narch: ")
+    buf_push_handle(out, arch)
+    buf_push_lit(out, "\nkind: ")
+    buf_push_handle(out, kind)
+    buf_push_lit(out, "\nbytes: ")
+    buf_push_u64(out, n)
+    buf_push_lit(out, "\nload_commands: ")
+    buf_push_u64(out, ncmds)
+    buf_push_lit(out, "\nsections: ")
+    buf_push_u64(out, n_secs)
+    buf_push_lit(out, "\nsymbols: ")
+    buf_push_u64(out, sym_count)
+    buf_push_lit(out, "\ntext_bytes: ")
+    buf_push_u64(out, text_bytes)
+    buf_push_lit(out, "\ntext_hash: ")
+    buf_push_hex16(out, text_hash)
+    buf_push_byte(out, 10i64)
+  }
+
+  r6_free(arch)
+  r6_free(kind)
+  return 0i64
+}
+
+fn inspect_wasm(buf: Handle, path: Handle, out: Handle, as_json: i64) -> i64 {
+  let n: u64 = r6_len(buf)
+  if n < 8u64 { return 1i64 }
+  let version: u64 = rd_u32(buf, 4u64)
+
+  let mut n_secs: u64 = 0u64
+  let mut code_bytes: u64 = 0u64
+  let mut code_hash: u64 = FNV64_OFFSET
+  let mut pos: u64 = 8u64
+
+  while pos < n {
+    let sec_id: u64 = u64(r6_get8(buf, pos))
+    pos = pos + 1u64
+    // Decode ULEB128 section payload length
+    let mut sec_len: u64 = 0u64
+    let mut shift: u64 = 0u64
+    let mut ok_leb: i64 = 0i64
+    while pos < n && shift < 35u64 {
+      let b: u64 = u64(r6_get8(buf, pos))
+      pos = pos + 1u64
+      sec_len = sec_len | ((b & 127u64) << shift)
+      if (b & 128u64) == 0u64 {
+        ok_leb = 1i64
+        break
+      }
+      shift = shift + 7u64
+    }
+    if ok_leb == 0i64 || sec_len > n - pos { break }
+    if sec_id == 10u64 {
+      code_bytes = sec_len
+      code_hash = fnv1a64_range(buf, pos, sec_len)
+    }
+    pos = pos + sec_len
+    n_secs = n_secs + 1u64
+  }
+
+  if as_json != 0i64 {
+    buf_push_lit(out, "{\"path\":")
+    buf_push_json_str(out, path)
+    buf_push_lit(out, ",\"format\":\"wasm\",\"arch\":\"wasm32\",\"version\":")
+    buf_push_u64(out, version)
+    buf_push_lit(out, ",\"bytes\":")
+    buf_push_u64(out, n)
+    buf_push_lit(out, ",\"sections\":")
+    buf_push_u64(out, n_secs)
+    buf_push_lit(out, ",\"text_bytes\":")
+    buf_push_u64(out, code_bytes)
+    buf_push_lit(out, ",\"text_hash\":\"")
+    buf_push_hex16(out, code_hash)
+    buf_push_lit(out, "\"}")
+  } else {
+    buf_push_lit(out, "file: ")
+    buf_push_handle(out, path)
+    buf_push_lit(out, "\nformat: wasm\narch: wasm32\nversion: ")
+    buf_push_u64(out, version)
+    buf_push_lit(out, "\nbytes: ")
+    buf_push_u64(out, n)
+    buf_push_lit(out, "\nsections: ")
+    buf_push_u64(out, n_secs)
+    buf_push_lit(out, "\ntext_bytes: ")
+    buf_push_u64(out, code_bytes)
+    buf_push_lit(out, "\ntext_hash: ")
+    buf_push_hex16(out, code_hash)
+    buf_push_byte(out, 10i64)
+  }
+  return 0i64
+}
+
+fn inspect_one(buf: Handle, path: Handle, out: Handle, as_json: i64) -> i64 {
+  let n: u64 = r6_len(buf)
+  // 1. RMI1 interface
+  if n >= 5u64 && (str_starts_with_at(buf, 0u64, n, "RMI1\n") != 0i64 || str_starts_with_at(buf, 0u64, n, "RMI1\r\n") != 0i64) {
+    return inspect_rmi(buf, path, out, as_json)
+  }
+  // 2. ELF64 (\x7fELF + class 2)
+  if n >= 64u64 && r6_get8(buf, 0u64) == 127i64 && r6_get8(buf, 1u64) == 69i64 && r6_get8(buf, 2u64) == 76i64 && r6_get8(buf, 3u64) == 70i64 && r6_get8(buf, 4u64) == 2i64 {
+    return inspect_elf64(buf, path, out, as_json)
+  }
+  // 3. Mach-O 64 (0xFEEDFACF LE: CF FA ED FE)
+  if n >= 32u64 && rd_u32(buf, 0u64) == 0xfeedfacfu64 {
+    return inspect_macho64(buf, path, out, as_json)
+  }
+  // 4. WebAssembly (\0asm)
+  if n >= 8u64 && r6_get8(buf, 0u64) == 0i64 && r6_get8(buf, 1u64) == 97i64 && r6_get8(buf, 2u64) == 115i64 && r6_get8(buf, 3u64) == 109i64 {
+    return inspect_wasm(buf, path, out, as_json)
+  }
+  // 5. COFF object (x86_64 0x8664 or ARM64 0xAA64 with valid section table bounds)
+  if n >= 20u64 {
+    let mach: u64 = rd_u16(buf, 0u64)
+    let nsec: u64 = rd_u16(buf, 2u64)
+    let optsz: u64 = rd_u16(buf, 16u64)
+    if (mach == 0x8664u64 || mach == 0xaa64u64) && nsec > 0u64 && nsec <= 1024u64 && 20u64 + optsz + nsec * 40u64 <= n {
+      return inspect_coff(buf, path, out, as_json)
+    }
+  }
+  eprint_pair("runelle2-inspect: unrecognized binary format: ", path)
+  return 1i64
+}
+
+// ----------------------------------------------------------------------------
+// 3. CLI Dispatch
+// ----------------------------------------------------------------------------
+
+fn print_help() -> i64 {
+  print_lit("Usage:")
+  print_lit("  runelle2-inspect --version")
+  print_lit("  runelle2-inspect --help")
+  print_lit("  runelle2-inspect [--json] <file1> [file2...]")
+  return 0i64
+}
+
+fn free_files(files: Handle, n_files: u64) -> i64 {
+  let mut k: u64 = 0u64
+  while k < n_files {
+    r6_free(Handle(u64(r6_get64(files, k))))
+    k = k + 1u64
+  }
+  r6_free(files)
+  return 0i64
+}
+
+fn run_cli() -> i64 {
+  let argc: i64 = r6_argc()
+  if argc < 2i64 {
+    return print_help()
+  }
+  let arg1: Handle = r6_argv(1i64)
+  if eq_lit(arg1, "--version") != 0i64 || eq_lit(arg1, "-V") != 0i64 {
+    r6_free(arg1)
+    print_lit("runelle2-inspect 2.0.0-stage6")
+    return 0i64
+  }
+  if eq_lit(arg1, "--help") != 0i64 || eq_lit(arg1, "-h") != 0i64 || eq_lit(arg1, "help") != 0i64 {
+    r6_free(arg1)
+    return print_help()
+  }
+  r6_free(arg1)
+
+  let mut as_json: i64 = 0i64
+  let files: Handle = r6_alloc(u64(argc) * 8u64)
+  let mut n_files: u64 = 0u64
+  let mut i: i64 = 1i64
+  while i < argc {
+    let a: Handle = r6_argv(i)
+    if eq_lit(a, "--json") != 0i64 {
+      r6_free(a)
+      as_json = 1i64
+    } else {
+      r6_set64(files, n_files, i64(u64(a)))
+      n_files = n_files + 1u64
+    }
+    i = i + 1i64
+  }
+
+  if n_files == 0u64 {
+    eprint_lit("runelle2-inspect: at least one file is required")
+    free_files(files, n_files)
+    return 1i64
+  }
+
+  let out: Handle = buf_new(512u64)
+  if as_json != 0i64 && n_files > 1u64 {
+    buf_push_byte(out, 91i64)
+  }
+
+  let mut fi: u64 = 0u64
+  while fi < n_files {
+    let fp: Handle = Handle(u64(r6_get64(files, fi)))
+    let data: Handle = r6_file_read(fp)
+    if u64(data) == 0u64 {
+      eprint_pair("runelle2-inspect: failed to read file: ", fp)
+      buf_free(out)
+      free_files(files, n_files)
+      return 1i64
+    }
+    if fi > 0u64 {
+      if as_json != 0i64 {
+        buf_push_byte(out, 44i64)
+      } else {
+        buf_push_lit(out, "---\n")
+      }
+    }
+    let rc: i64 = inspect_one(data, fp, out, as_json)
+    r6_free(data)
+    if rc != 0i64 {
+      buf_free(out)
+      free_files(files, n_files)
+      return 1i64
+    }
+    fi = fi + 1u64
+  }
+
+  if as_json != 0i64 {
+    if n_files > 1u64 { buf_push_byte(out, 93i64) }
+    buf_push_byte(out, 10i64)
+  }
+
+  free_files(files, n_files)
+  let rendered: Handle = buf_finish(out)
+  r6_write_handle(rendered)
+  r6_free(rendered)
+  return 0i64
+}
+
+fn main() -> i64 {
+  let rc: i64 = run_cli()
+  geis r6_vheap_live_handles() == 0u64
+  return rc
+}

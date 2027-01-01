@@ -1,0 +1,230 @@
+# Migrating from Runelle 1.x to Runelle 2.0 (Stage-6c/d)
+
+This guide covers upgrading Runelle `1.x` (Stage-4/5) codebases, manifests, runtime bindings, and Standard/Spell sources to **Runelle 2.0** (Stage-6c/d).
+
+> **Additive Compatibility:** Runelle 2.0's Stage-6 toolchain (`rc6_3`, `runtime-stage6-vheap.c`, `stdlib/stage6/`, `tools/stage6/`) lives strictly alongside the frozen Stage-4/5 `1.2`/`1.3` contracts so existing projects can migrate incrementally without breaking builds.
+
+---
+
+## 1. What Changed Between 1.x and 2.0
+
+| Area | Runelle 1.x (Stage-4 / Stage-5) | Runelle 2.0 (Stage-6c / Stage-6d) |
+| --- | --- | --- |
+| **Scalar & Vector Types** | Single `Int` (`i32`) core; `i64`/`f64` via handle slots | Native 64-bit typed core (`i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, `Handle`, `str`/`String`), 128-bit SIMD (`v2f64`, `v4f32`) |
+| **Aggregates & Sum Types** | Manual 32-bit handle layouts (`r4_get32`/`r4_set32`) | Unboxed SROA `struct`/`form` (1–2 fields in regs, 3–8 fields via hidden `sret` ABI), `enum`/`element` + exhaustive `match` + postfix `?` |
+| **Memory Model** | 31-bit handle (`131,071` max handles, `128 MiB` cap) | 64-bit generational handle (`67,108,864` demand-paged slots, 64-shard MT vheap, zero `128 MiB` cap), scope `tether`/`anchor` + inline `ptr_*`, scratch regions, escape-to-region optimization |
+| **Effects & DI** | Manual callback threading | Zero-alloc lexical `service`/`provide` (Spell `foundation`/`channel`) with LIFO unwinding across early `return` and `?` |
+| **Generics, Traits & Closures** | Stage-4 front-end lowering | Native Stage-6c monomorphized generics (`struct<T>`, `fn<T: Trait>`), zero-vtable `trait`/`impl`/`grant`, function pointers `fn(...) -> R` & closures `Fn(...) -> R` |
+| **Compilation Model** | Single whole-program concatenated translation unit | True separate compilation: relocatable `.o`/`.obj` + content-hashed `RMI1` interfaces (`.rmi`) via `--lib --emit-rmi` / `--import-rmi` |
+| **Compiler & Runtime** | `rc4opt_3` / `rc5opt_3` + `runtime-stage4*.c` | Pure self-hosted `rc6_3` (`< 384 KiB`, `rc6_2.o === rc6_3.o`) + single C11 `runtime-stage6-vheap.c` (`NEEDED: [libc.so.6]` only on Linux, `GNU_STACK RW`) |
+| **Cross-OS Backends** | Separate compiler binaries (`rc4-win64`, `rc4-arm64`) | Unified `--target x64-elf \| win64-coff \| arm64-elf \| arm64-macho` (bit-identical AArch64 `.text` across ELF & Mach-O) + zero-linker `--emit-exe` |
+
+---
+
+## 2. Syntax & Type-System Upgrades
+
+### 2.1 Explicit Native Integer & Float Types
+
+Replace Stage-4 untyped `Int` (`i32`) with explicit native widths (`i64` for signed counts/indices, `u64` for byte lengths/bitmasks/hashes, `f64`/`f32` for unboxed IEEE-754 math):
+
+```runelle
+// Runelle 1.x
+fn add_scaled(a: Int, b: Int) -> Int {
+  return a + b * 2
+}
+
+// Runelle 2.0 (Stage-6c)
+export fn add_scaled(a: i64, b: i64) -> i64 {
+  return a + b * 2i64
+}
+```
+
+- Checked signed integers (`i32`, `i64`) deterministically trap with `exit 3` on overflow, division by zero, or `INT_MIN / -1` (refinement elides proven-safe checks automatically).
+- Unsigned `u64` wraps modularly (`+`, `-`, `*`, `&`, `|`, `^`, `shl`, `shr`), trapping `exit 3` only on division by zero.
+- Use explicit casts `i32(x)`, `i64(x)`, `u64(x)`, `f32(x)`, `f64(x)`, `Handle(x)`, `f64_from_f32(x)`, `f32_from_f64(x)`, `i64_from_f64(x)`.
+
+### 2.2 Loops, Indexing & Explicit Returns
+
+Stage-6c compiles directly from flat block-parameter SSA IR with minimal surface syntax:
+
+- Use `while` loops (no `for` loops in Stage-6c core).
+- Use explicit assignment `i = i + 1i64` (no `+=` / `-=`).
+- Use `tether h as p, n { ptr_get8(p, i, n) }` or `r6_get*`/`r6_set*` instead of `a[i]` indexing.
+- Keep `struct`/`form` fields flat scalars (`i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, `Handle`, `v2f64`, `v4f32`, up to 8 fields; no nested structs inside structs).
+- Always write an explicit `return` statement in every function.
+
+### 2.3 Enums, Exhaustive `match`, and Postfix `?`
+
+Replace manual integer error codes and tag fields with `enum` (Spell `element`):
+
+```runelle
+export enum ParseResult {
+  Ok(i64),       // Variant 0 is unwrapped by postfix '?'
+  Err(i64),      // Non-zero variants trigger LIFO unwind & early return
+}
+
+export fn parse_and_double(x: i64) -> ParseResult {
+  let v: i64 = check_positive(x)?
+  return ParseResult::Ok(v * 2i64)
+}
+```
+
+- `match` expressions are verified for compile-time exhaustiveness across all enum variants.
+- Postfix `?` automatically unwinds all enclosing `tether`/`anchor` pins and `provide`/`channel` lexical service bindings in reverse (LIFO) order before returning the error variant.
+
+### 2.4 Zero-Copy Scope Tethering (`tether`/`anchor`) & Strings
+
+- String literals `"hello"` materialize as generational `Handle` (`str` / `String` alias `Handle`). Free owned string handles with `r6_free(s)` to keep `r6_vheap_live_handles() == 0`.
+- Pin any `Handle` once outside hot loops with `tether h as p, n { ... }` (Spell: `anchor h as p, n { ... }`) and access elements inline via bounds-checked `ptr_get8`, `ptr_set8`, `ptr_get64`, `ptr_set64`, `ptr_getf64`, `ptr_setf64`. Freeing or reallocating a tethered handle deterministically traps with `exit 2`.
+
+---
+
+## 3. Runtime API Mapping (Stage-4 -> Stage-6c/d)
+
+| Stage-4 Runtime (`runtime-stage4*.c`) | Stage-6 Runtime (`runtime-stage6-vheap.c`) | Notes |
+| --- | --- | --- |
+| `r4_alloc(n)` | `r6_alloc(n: u64) -> Handle` | 64-bit generational handle, demand-paged, no `128 MiB` cap |
+| `r4_realloc(h, n)` | `r6_realloc(h: Handle, n: u64) -> Handle` | Traps `exit 2` if `h` is tethered |
+| `r4_free(h)` | `r6_free(h: Handle) -> i64` | Increments 24-bit generation; UAF/double-free traps `exit 2` |
+| `r4_len(h)` | `r6_len(h: Handle) -> u64` | Exact 64-bit byte length |
+| `r4_get8` / `r4_set8` | `r6_get8` / `r6_set8` or `tether` + `ptr_get8` / `ptr_set8` | Prefer `tether`/`ptr_*` in loops (inline bounds check + refinement elision) |
+| `r4_get32` / `r4_set32` | `r6_get32` / `r6_set32`, `r6_get64` / `r6_set64`, `r6_getf32`/`setf32`, `r6_getf64`/`setf64` | Native 64-bit & IEEE-754 element accessors |
+| `r4_copy` | `r6_copy(dst, dst_off, src, src_off, n) -> i64` | Overlap-safe `memmove` with bounds traps (`exit 2`) |
+| `r4_print_h(s)` | `r6_print_str(s: str) -> i64` (`r6_eprint_str` for stderr) | Plus `r6_print_i64`, `r6_print_u64`, `r6_write_handle`, `r6_write_byte` |
+| `r4_str_eq` / concat | `r6_str_eq(a, b) -> i64`, `r6_str_concat(a, b) -> String` | Built into core runtime |
+| `r4_file_read` / `r4_file_write` | `r6_file_read(path) -> Handle`, `r6_file_write(path, data) -> i64` | Plus `r6_file_exists`, `r6_mkdir`, `r6_file_mtime_ns` |
+| `r4_argc` / `r4_argv` / `r4_env` | `r6_argc() -> i64`, `r6_argv(i) -> Handle`, `r6_env(name) -> Handle` | Returns `Handle(0u64)` if env var unset |
+| `r4_clock_ms()` | `r6_clock_ns() -> u64` | Monotonic nanosecond clock (`ns / 1000000u64` for ms) |
+| `r4_get` / `r4_put` (`g_cells`) | `r6_root_set` / `r6_root_get` / `r6_sget` / `r6_sput` (or explicit `Handle`) | Zero fixed global arrays! |
+| `r4_live_handles()` | `r6_vheap_live_handles() -> u64`, `r6_vheap_alloc_count() -> u64` | Assert `== 0u64` in tests to prove zero leaks |
+| *(new in Stage-6c/d)* | `r6_region_enter` / `r6_region_alloc_u64` / `r6_region_exit` | Thread-local 1 MiB bump-pointer scratch regions |
+| *(new in Stage-6d MT)* | `r6_thread_spawn` / `r6_thread_join` / `r6_atomic_*` / `r6_mutex_*` / `r6_chan_*` | 64-shard MT vheap, thread-local regions & services, zero `libpthread` NEEDED on Linux |
+
+---
+
+## 4. Automated Codemod (`migrate-v2.js`)
+
+Run the deterministic v1 -> v2 codemod before finishing manual refactors:
+
+```bash
+# Preview changes without modifying files
+node tools/stage6/migrate-v2.js --to-stage6 --dry-run path/to/module.runelle
+
+# Check whether any file still needs v1 -> v2 migration (CI gate, non-zero if changes needed)
+node tools/stage6/migrate-v2.js --to-stage6 --check src/
+
+# Apply migration in place (preserves comments and emits manual-review TODO markers)
+node tools/stage6/migrate-v2.js --to-stage6 path/to/module.runelle
+```
+
+What `migrate-v2.js` automates:
+1. Rewrites Stage-4 `Int` annotations to `i64`.
+2. Rewrites 1-to-1 Stage-4 runtime calls (`r4_alloc`, `r4_realloc`, `r4_free`, `r4_len`, `r4_get8`/`set8`, `r4_get32`/`set32`, `r4_copy`, `r4_print_h`, `r4_file_read`/`write`, `r4_clock_ms`, `r4_env`, `r4_mkdir`, `r4_file_exists`) to their `r6_*` counterparts.
+3. Preserves all existing comments and string literals intact.
+4. Flags manual-review items that require semantic migration:
+   - Fixed global cell arrays (`r4_get`/`r4_put` -> migrate to explicit `Handle` structs or `r6_root_set`/`r6_sget`/`r6_sput`).
+   - 32-bit packed struct handles (`r4_get32` slot tables -> upgrade to native SROA/sret `struct`/`form` or 64-bit `r6_get64` layouts).
+   - Stage-4-only host externs (e.g., custom C bridges) -> update C signatures from `int32_t` handles to `uint64_t` Stage-6 handles.
+
+---
+
+## 5. True Separate Compilation (`.rmi`), Native CLI & Incremental DAG
+
+Instead of concatenating all stdlib and app files into one giant source buffer, Runelle 2.0 compiles each module once into an object file (`.o`/`.obj`) and a compact content-hashed `RMI1` interface (`.rmi`):
+
+```bash
+# 1. Compile reusable modules once (emits .o + RMI1 .rmi)
+rc6_3 stdlib/stage6/grimoire.runelle --lib --emit-rmi build/grimoire.rmi -o build/grimoire.o
+rc6_3 src/engine.runelle --lib --import-rmi build/grimoire.rmi --emit-rmi build/engine.rmi -o build/engine.o
+
+# 2. Compile executable importing ONLY .rmi headers (zero reparsing of library source!)
+rc6_3 src/main.runelle --import-rmi build/grimoire.rmi --import-rmi build/engine.rmi -o build/main.o
+
+# 3. Link with runtime-stage6-vheap.o only
+cc -no-pie build/main.o build/engine.o build/grimoire.o runtime-stage6-vheap.o -Wl,-z,noexecstack -o build/app
+```
+
+### Incremental DAG Builds & Native CLI
+
+- **Native CLI (`tools/stage6/runelle2-cli.runelle`):** `runelle2 build`, `runelle2 run`, `runelle2 check`, `runelle2 rmi-hash <file.rmi>`.
+- **Content-Hashed DAG Builder (`tools/stage6/build-graph.js`):** Caches `(source_sha256, dep_rmi_hashes, emitted_rmi_hash)`. Body-only edits that leave `RMI1 HASH` unchanged recompile **only** the edited `.o` and skip all downstream compilations before relinking.
+- **4-OS Cross-Compilation:** Pass `--target x64-elf`, `--target win64-coff`, `--target arm64-elf`, or `--target arm64-macho` to any `rc6_3` invocation (AArch64 ELF and Mach-O emit 100% bit-identical `.text` machine code).
+
+---
+
+## 6. Standard <-> Spell Dual Syntax (1:1 Bit-Identical Parity)
+
+In Runelle 2.0 Stage-6c, Standard and Spell keywords lex to identical token IDs before parsing, guaranteeing **byte-for-byte identical `.o` and `.rmi` outputs**:
+
+| Standard Keyword | Spell Keyword | Role |
+| --- | --- | --- |
+| `program` | `spell` / `system` | Executable program unit |
+| `module` | `domain` | Module namespace declaration |
+| `import` | `access` | Module import |
+| `export` / `pub` | `grant` / `manifest` | Exported symbol (`STB_GLOBAL` + `.rmi` entry) |
+| `const` | `rune` | Module-local typed constant |
+| `fn` | `art` | Function declaration |
+| `struct` | `form` | Unboxed SROA / `sret` aggregate type |
+| `enum` | `element` | Tagged union with exhaustive `match` & `?` |
+| `let` | `bind` | Local immutable or `mut` binding |
+| `geis` | `ward` | Deterministic runtime safety guard (`exit 2` on breach) |
+| `service` | `foundation` | Lexical handler interface contract |
+| `provide` | `channel` | Scoped lexical handler binding (LIFO unwind on `return`/`?`) |
+| `tether h as p, n` | `anchor h as p, n` | Scoped zero-copy pointer pinning (LIFO unwind on `return`/`?`) |
+| `impl Trait for Type` | `grant Trait for Type` | Zero-vtable static-dispatch trait implementation |
+
+### Side-by-Side Example (`stdlib/stage6/grimoire.runelle`)
+
+**Spell Notation:**
+
+```runelle
+spell
+access s6_grimoire
+
+art run_ritual(pool: Handle, circle: Handle, payload: Handle) -> Omen {
+  channel ManaBudget {
+    spend: grimoire_budget_abundant_spend,
+    remaining: grimoire_budget_abundant_rem
+  } {
+    channel AuditCircle { trace: grimoire_audit_mix } {
+      bind digest: i64 = grimoire_invoke_ritual(pool, circle, payload, 1i64, 25i64)?
+      ward digest >= 0i64
+      return Omen::Blessing(digest)
+    }
+  }
+  return Omen::Curse(403i64)
+}
+```
+
+**Standard Notation (compiles to bit-identical `.o` and `.rmi`):**
+
+```runelle
+program
+import s6_grimoire
+
+fn run_ritual(pool: Handle, circle: Handle, payload: Handle) -> Omen {
+  provide ManaBudget {
+    spend: grimoire_budget_abundant_spend,
+    remaining: grimoire_budget_abundant_rem
+  } {
+    provide AuditCircle { trace: grimoire_audit_mix } {
+      let digest: i64 = grimoire_invoke_ritual(pool, circle, payload, 1i64, 25i64)?
+      geis digest >= 0i64
+      return Omen::Blessing(digest)
+    }
+  }
+  return Omen::Curse(403i64)
+}
+```
+
+---
+
+## 7. Verification Checklist for Migrated Modules
+
+Before completing a Runelle 2.0 port, verify every item below:
+
+1. **Zero legacy Stage-4 symbols:** `nm <binary>` contains zero `r4_*` references and zero `g_cells` globals.
+2. **Zero vheap leaks:** Assert `r6_vheap_live_handles() == 0u64` at the end of every test binary (remembering to `r6_free` every runtime string literal handle).
+3. **Clean binary hygiene (Linux):** `readelf -d <binary>` lists `NEEDED: [libc.so.6]` only and `readelf -lW <binary>` reports `GNU_STACK RW`.
+4. **Separate `.rmi` compilation:** Downstream tests import only `--import-rmi <mod.rmi>` without concatenating library sources.
+5. **Cross-OS target parity:** Compile every library module with `--target win64-coff`, `--target arm64-elf`, and `--target arm64-macho`, verifying bit-identical AArch64 `.text` between `arm64-elf` and `arm64-macho`.

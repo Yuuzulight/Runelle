@@ -1,0 +1,129 @@
+// Runelle 2.0 (Stage-6) Showcase 02: Escape-to-Region Scratch Memory & Lexical Services
+//
+// Demonstrates:
+//   1. Automatic escape-to-region optimization (`opt_escape_to_region`):
+//      non-escaping `r6_alloc(256u64)` + `r6_free(buf)` compiles to bump-pointer
+//      region frames (`r6_region_enter` / `r6_region_alloc_u64` / `r6_region_exit`)
+//      with ZERO generational vheap allocations.
+//   2. Explicit bump-pointer scratch region frames for short-lived phase buffers.
+//   3. Lexical `service`/`provide` dependency injection with deterministic LIFO
+//      unwinding across both normal exits and early `return` paths.
+
+program
+
+service Policy {
+  fn adjust(raw: i64) -> i64
+}
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+extern fn r6_vheap_alloc_count() -> u64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_print_u64(v: u64) -> i64
+
+// Compiler lowers this non-escaping scratch buffer into region bump allocation:
+// 0 vheap allocations regardless of how many times it is called!
+export fn scratch_histogram_sum(seed: i64) -> i64 {
+  let buf: Handle = r6_alloc(256u64)
+  let mut i: i64 = 0i64
+  while i < 32i64 {
+    r6_set64(buf, u64(i), (i + 1i64) * 3i64 + seed)
+    i = i + 1i64
+  }
+  let mut acc: i64 = 0i64
+  let mut j: i64 = 0i64
+  while j < 32i64 {
+    acc = acc + r6_get64(buf, u64(j))
+    j = j + 1i64
+  }
+  r6_free(buf)
+  return acc
+}
+
+// Explicit region frame allocation for phase-scoped scratch storage
+fn explicit_region_dot(n: u64) -> i64 {
+  let mark: u64 = r6_region_enter()
+  let pa: u64 = r6_region_alloc_u64(n * 8u64)
+  let pb: u64 = r6_region_alloc_u64(n * 8u64)
+  let mut i: u64 = 0u64
+  while i < n {
+    ptr_set64(pa, i, n, i64(i) + 1i64)
+    ptr_set64(pb, i, n, i64(i) * 2i64 + 1i64)
+    i = i + 1u64
+  }
+  let mut sum: i64 = 0i64
+  let mut j: u64 = 0u64
+  while j < n {
+    sum = sum + ptr_get64(pa, j, n) * ptr_get64(pb, j, n)
+    j = j + 1u64
+  }
+  r6_region_exit(mark)
+  return sum
+}
+
+fn standard_policy(raw: i64) -> i64 {
+  return raw + 15i64
+}
+
+fn surge_policy(raw: i64) -> i64 {
+  return raw * 2i64 + 5i64
+}
+
+fn early_return_override(x: i64) -> i64 {
+  provide Policy { adjust: surge_policy } {
+    if x > 0i64 {
+      return Policy::adjust(x)
+    }
+  }
+  return 0i64
+}
+
+fn main() -> i64 {
+  let title: str = "Runelle 2.0 Stage-6: Escape-to-Region & Lexical Services"
+  r6_print_str(title)
+  r6_free(title)
+
+  // 1. Escape-to-region across 64 calls -> 0 vheap allocations
+  let before_allocs: u64 = r6_vheap_alloc_count()
+  let mut hist_total: i64 = 0i64
+  let mut round: i64 = 0i64
+  while round < 64i64 {
+    hist_total = hist_total + scratch_histogram_sum(round)
+    round = round + 1i64
+  }
+  let reg_dot: i64 = explicit_region_dot(16u64)
+  let after_allocs: u64 = r6_vheap_alloc_count()
+  let vheap_delta: u64 = after_allocs - before_allocs
+  geis vheap_delta == 0u64
+
+  r6_print_i64(hist_total)
+  r6_print_i64(reg_dot)
+  r6_print_u64(vheap_delta)
+
+  // 2. Lexical service/provide with early-return LIFO restoration
+  let svc_before: u64 = r6_vheap_alloc_count()
+  provide Policy { adjust: standard_policy } {
+    let base_quote: i64 = Policy::adjust(20i64)
+    let surge_quote: i64 = early_return_override(20i64)
+    let restored_quote: i64 = Policy::adjust(20i64)
+    geis restored_quote == base_quote
+    r6_print_i64(base_quote)
+    r6_print_i64(surge_quote)
+    r6_print_i64(restored_quote)
+  }
+  let svc_delta: u64 = r6_vheap_alloc_count() - svc_before
+  geis svc_delta == 0u64
+  r6_print_u64(svc_delta)
+
+  let live: u64 = r6_vheap_live_handles()
+  geis live == 0u64
+  r6_print_u64(live)
+  return 0i64
+}

@@ -1,0 +1,426 @@
+// Runelle 2.0 Stage-6 Stdlib: Signature Spell-Syntax Grimoire Module
+//
+// Written in pure Fate-inspired Spell syntax:
+//   domain, rune, grant, form, element, foundation, channel, anchor, ward, art, bind
+//
+// Provides:
+//   - ManaBudget   (lexical step-budgeting foundation + stateful ManaPool handle)
+//   - AuditCircle  (lexical event-tracing foundation + stateful AuditCircle ring)
+//   - Omen         (Blessing / Curse / Sealed result element with '?' LIFO unwinding)
+//   - ward guards  (deterministic bounded-field runtime invariant guards)
+//   - ManaSource   (zero-vtable static dispatch via Spell 'grant Trait for Form')
+domain s6_grimoire
+
+rune OMEN_BLESSING: i64 = 0
+rune OMEN_CURSE: i64 = 1
+rune OMEN_SEALED: i64 = 2
+
+rune CURSE_RANGE_BREACH: i64 = 400
+rune CURSE_WARD_BREACH: i64 = 403
+rune CURSE_NULL_HANDLE: i64 = 404
+rune CURSE_DIV_ZERO: i64 = 422
+rune CURSE_MANA_DEPLETED: i64 = 429
+
+rune FNV_OFFSET_BASIS: u64 = 14695981039346656037
+rune FNV_PRIME: u64 = 1099511628211
+
+extern art r6_alloc(bytes: u64) -> Handle
+extern art r6_free(h: Handle) -> i64
+extern art r6_len(h: Handle) -> u64
+extern art r6_get64(h: Handle, idx: u64) -> i64
+extern art r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// Variant 0 (Blessing) is the happy path unwrapped by postfix '?'.
+// Curse and Sealed trigger automatic LIFO unwinding of active 'channel' and 'anchor' scopes.
+grant element Omen {
+  Blessing(i64),
+  Curse(i64),
+  Sealed(i64),
+}
+
+// Four-stage ritual lifecycle state.
+grant element CircleStage {
+  Inscribed,
+  Channeled,
+  Sealed,
+  Broken,
+}
+
+// 4-field sret ABI ritual seal summary exported across .rmi boundaries.
+grant form SpellSeal {
+  ok: i64,
+  value: i64,
+  mana_spent: i64,
+  trace_hash: u64,
+}
+
+// 4-field sret ABI mana reservoir snapshot exported across .rmi boundaries.
+grant form ManaPool {
+  remaining: i64,
+  spent: i64,
+  cap: i64,
+  steps: i64,
+}
+
+// Lexical step-budgeting foundation (channel ManaBudget { spend: ..., remaining: ... } { ... }).
+grant foundation ManaBudget {
+  art spend(cost: i64) -> i64
+  art remaining() -> i64
+}
+
+// Lexical tracing foundation (channel AuditCircle { trace: ... } { ... }).
+grant foundation AuditCircle {
+  art trace(event_id: i64, payload: i64) -> i64
+}
+
+// Zero-vtable static dispatch via Spell 'grant Trait for Form'.
+form OdCharge {
+  energy: i64,
+  circuits: i64,
+}
+
+form LeylinePulse {
+  flow: i64,
+  resonance: i64,
+}
+
+trait ManaSource {
+  art yield_mana(self) -> i64
+}
+
+grant ManaSource for OdCharge {
+  art yield_mana(self) -> i64 {
+    return self.energy * self.circuits
+  }
+}
+
+grant ManaSource for LeylinePulse {
+  art yield_mana(self) -> i64 {
+    return self.flow + self.resonance * 2i64
+  }
+}
+
+art grim_measure_source<T: ManaSource>(src: T) -> i64 {
+  return src.yield_mana()
+}
+
+grant art grimoire_measure_od(energy: i64, circuits: i64) -> i64 {
+  ward energy >= 0i64 && circuits >= 0i64
+  bind od: OdCharge = OdCharge { energy: energy, circuits: circuits }
+  return grim_measure_source(od)
+}
+
+grant art grimoire_measure_leyline(flow: i64, resonance: i64) -> i64 {
+  ward flow >= 0i64 && resonance >= 0i64
+  bind ley: LeylinePulse = LeylinePulse { flow: flow, resonance: resonance }
+  return grim_measure_source(ley)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Omen Result Constructors & Checked Helpers
+// ---------------------------------------------------------------------------
+
+grant art omen_blessing(v: i64) -> Omen {
+  return Omen::Blessing(v)
+}
+
+grant art omen_curse(code: i64) -> Omen {
+  return Omen::Curse(code)
+}
+
+grant art omen_sealed(code: i64) -> Omen {
+  return Omen::Sealed(code)
+}
+
+grant art omen_checked_div(a: i64, b: i64) -> Omen {
+  if b == 0i64 { return Omen::Curse(CURSE_DIV_ZERO) }
+  return Omen::Blessing(a / b)
+}
+
+grant art omen_checked_range(v: i64, lo: i64, hi: i64) -> Omen {
+  if v < lo || v > hi { return Omen::Curse(CURSE_RANGE_BREACH) }
+  return Omen::Blessing(v)
+}
+
+grant art omen_require_handle(h: Handle) -> Omen {
+  if u64(h) == 0u64 { return Omen::Curse(CURSE_NULL_HANDLE) }
+  return Omen::Blessing(i64(r6_len(h)))
+}
+
+grant art grimoire_stage_code(raw: i64) -> i64 {
+  bind st: CircleStage = if raw <= 0i64 {
+    CircleStage::Inscribed
+  } else if raw == 1i64 {
+    CircleStage::Channeled
+  } else if raw == 2i64 {
+    CircleStage::Sealed
+  } else {
+    CircleStage::Broken
+  }
+  return match st {
+    CircleStage::Inscribed => 10i64,
+    CircleStage::Channeled => 20i64,
+    CircleStage::Sealed => 30i64,
+    CircleStage::Broken => 99i64,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Bounded-Field 'ward' Invariant Guards (deterministic exit 2 on breach)
+// ---------------------------------------------------------------------------
+
+grant art ward_positive(v: i64) -> i64 {
+  ward v > 0i64
+  return v
+}
+
+grant art ward_in_range(v: i64, lo: i64, hi: i64) -> i64 {
+  ward lo <= hi
+  ward v >= lo && v <= hi
+  return v
+}
+
+grant art ward_handle_min_bytes(h: Handle, min_bytes: u64) -> u64 {
+  ward u64(h) != 0u64
+  bind n: u64 = r6_len(h)
+  ward n >= min_bytes
+  return n
+}
+
+// Zero-copy anchored FNV-1a 64-bit checksum guarded by a minimum-length ward.
+grant art ward_anchor_fnv64(buf: Handle, min_bytes: u64) -> u64 {
+  ward u64(buf) != 0u64
+  bind mut h: u64 = FNV_OFFSET_BASIS
+  anchor buf as p, n {
+    ward n >= min_bytes
+    bind mut i: u64 = 0u64
+    while i < n {
+      bind b: u64 = u64(ptr_get8(p, i, n))
+      h = (h ^ b) * FNV_PRIME
+      i = i + 1u64
+    }
+  }
+  return h
+}
+
+// ---------------------------------------------------------------------------
+// 3. Built-In Lexical Foundation Handlers (ManaBudget & AuditCircle)
+// ---------------------------------------------------------------------------
+
+grant art grimoire_budget_abundant_spend(cost: i64) -> i64 {
+  if cost < 0i64 || cost > 1000i64 { return -1i64 }
+  return 1000i64 - cost
+}
+
+grant art grimoire_budget_abundant_rem() -> i64 {
+  return 1000i64
+}
+
+grant art grimoire_budget_strict_spend(cost: i64) -> i64 {
+  if cost < 0i64 || cost > 5i64 { return -1i64 }
+  return 5i64 - cost
+}
+
+grant art grimoire_budget_strict_rem() -> i64 {
+  return 5i64
+}
+
+grant art grimoire_budget_exhausted_spend(cost: i64) -> i64 {
+  bind _c: i64 = cost
+  return -1i64
+}
+
+grant art grimoire_budget_exhausted_rem() -> i64 {
+  return 0i64
+}
+
+grant art grimoire_audit_silent(event_id: i64, payload: i64) -> i64 {
+  return event_id + payload
+}
+
+grant art grimoire_audit_mix(event_id: i64, payload: i64) -> i64 {
+  bind mut h: u64 = FNV_OFFSET_BASIS
+  h = (h ^ u64(event_id)) * FNV_PRIME
+  h = (h ^ u64(payload)) * FNV_PRIME
+  return i64(h & 9223372036854775807u64)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Stateful ManaPool & AuditCircle Handles (Generational VHeap, 0 Leaks)
+// ---------------------------------------------------------------------------
+
+// ManaPool handle layout (32 bytes = 4 x i64): [0]=remaining, [1]=spent, [2]=cap, [3]=steps
+grant art grimoire_pool_new(cap: i64) -> Handle {
+  ward cap >= 0i64
+  bind h: Handle = r6_alloc(32u64)
+  anchor h as p, n {
+    bind q: u64 = n / 8u64
+    ptr_set64(p, 0u64, q, cap)
+    ptr_set64(p, 1u64, q, 0i64)
+    ptr_set64(p, 2u64, q, cap)
+    ptr_set64(p, 3u64, q, 0i64)
+  }
+  return h
+}
+
+grant art grimoire_pool_free(pool: Handle) -> i64 {
+  if u64(pool) == 0u64 { return 0i64 }
+  return r6_free(pool)
+}
+
+grant art grimoire_pool_spend(pool: Handle, cost: i64) -> Omen {
+  if u64(pool) == 0u64 { return Omen::Curse(CURSE_NULL_HANDLE) }
+  if cost < 0i64 { return Omen::Curse(CURSE_RANGE_BREACH) }
+  anchor pool as p, n {
+    bind q: u64 = n / 8u64
+    ward q >= 4u64
+    bind rem: i64 = ptr_get64(p, 0u64, q)
+    if cost > rem {
+      return Omen::Curse(CURSE_MANA_DEPLETED)
+    }
+    bind new_rem: i64 = rem - cost
+    bind spent: i64 = ptr_get64(p, 1u64, q) + cost
+    bind steps: i64 = ptr_get64(p, 3u64, q) + 1i64
+    ptr_set64(p, 0u64, q, new_rem)
+    ptr_set64(p, 1u64, q, spent)
+    ptr_set64(p, 3u64, q, steps)
+    return Omen::Blessing(new_rem)
+  }
+  return Omen::Curse(CURSE_WARD_BREACH)
+}
+
+grant art grimoire_pool_snapshot(pool: Handle) -> ManaPool {
+  ward u64(pool) != 0u64
+  bind mut rem: i64 = 0i64
+  bind mut spent: i64 = 0i64
+  bind mut cap: i64 = 0i64
+  bind mut steps: i64 = 0i64
+  anchor pool as p, n {
+    bind q: u64 = n / 8u64
+    ward q >= 4u64
+    rem = ptr_get64(p, 0u64, q)
+    spent = ptr_get64(p, 1u64, q)
+    cap = ptr_get64(p, 2u64, q)
+    steps = ptr_get64(p, 3u64, q)
+  }
+  return ManaPool { remaining: rem, spent: spent, cap: cap, steps: steps }
+}
+
+// AuditCircle ring layout:
+// Header (32 bytes = 4 x i64): [0]=count, [1]=cap, [2]=rolling_hash_u64, [3]=ring_handle
+// Ring entries (16 bytes each): [idx*2]=event_id, [idx*2+1]=payload
+grant art grimoire_circle_new(max_entries: u64) -> Handle {
+  bind cap: u64 = if max_entries < 4u64 { 4u64 } else { max_entries }
+  bind hdr: Handle = r6_alloc(32u64)
+  bind ring: Handle = r6_alloc(cap * 16u64)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, i64(cap))
+  r6_set64(hdr, 2u64, i64(FNV_OFFSET_BASIS))
+  r6_set64(hdr, 3u64, i64(u64(ring)))
+  return hdr
+}
+
+grant art grimoire_circle_free(circle: Handle) -> i64 {
+  if u64(circle) == 0u64 { return 0i64 }
+  bind ring: Handle = Handle(u64(r6_get64(circle, 3u64)))
+  r6_free(ring)
+  return r6_free(circle)
+}
+
+grant art grimoire_circle_record(circle: Handle, event_id: i64, payload: i64) -> i64 {
+  ward u64(circle) != 0u64
+  bind cnt: u64 = u64(r6_get64(circle, 0u64))
+  bind cap: u64 = u64(r6_get64(circle, 1u64))
+  bind prev_h: u64 = u64(r6_get64(circle, 2u64))
+  bind ring: Handle = Handle(u64(r6_get64(circle, 3u64)))
+  bind slot: u64 = cnt % cap
+  anchor ring as rp, rn {
+    bind q: u64 = rn / 8u64
+    ptr_set64(rp, slot * 2u64, q, event_id)
+    ptr_set64(rp, slot * 2u64 + 1u64, q, payload)
+  }
+  bind mut nh: u64 = (prev_h ^ u64(event_id)) * FNV_PRIME
+  nh = (nh ^ u64(payload)) * FNV_PRIME
+  r6_set64(circle, 0u64, i64(cnt + 1u64))
+  r6_set64(circle, 2u64, i64(nh))
+  return i64(cnt + 1u64)
+}
+
+grant art grimoire_circle_count(circle: Handle) -> i64 {
+  ward u64(circle) != 0u64
+  return r6_get64(circle, 0u64)
+}
+
+grant art grimoire_circle_hash(circle: Handle) -> u64 {
+  ward u64(circle) != 0u64
+  return u64(r6_get64(circle, 2u64))
+}
+
+grant art grimoire_circle_last_event(circle: Handle) -> i64 {
+  ward u64(circle) != 0u64
+  bind cnt: u64 = u64(r6_get64(circle, 0u64))
+  if cnt == 0u64 { return -1i64 }
+  bind cap: u64 = u64(r6_get64(circle, 1u64))
+  bind ring: Handle = Handle(u64(r6_get64(circle, 3u64)))
+  bind slot: u64 = (cnt - 1u64) % cap
+  return r6_get64(ring, slot * 2u64)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Ritual Execution Combining channel + anchor + '?' LIFO Unwinding
+// ---------------------------------------------------------------------------
+
+art grim_budget_gate(cost: i64) -> Omen {
+  bind rem: i64 = ManaBudget::spend(cost)
+  if rem < 0i64 { return Omen::Curse(CURSE_MANA_DEPLETED) }
+  return Omen::Blessing(rem)
+}
+
+// Runs a budgeted, traced ritual step over an anchored payload buffer.
+// Demonstrates '?' automatically unwinding both nested 'channel AuditCircle' and 'anchor payload'
+// in LIFO order whenever either ManaBudget or ManaPool rejects the step!
+grant art grimoire_invoke_ritual(pool: Handle, circle: Handle, payload: Handle, event_id: i64, cost: i64) -> Omen {
+  channel AuditCircle { trace: grimoire_audit_mix } {
+    anchor payload as pp, pn {
+      bind _rem_budget: i64 = grim_budget_gate(cost)?
+      bind _rem_pool: i64 = grimoire_pool_spend(pool, cost)?
+      bind mut digest: u64 = FNV_OFFSET_BASIS
+      bind mut i: u64 = 0u64
+      while i < pn {
+        digest = (digest ^ u64(ptr_get8(pp, i, pn))) * FNV_PRIME
+        i = i + 1u64
+      }
+      bind low_d: i64 = i64(digest & 2147483647u64)
+      bind trace_v: i64 = AuditCircle::trace(event_id, low_d)
+      grimoire_circle_record(circle, event_id, trace_v)
+      return Omen::Blessing(low_d)
+    }
+  }
+  return Omen::Curse(CURSE_WARD_BREACH)
+}
+
+// Budgeted multi-step loop drawing from lexical ManaBudget and emitting to AuditCircle.
+grant art grimoire_step_ritual(steps: i64, unit_cost: i64, seed: i64) -> Omen {
+  ward steps >= 0i64
+  bind mut acc: i64 = seed
+  bind mut i: i64 = 0i64
+  while i < steps {
+    bind rem: i64 = grim_budget_gate(unit_cost)?
+    bind tr: i64 = AuditCircle::trace(i + 1i64, rem)
+    acc = acc + (tr & 255i64)
+    i = i + 1i64
+  }
+  return Omen::Blessing(acc)
+}
+
+// Summarizes a completed ritual into a 4-field sret SpellSeal struct across .rmi.
+grant art grimoire_seal_summary(pool: Handle, circle: Handle, value: i64) -> SpellSeal {
+  bind snap: ManaPool = grimoire_pool_snapshot(pool)
+  bind h: u64 = grimoire_circle_hash(circle)
+  return SpellSeal {
+    ok: 1i64,
+    value: value,
+    mana_spent: snap.spent,
+    trace_hash: h,
+  }
+}

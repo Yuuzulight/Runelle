@@ -1,0 +1,268 @@
+// Runelle Stage-6d Standard Library: Compact BitSet & Probabilistic Bloom Filter
+module s6_bitset
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// SWAR 64-bit population count over pure wrapping u64 arithmetic.
+fn _s6bs_popcount_u64(v: u64) -> i64 {
+  let mut x: u64 = v
+  x = x - ((x >> 1u64) & 0x5555555555555555u64)
+  x = (x & 0x3333333333333333u64) + ((x >> 2u64) & 0x3333333333333333u64)
+  x = (x + (x >> 4u64)) & 0x0F0F0F0F0F0F0F0Fu64
+  return i64((x * 0x0101010101010101u64) >> 56u64)
+}
+
+fn _s6bs_splitmix64(x: u64) -> u64 {
+  let mut z: u64 = x + 0x9E3779B97F4A7C15u64
+  z = (z ^ (z >> 30u64)) * 0xBF58476D1CE4E5B9u64
+  z = (z ^ (z >> 27u64)) * 0x94D049BB133111EBu64
+  return z ^ (z >> 31u64)
+}
+
+// ============================================================================
+// BitSet: Compact 64-Bit Word-Backed Bit Array
+// Header (24 bytes): [0]=num_bits, [1]=num_words, [2]=words_h
+// ============================================================================
+
+export fn bitset_new(bits: i64) -> Handle {
+  geis bits >= 0i64
+  let words: i64 = if bits == 0i64 { 0i64 } else { (bits + 63i64) / 64i64 }
+  let hdr: Handle = r6_alloc(24u64)
+  let buf: Handle = r6_alloc(u64(words) * 8u64)
+  r6_set64(hdr, 0u64, bits)
+  r6_set64(hdr, 1u64, words)
+  r6_set64(hdr, 2u64, i64(u64(buf)))
+  return hdr
+}
+
+export fn bitset_free(bs: Handle) -> i64 {
+  r6_free(Handle(u64(r6_get64(bs, 2u64))))
+  return r6_free(bs)
+}
+
+export fn bitset_set(bs: Handle, idx: i64) -> i64 {
+  let bits: i64 = r6_get64(bs, 0u64)
+  geis idx >= 0i64 && idx < bits
+  let widx: u64 = u64(idx) >> 6u64
+  let bit: u64 = u64(idx) & 63u64
+  let buf: Handle = Handle(u64(r6_get64(bs, 2u64)))
+  let cur: u64 = u64(r6_get64(buf, widx))
+  r6_set64(buf, widx, i64(cur | (1u64 << bit)))
+  return 0i64
+}
+
+export fn bitset_clear(bs: Handle, idx: i64) -> i64 {
+  let bits: i64 = r6_get64(bs, 0u64)
+  geis idx >= 0i64 && idx < bits
+  let widx: u64 = u64(idx) >> 6u64
+  let bit: u64 = u64(idx) & 63u64
+  let buf: Handle = Handle(u64(r6_get64(bs, 2u64)))
+  let cur: u64 = u64(r6_get64(buf, widx))
+  r6_set64(buf, widx, i64(cur & ~(1u64 << bit)))
+  return 0i64
+}
+
+export fn bitset_test(bs: Handle, idx: i64) -> i64 {
+  let bits: i64 = r6_get64(bs, 0u64)
+  geis idx >= 0i64 && idx < bits
+  let widx: u64 = u64(idx) >> 6u64
+  let bit: u64 = u64(idx) & 63u64
+  let buf: Handle = Handle(u64(r6_get64(bs, 2u64)))
+  let cur: u64 = u64(r6_get64(buf, widx))
+  if ((cur >> bit) & 1u64) != 0u64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+export fn bitset_popcount(bs: Handle) -> i64 {
+  let nw: i64 = r6_get64(bs, 1u64)
+  if nw == 0i64 {
+    return 0i64
+  }
+  let buf: Handle = Handle(u64(r6_get64(bs, 2u64)))
+  let mut total: i64 = 0i64
+  tether buf as p, bytes {
+    let cap: u64 = bytes / 8u64
+    let nwu: u64 = u64(nw)
+    let mut i: u64 = 0u64
+    while i < nwu {
+      total = total + _s6bs_popcount_u64(u64(ptr_get64(p, i, cap)))
+      i = i + 1u64
+    }
+  }
+  return total
+}
+
+export fn bitset_and_into(dst: Handle, src: Handle) -> i64 {
+  let dbits: i64 = r6_get64(dst, 0u64)
+  let sbits: i64 = r6_get64(src, 0u64)
+  geis dbits == sbits
+  let nw: i64 = r6_get64(dst, 1u64)
+  if nw == 0i64 {
+    return 0i64
+  }
+  let dbuf: Handle = Handle(u64(r6_get64(dst, 2u64)))
+  let sbuf: Handle = Handle(u64(r6_get64(src, 2u64)))
+  tether dbuf as pd, bd {
+    tether sbuf as ps, bs {
+      let cd: u64 = bd / 8u64
+      let cs: u64 = bs / 8u64
+      let nwu: u64 = u64(nw)
+      let mut i: u64 = 0u64
+      while i < nwu {
+        let v: u64 = u64(ptr_get64(pd, i, cd)) & u64(ptr_get64(ps, i, cs))
+        ptr_set64(pd, i, cd, i64(v))
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+export fn bitset_or_into(dst: Handle, src: Handle) -> i64 {
+  let dbits: i64 = r6_get64(dst, 0u64)
+  let sbits: i64 = r6_get64(src, 0u64)
+  geis dbits == sbits
+  let nw: i64 = r6_get64(dst, 1u64)
+  if nw == 0i64 {
+    return 0i64
+  }
+  let dbuf: Handle = Handle(u64(r6_get64(dst, 2u64)))
+  let sbuf: Handle = Handle(u64(r6_get64(src, 2u64)))
+  tether dbuf as pd, bd {
+    tether sbuf as ps, bs {
+      let cd: u64 = bd / 8u64
+      let cs: u64 = bs / 8u64
+      let nwu: u64 = u64(nw)
+      let mut i: u64 = 0u64
+      while i < nwu {
+        let v: u64 = u64(ptr_get64(pd, i, cd)) | u64(ptr_get64(ps, i, cs))
+        ptr_set64(pd, i, cd, i64(v))
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+export fn bitset_xor_into(dst: Handle, src: Handle) -> i64 {
+  let dbits: i64 = r6_get64(dst, 0u64)
+  let sbits: i64 = r6_get64(src, 0u64)
+  geis dbits == sbits
+  let nw: i64 = r6_get64(dst, 1u64)
+  if nw == 0i64 {
+    return 0i64
+  }
+  let dbuf: Handle = Handle(u64(r6_get64(dst, 2u64)))
+  let sbuf: Handle = Handle(u64(r6_get64(src, 2u64)))
+  tether dbuf as pd, bd {
+    tether sbuf as ps, bs {
+      let cd: u64 = bd / 8u64
+      let cs: u64 = bs / 8u64
+      let nwu: u64 = u64(nw)
+      let mut i: u64 = 0u64
+      while i < nwu {
+        let v: u64 = u64(ptr_get64(pd, i, cd)) ^ u64(ptr_get64(ps, i, cs))
+        ptr_set64(pd, i, cd, i64(v))
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+// ============================================================================
+// Bloom: Space-Efficient Probabilistic Membership Filter (Double Hashing)
+// Header (32 bytes): [0]=num_bits, [1]=k, [2]=num_words, [3]=words_h
+// ============================================================================
+
+export fn bloom_new(bits: i64, k: i64) -> Handle {
+  geis bits > 0i64 && k > 0i64 && k <= 32i64
+  let words: i64 = (bits + 63i64) / 64i64
+  let hdr: Handle = r6_alloc(32u64)
+  let buf: Handle = r6_alloc(u64(words) * 8u64)
+  r6_set64(hdr, 0u64, bits)
+  r6_set64(hdr, 1u64, k)
+  r6_set64(hdr, 2u64, words)
+  r6_set64(hdr, 3u64, i64(u64(buf)))
+  return hdr
+}
+
+export fn bloom_free(bf: Handle) -> i64 {
+  r6_free(Handle(u64(r6_get64(bf, 3u64))))
+  return r6_free(bf)
+}
+
+fn _s6bs_bloom_h1(data: Handle) -> u64 {
+  let mut h: u64 = 0xCBF29CE484222325u64
+  tether data as p, n {
+    let mut i: u64 = 0u64
+    while i < n {
+      h = (h ^ u64(ptr_get8(p, i, n))) * 0x100000001B3u64
+      i = i + 1u64
+    }
+  }
+  return _s6bs_splitmix64(h)
+}
+
+fn _s6bs_bloom_h2(data: Handle) -> u64 {
+  let mut h: u64 = 0x243F6A8885A308D3u64
+  tether data as p, n {
+    let mut i: u64 = 0u64
+    while i < n {
+      let b: u64 = u64(ptr_get8(p, i, n))
+      h = (h + b + 0x517CC1B727220A95u64) * 0x9E3779B185EBCA87u64
+      h = h ^ (h >> 29u64)
+      i = i + 1u64
+    }
+  }
+  return _s6bs_splitmix64(h) | 1u64
+}
+
+export fn bloom_add_bytes(bf: Handle, data: Handle) -> i64 {
+  let m: u64 = u64(r6_get64(bf, 0u64))
+  let k: i64 = r6_get64(bf, 1u64)
+  let buf: Handle = Handle(u64(r6_get64(bf, 3u64)))
+  let h1: u64 = _s6bs_bloom_h1(data)
+  let h2: u64 = _s6bs_bloom_h2(data)
+  tether buf as pw, bw {
+    let cw: u64 = bw / 8u64
+    let mut j: i64 = 0i64
+    while j < k {
+      let pos: u64 = (h1 + u64(j) * h2) % m
+      let widx: u64 = pos >> 6u64
+      let bit: u64 = pos & 63u64
+      let cur: u64 = u64(ptr_get64(pw, widx, cw))
+      ptr_set64(pw, widx, cw, i64(cur | (1u64 << bit)))
+      j = j + 1i64
+    }
+  }
+  return 0i64
+}
+
+export fn bloom_might_contain_bytes(bf: Handle, data: Handle) -> i64 {
+  let m: u64 = u64(r6_get64(bf, 0u64))
+  let k: i64 = r6_get64(bf, 1u64)
+  let buf: Handle = Handle(u64(r6_get64(bf, 3u64)))
+  let h1: u64 = _s6bs_bloom_h1(data)
+  let h2: u64 = _s6bs_bloom_h2(data)
+  tether buf as pw, bw {
+    let cw: u64 = bw / 8u64
+    let mut j: i64 = 0i64
+    while j < k {
+      let pos: u64 = (h1 + u64(j) * h2) % m
+      let widx: u64 = pos >> 6u64
+      let bit: u64 = pos & 63u64
+      let cur: u64 = u64(ptr_get64(pw, widx, cw))
+      if ((cur >> bit) & 1u64) == 0u64 {
+        return 0i64
+      }
+      j = j + 1i64
+    }
+  }
+  return 1i64
+}

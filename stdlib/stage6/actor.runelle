@@ -1,0 +1,160 @@
+// Runelle Stage-6 Standard Library: OS-Threaded Stateful Actor Runtime
+// Isolated sequential mailbox processing on a dedicated OS thread with
+// async fire-and-forget send, synchronous request/reply ask, and graceful stop.
+module s6_actor
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+extern fn r6_thread_spawn(fn_ptr: u64, arg: i64) -> Handle
+extern fn r6_thread_join(th: Handle) -> i64
+extern fn r6_atomic_new(init: i64) -> Handle
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_store(h: Handle, v: i64) -> i64
+extern fn r6_atomic_add(h: Handle, delta: i64) -> i64
+extern fn r6_chan_new(cap: i64) -> Handle
+extern fn r6_chan_send(h: Handle, val: i64) -> i64
+extern fn r6_chan_recv(h: Handle) -> i64
+extern fn r6_chan_recv_ok(h: Handle, out_h: Handle) -> i64
+extern fn r6_chan_close(h: Handle) -> i64
+extern fn r6_chan_free(h: Handle) -> i64
+
+// Actor layout (48 bytes = 6 x i64):
+//   [0] handler_fn   (fn(state: i64, msg: i64) -> i64 stored as i64)
+//   [1] init_state   (i64)
+//   [2] mailbox_h    (Handle, bounded channel of 24-byte message envelopes)
+//   [3] thread_h     (Handle, dedicated OS thread; accessed only on caller side)
+//   [4] stopped_a    (Handle, atomic stopped flag)
+//   [5] processed_a  (Handle, atomic count of processed messages)
+//
+// Envelope layout (24 bytes = 3 x i64):
+//   [0] kind         (0=send, 1=ask)
+//   [1] msg          (i64 payload)
+//   [2] reply_ch     (Handle for ask reply, or 0 for send)
+
+fn actor_priv_loop(actor_raw: i64) -> i64 {
+  let a: Handle = Handle(u64(actor_raw))
+  let fp_u64: u64 = u64(r6_get64(a, 0u64))
+  let mut state: i64 = r6_get64(a, 1u64)
+  let mailbox_h: Handle = Handle(u64(r6_get64(a, 2u64)))
+  let processed_a: Handle = Handle(u64(r6_get64(a, 5u64)))
+  let handler: fn(i64, i64) -> i64 = fp_u64
+  let out_h: Handle = r6_alloc(8u64)
+
+  while true {
+    let ok: i64 = r6_chan_recv_ok(mailbox_h, out_h)
+    if ok == 0i64 {
+      break
+    }
+    let env_h: Handle = Handle(u64(r6_get64(out_h, 0u64)))
+    let kind: i64 = r6_get64(env_h, 0u64)
+    let msg: i64 = r6_get64(env_h, 1u64)
+    let reply_raw: u64 = u64(r6_get64(env_h, 2u64))
+    r6_free(env_h)
+
+    state = handler(state, msg)
+    r6_atomic_add(processed_a, 1i64)
+
+    if kind == 1i64 && reply_raw != 0u64 {
+      let reply_ch: Handle = Handle(reply_raw)
+      r6_chan_send(reply_ch, state)
+    }
+  }
+
+  r6_free(out_h)
+  return state
+}
+
+// Spawns a stateful OS-threaded actor with handler_fn(state, msg) -> new_state,
+// starting at init_state with a bounded mailbox of mailbox_cap (1..65536).
+export fn actor_spawn(handler_fn: fn(i64, i64) -> i64, init_state: i64, mailbox_cap: i64) -> Handle {
+  let fp_u64: u64 = u64(handler_fn)
+  geis fp_u64 != 0u64
+  geis mailbox_cap >= 1i64 && mailbox_cap <= 65536i64
+
+  let a: Handle = r6_alloc(48u64)
+  let mailbox_h: Handle = r6_chan_new(mailbox_cap)
+  let stopped_a: Handle = r6_atomic_new(0i64)
+  let processed_a: Handle = r6_atomic_new(0i64)
+
+  r6_set64(a, 0u64, i64(fp_u64))
+  r6_set64(a, 1u64, init_state)
+  r6_set64(a, 2u64, i64(u64(mailbox_h)))
+  r6_set64(a, 3u64, 0i64)
+  r6_set64(a, 4u64, i64(u64(stopped_a)))
+  r6_set64(a, 5u64, i64(u64(processed_a)))
+
+  let th: Handle = r6_thread_spawn(u64(actor_priv_loop), i64(u64(a)))
+  r6_set64(a, 3u64, i64(u64(th)))
+  return a
+}
+
+// Asynchronously enqueues msg into the actor's mailbox.
+// Returns 1 if sent, 0 if actor is already stopping/stopped.
+export fn actor_send(a: Handle, msg: i64) -> i64 {
+  let stopped_a: Handle = Handle(u64(r6_get64(a, 4u64)))
+  if r6_atomic_load(stopped_a) != 0i64 {
+    return 0i64
+  }
+  let mailbox_h: Handle = Handle(u64(r6_get64(a, 2u64)))
+  let env_h: Handle = r6_alloc(24u64)
+  r6_set64(env_h, 0u64, 0i64)
+  r6_set64(env_h, 1u64, msg)
+  r6_set64(env_h, 2u64, 0i64)
+  let sent: i64 = r6_chan_send(mailbox_h, i64(u64(env_h)))
+  if sent == 0i64 {
+    r6_free(env_h)
+    return 0i64
+  }
+  return 1i64
+}
+
+// Synchronously sends msg to the actor, waits for it to process all prior messages
+// plus msg, and returns the resulting actor state. Traps exit 2 if actor is stopped.
+export fn actor_ask(a: Handle, msg: i64) -> i64 {
+  let stopped_a: Handle = Handle(u64(r6_get64(a, 4u64)))
+  geis r6_atomic_load(stopped_a) == 0i64
+  let mailbox_h: Handle = Handle(u64(r6_get64(a, 2u64)))
+  let reply_ch: Handle = r6_chan_new(1i64)
+  let env_h: Handle = r6_alloc(24u64)
+  r6_set64(env_h, 0u64, 1i64)
+  r6_set64(env_h, 1u64, msg)
+  r6_set64(env_h, 2u64, i64(u64(reply_ch)))
+  let sent: i64 = r6_chan_send(mailbox_h, i64(u64(env_h)))
+  if sent == 0i64 {
+    r6_free(env_h)
+    r6_chan_free(reply_ch)
+    geis false
+  }
+  let reply: i64 = r6_chan_recv(reply_ch)
+  r6_chan_free(reply_ch)
+  return reply
+}
+
+// Returns the number of messages processed by the actor so far.
+export fn actor_processed(a: Handle) -> i64 {
+  let processed_a: Handle = Handle(u64(r6_get64(a, 5u64)))
+  return r6_atomic_load(processed_a)
+}
+
+// Closes the mailbox, drains all queued messages, joins the actor thread,
+// frees all actor resources, and returns the actor's final state.
+export fn actor_stop(a: Handle) -> i64 {
+  let mailbox_h: Handle = Handle(u64(r6_get64(a, 2u64)))
+  let thread_h: Handle = Handle(u64(r6_get64(a, 3u64)))
+  let stopped_a: Handle = Handle(u64(r6_get64(a, 4u64)))
+  let processed_a: Handle = Handle(u64(r6_get64(a, 5u64)))
+
+  r6_atomic_store(stopped_a, 1i64)
+  r6_chan_close(mailbox_h)
+  let final_state: i64 = r6_thread_join(thread_h)
+
+  r6_chan_free(mailbox_h)
+  r6_atomic_free(stopped_a)
+  r6_atomic_free(processed_a)
+  r6_free(a)
+  return final_state
+}

@@ -1,0 +1,605 @@
+// Runelle Stage-6 Stdlib: CommonMark Subset Markdown -> HTML Renderer
+//
+// Features:
+// - Blocks: ATX headings (#..######), paragraphs, fenced code blocks (``` / ~~~ + language),
+//           unordered lists (-/*/+), ordered lists (1. / 2.), blockquotes (>), horizontal rules
+// - Inline: **bold**, __bold__, *italic*, _italic_, ***bold+italic***, `code`,
+//           [label](url) with XSS-safe scheme sanitization (blocks javascript:/vbscript:/data:),
+//           backslash escapes, and strict HTML entity escaping (&, <, >, ", ')
+//
+// Pure Stage-6c Runelle, zero external dependencies, zero vheap leaks.
+module s6_markdown
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+fn md_buf_new(init_cap: u64) -> Handle {
+  let cap: u64 = if init_cap < 64u64 { 64u64 } else { init_cap }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(cap)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, i64(cap))
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return hdr
+}
+
+fn md_buf_ensure(hdr: Handle, extra: u64) -> i64 {
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let cur_cap: u64 = u64(r6_get64(hdr, 1u64))
+  let need: u64 = cur_len + extra
+  if need <= cur_cap { return 0i64 }
+  let mut nc: u64 = cur_cap
+  while nc < need { nc = nc * 2u64 }
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  let nd: Handle = r6_realloc(data, nc)
+  r6_set64(hdr, 1u64, i64(nc))
+  r6_set64(hdr, 2u64, i64(u64(nd)))
+  return 0i64
+}
+
+fn md_pb(hdr: Handle, b: i64) -> i64 {
+  md_buf_ensure(hdr, 1u64)
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  r6_set8(data, cur_len, b)
+  r6_set64(hdr, 0u64, i64(cur_len + 1u64))
+  return 0i64
+}
+
+fn md_p2(hdr: Handle, a: i64, b: i64) -> i64 {
+  md_pb(hdr, a) md_pb(hdr, b) return 0i64
+}
+
+fn md_p3(hdr: Handle, a: i64, b: i64, c: i64) -> i64 {
+  md_pb(hdr, a) md_pb(hdr, b) md_pb(hdr, c) return 0i64
+}
+
+fn md_p4(hdr: Handle, a: i64, b: i64, c: i64, d: i64) -> i64 {
+  md_pb(hdr, a) md_pb(hdr, b) md_pb(hdr, c) md_pb(hdr, d) return 0i64
+}
+
+fn md_p5(hdr: Handle, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+  md_p4(hdr, a, b, c, d) md_pb(hdr, e) return 0i64
+}
+
+fn md_push_esc_b(hdr: Handle, c: i64) -> i64 {
+  if c == 38i64 {
+    md_p5(hdr, 38i64, 97i64, 109i64, 112i64, 59i64) // &amp;
+  } else if c == 60i64 {
+    md_p4(hdr, 38i64, 108i64, 116i64, 59i64) // &lt;
+  } else if c == 62i64 {
+    md_p4(hdr, 38i64, 103i64, 116i64, 59i64) // &gt;
+  } else if c == 34i64 {
+    md_p5(hdr, 38i64, 113i64, 117i64, 111i64, 116i64) md_pb(hdr, 59i64) // &quot;
+  } else if c == 39i64 {
+    md_p5(hdr, 38i64, 35i64, 51i64, 57i64, 59i64) // &#39;
+  } else {
+    md_pb(hdr, c)
+  }
+  return 0i64
+}
+
+fn md_push_esc_range(hdr: Handle, src: Handle, s: u64, e: u64) -> i64 {
+  let mut i: u64 = s
+  while i < e {
+    md_push_esc_b(hdr, r6_get8(src, i))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn md_buf_finish(hdr: Handle) -> String {
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  let out: Handle = r6_alloc(cur_len)
+  if cur_len > 0u64 {
+    tether data as dp, dn {
+      tether out as op, on {
+        let mut i: u64 = 0u64
+        while i < cur_len {
+          ptr_set8(op, i, on, ptr_get8(dp, i, dn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  r6_free(data)
+  r6_free(hdr)
+  return out
+}
+
+fn md_ascii_lower(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c + 32i64 }
+  return c
+}
+
+fn md_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 { return 1i64 }
+  return 0i64
+}
+
+fn md_is_digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  return 0i64
+}
+
+fn md_is_alnum(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  if c >= 65i64 && c <= 90i64 { return 1i64 }
+  if c >= 97i64 && c <= 122i64 { return 1i64 }
+  return 0i64
+}
+
+fn md_is_lang_char(c: i64) -> i64 {
+  if md_is_alnum(c) != 0i64 || c == 45i64 || c == 95i64 || c == 43i64 { return 1i64 }
+  return 0i64
+}
+
+fn md_is_escapable(c: i64) -> i64 {
+  if c == 92i64 || c == 96i64 || c == 42i64 || c == 95i64 ||
+     c == 91i64 || c == 93i64 || c == 40i64 || c == 41i64 ||
+     c == 35i64 || c == 43i64 || c == 45i64 || c == 33i64 ||
+     c == 60i64 || c == 62i64 || c == 38i64 || c == 126i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn md_slice_starts_ci4(src: Handle, s: u64, e: u64, c0: i64, c1: i64, c2: i64, c3: i64) -> i64 {
+  if s + 4u64 > e { return 0i64 }
+  if md_ascii_lower(r6_get8(src, s)) != c0 { return 0i64 }
+  if md_ascii_lower(r6_get8(src, s + 1u64)) != c1 { return 0i64 }
+  if md_ascii_lower(r6_get8(src, s + 2u64)) != c2 { return 0i64 }
+  if md_ascii_lower(r6_get8(src, s + 3u64)) != c3 { return 0i64 }
+  return 1i64
+}
+
+// Rejects javascript:, vbscript:, data: schemes (ignoring leading whitespace/control chars).
+fn md_url_is_safe(src: Handle, s: u64, e: u64) -> i64 {
+  let mut p: u64 = s
+  while p < e && r6_get8(src, p) <= 32i64 { p = p + 1u64 }
+  if p >= e { return 0i64 }
+  // Check for "javascript:" (11), "vbscript:" (9), "data:" (5)
+  if p + 5u64 <= e && md_slice_starts_ci4(src, p, e, 100i64, 97i64, 116i64, 97i64) != 0i64 &&
+     r6_get8(src, p + 4u64) == 58i64 {
+    return 0i64
+  }
+  if p + 9u64 <= e &&
+     md_slice_starts_ci4(src, p, e, 118i64, 98i64, 115i64, 99i64) != 0i64 &&
+     md_slice_starts_ci4(src, p + 4u64, e, 114i64, 105i64, 112i64, 116i64) != 0i64 &&
+     r6_get8(src, p + 8u64) == 58i64 {
+    return 0i64
+  }
+  if p + 11u64 <= e &&
+     md_slice_starts_ci4(src, p, e, 106i64, 97i64, 118i64, 97i64) != 0i64 &&
+     md_slice_starts_ci4(src, p + 4u64, e, 115i64, 99i64, 114i64, 105i64) != 0i64 &&
+     md_ascii_lower(r6_get8(src, p + 8u64)) == 112i64 &&
+     md_ascii_lower(r6_get8(src, p + 9u64)) == 116i64 &&
+     r6_get8(src, p + 10u64) == 58i64 {
+    return 0i64
+  }
+  return 1i64
+}
+
+fn md_emit_tag_open_code(out: Handle) -> i64 {
+  md_p5(out, 60i64, 99i64, 111i64, 100i64, 101i64) md_pb(out, 62i64) return 0i64 // <code>
+}
+
+fn md_emit_tag_close_code(out: Handle) -> i64 {
+  md_p5(out, 60i64, 47i64, 99i64, 111i64, 100i64) md_p2(out, 101i64, 62i64) return 0i64 // </code>
+}
+
+fn md_emit_tag_open_strong(out: Handle) -> i64 {
+  md_p4(out, 60i64, 115i64, 116i64, 114i64) md_p4(out, 111i64, 110i64, 103i64, 62i64) return 0i64 // <strong>
+}
+
+fn md_emit_tag_close_strong(out: Handle) -> i64 {
+  md_p5(out, 60i64, 47i64, 115i64, 116i64, 114i64) md_p4(out, 111i64, 110i64, 103i64, 62i64) return 0i64 // </strong>
+}
+
+fn md_emit_tag_open_em(out: Handle) -> i64 {
+  md_p4(out, 60i64, 101i64, 109i64, 62i64) return 0i64 // <em>
+}
+
+fn md_emit_tag_close_em(out: Handle) -> i64 {
+  md_p5(out, 60i64, 47i64, 101i64, 109i64, 62i64) return 0i64 // </em>
+}
+
+fn md_find_delim3(src: Handle, start: u64, end_pos: u64, ch: i64) -> i64 {
+  let mut p: u64 = start
+  while p + 2u64 < end_pos {
+    if r6_get8(src, p) == 92i64 && p + 1u64 < end_pos { p = p + 2u64 continue }
+    if r6_get8(src, p) == ch && r6_get8(src, p + 1u64) == ch && r6_get8(src, p + 2u64) == ch {
+      return i64(p)
+    }
+    p = p + 1u64
+  }
+  return -1i64
+}
+
+fn md_find_delim2(src: Handle, start: u64, end_pos: u64, ch: i64) -> i64 {
+  let mut p: u64 = start
+  while p + 1u64 < end_pos {
+    if r6_get8(src, p) == 92i64 && p + 1u64 < end_pos { p = p + 2u64 continue }
+    if r6_get8(src, p) == ch && r6_get8(src, p + 1u64) == ch {
+      return i64(p)
+    }
+    p = p + 1u64
+  }
+  return -1i64
+}
+
+fn md_find_delim1(src: Handle, start: u64, end_pos: u64, ch: i64) -> i64 {
+  let mut p: u64 = start
+  while p < end_pos {
+    if r6_get8(src, p) == 92i64 && p + 1u64 < end_pos { p = p + 2u64 continue }
+    if r6_get8(src, p) == ch {
+      if ch == 95i64 && p + 1u64 < end_pos && md_is_alnum(r6_get8(src, p + 1u64)) != 0i64 {
+        p = p + 1u64
+        continue
+      }
+      return i64(p)
+    }
+    p = p + 1u64
+  }
+  return -1i64
+}
+
+// Recursive CommonMark inline renderer (depth capped at 16).
+fn md_render_inline_range(out: Handle, src: Handle, s: u64, e: u64, depth: i64) -> i64 {
+  if depth > 16i64 {
+    md_push_esc_range(out, src, s, e)
+    return 0i64
+  }
+  let mut i: u64 = s
+  while i < e {
+    let c: i64 = r6_get8(src, i)
+    // Backslash escape
+    if c == 92i64 && i + 1u64 < e && md_is_escapable(r6_get8(src, i + 1u64)) != 0i64 {
+      md_push_esc_b(out, r6_get8(src, i + 1u64))
+      i = i + 2u64
+      continue
+    }
+    // Inline code span: `...`
+    if c == 96i64 {
+      let mut cl: u64 = i + 1u64
+      while cl < e && r6_get8(src, cl) != 96i64 { cl = cl + 1u64 }
+      if cl < e && cl > i + 1u64 {
+        md_emit_tag_open_code(out)
+        md_push_esc_range(out, src, i + 1u64, cl)
+        md_emit_tag_close_code(out)
+        i = cl + 1u64
+        continue
+      }
+    }
+    // Link: [label](url)
+    if c == 91i64 {
+      let mut rb: u64 = i + 1u64
+      let mut brk_d: i64 = 1i64
+      while rb < e && brk_d > 0i64 {
+        let ch: i64 = r6_get8(src, rb)
+        if ch == 92i64 && rb + 1u64 < e { rb = rb + 2u64 continue }
+        if ch == 91i64 { brk_d = brk_d + 1i64 }
+        else if ch == 93i64 { brk_d = brk_d - 1i64 if brk_d == 0i64 { break } }
+        rb = rb + 1u64
+      }
+      if brk_d == 0i64 && rb + 1u64 < e && r6_get8(src, rb + 1u64) == 40i64 {
+        let us: u64 = rb + 2u64
+        let mut rp: u64 = us
+        let mut par_d: i64 = 1i64
+        while rp < e && par_d > 0i64 {
+          let ch: i64 = r6_get8(src, rp)
+          if ch == 92i64 && rp + 1u64 < e { rp = rp + 2u64 continue }
+          if ch == 40i64 { par_d = par_d + 1i64 }
+          else if ch == 41i64 { par_d = par_d - 1i64 if par_d == 0i64 { break } }
+          rp = rp + 1u64
+        }
+        if par_d == 0i64 {
+          // <a href="...">label</a>
+          md_p4(out, 60i64, 97i64, 32i64, 104i64)
+          md_p5(out, 114i64, 101i64, 102i64, 61i64, 34i64)
+          if md_url_is_safe(src, us, rp) != 0i64 {
+            md_push_esc_range(out, src, us, rp)
+          } else {
+            md_pb(out, 35i64) // '#' safe fallback for blocked scheme
+          }
+          md_p2(out, 34i64, 62i64)
+          md_render_inline_range(out, src, i + 1u64, rb, depth + 1i64)
+          md_p4(out, 60i64, 47i64, 97i64, 62i64)
+          i = rp + 1u64
+          continue
+        }
+      }
+    }
+    // Bold + Italic: ***...***
+    if c == 42i64 && i + 2u64 < e && r6_get8(src, i + 1u64) == 42i64 && r6_get8(src, i + 2u64) == 42i64 {
+      let cl: i64 = md_find_delim3(src, i + 3u64, e, 42i64)
+      if cl > i64(i + 3u64) {
+        md_emit_tag_open_strong(out)
+        md_emit_tag_open_em(out)
+        md_render_inline_range(out, src, i + 3u64, u64(cl), depth + 1i64)
+        md_emit_tag_close_em(out)
+        md_emit_tag_close_strong(out)
+        i = u64(cl) + 3u64
+        continue
+      }
+    }
+    // Bold: **...** or __...__
+    if (c == 42i64 || c == 95i64) && i + 1u64 < e && r6_get8(src, i + 1u64) == c {
+      let cl: i64 = md_find_delim2(src, i + 2u64, e, c)
+      if cl > i64(i + 2u64) {
+        md_emit_tag_open_strong(out)
+        md_render_inline_range(out, src, i + 2u64, u64(cl), depth + 1i64)
+        md_emit_tag_close_strong(out)
+        i = u64(cl) + 2u64
+        continue
+      }
+    }
+    // Italic: *...* or _..._ (avoid intra-word foo_bar_baz for '_')
+    if c == 42i64 || (c == 95i64 && (i == s || md_is_alnum(r6_get8(src, i - 1u64)) == 0i64)) {
+      if i + 1u64 < e && md_is_ws(r6_get8(src, i + 1u64)) == 0i64 {
+        let cl: i64 = md_find_delim1(src, i + 1u64, e, c)
+        if cl > i64(i + 1u64) {
+          md_emit_tag_open_em(out)
+          md_render_inline_range(out, src, i + 1u64, u64(cl), depth + 1i64)
+          md_emit_tag_close_em(out)
+          i = u64(cl) + 1u64
+          continue
+        }
+      }
+    }
+    md_push_esc_b(out, c)
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+export fn md_escape_html(s: str) -> String {
+  let b: Handle = md_buf_new(r6_len(s) + 16u64)
+  md_push_esc_range(b, s, 0u64, r6_len(s))
+  return md_buf_finish(b)
+}
+
+export fn md_render_inline(src: str) -> String {
+  let b: Handle = md_buf_new(r6_len(src) + 32u64)
+  md_render_inline_range(b, src, 0u64, r6_len(src), 0i64)
+  return md_buf_finish(b)
+}
+
+fn md_is_blank_line(src: Handle, s: u64, e: u64) -> i64 {
+  let mut i: u64 = s
+  while i < e {
+    if md_is_ws(r6_get8(src, i)) == 0i64 { return 0i64 }
+    i = i + 1u64
+  }
+  return 1i64
+}
+
+fn md_is_hr(src: Handle, s: u64, e: u64) -> i64 {
+  let mut p: u64 = s
+  while p < e && md_is_ws(r6_get8(src, p)) != 0i64 { p = p + 1u64 }
+  if p >= e { return 0i64 }
+  let ch: i64 = r6_get8(src, p)
+  if ch != 45i64 && ch != 42i64 && ch != 95i64 { return 0i64 }
+  let mut cnt: i64 = 0i64
+  while p < e {
+    let c: i64 = r6_get8(src, p)
+    if c == ch { cnt = cnt + 1i64 }
+    else if md_is_ws(c) == 0i64 { return 0i64 }
+    p = p + 1u64
+  }
+  return if cnt >= 3i64 { 1i64 } else { 0i64 }
+}
+
+// Checks for ``` or ~~~ fence; returns fence char (96 or 126) or 0.
+fn md_fence_char(src: Handle, s: u64, e: u64) -> i64 {
+  let mut p: u64 = s
+  let mut sp: i64 = 0i64
+  while p < e && r6_get8(src, p) == 32i64 && sp < 3i64 { p = p + 1u64 sp = sp + 1i64 }
+  if p + 2u64 >= e { return 0i64 }
+  let c: i64 = r6_get8(src, p)
+  if (c == 96i64 || c == 126i64) && r6_get8(src, p + 1u64) == c && r6_get8(src, p + 2u64) == c {
+    return c
+  }
+  return 0i64
+}
+
+fn md_close_block(out: Handle, mode: i64) -> i64 {
+  // mode: 0=none, 1=para, 2=ul, 3=ol, 4=blockquote
+  if mode == 1i64 {
+    md_p5(out, 60i64, 47i64, 112i64, 62i64, 10i64) // </p>\n
+  } else if mode == 2i64 {
+    md_p5(out, 60i64, 47i64, 117i64, 108i64, 62i64) md_pb(out, 10i64) // </ul>\n
+  } else if mode == 3i64 {
+    md_p5(out, 60i64, 47i64, 111i64, 108i64, 62i64) md_pb(out, 10i64) // </ol>\n
+  } else if mode == 4i64 {
+    // </p>\n</blockquote>\n
+    md_p5(out, 60i64, 47i64, 112i64, 62i64, 10i64)
+    md_p5(out, 60i64, 47i64, 98i64, 108i64, 111i64)
+    md_p5(out, 99i64, 107i64, 113i64, 117i64, 111i64)
+    md_p4(out, 116i64, 101i64, 62i64, 10i64)
+  }
+  return 0i64
+}
+
+// Renders CommonMark subset Markdown to HTML.
+export fn md_to_html(src: str) -> String {
+  let n: u64 = r6_len(src)
+  let out: Handle = md_buf_new(n * 2u64 + 64u64)
+  let mut mode: i64 = 0i64 // 0=none, 1=para, 2=ul, 3=ol, 4=blockquote
+  let mut in_fence: i64 = 0i64
+  let mut fence_ch: i64 = 0i64
+
+  let mut pos: u64 = 0u64
+  while pos < n {
+    let ls: u64 = pos
+    while pos < n && r6_get8(src, pos) != 10i64 { pos = pos + 1u64 }
+    let mut le: u64 = pos
+    if le > ls && r6_get8(src, le - 1u64) == 13i64 { le = le - 1u64 }
+    if pos < n { pos = pos + 1u64 }
+
+    // Inside fenced code block
+    if in_fence != 0i64 {
+      if md_fence_char(src, ls, le) == fence_ch {
+        // </code></pre>\n
+        md_emit_tag_close_code(out)
+        md_p5(out, 60i64, 47i64, 112i64, 114i64, 101i64) md_p2(out, 62i64, 10i64)
+        in_fence = 0i64
+        fence_ch = 0i64
+      } else {
+        md_push_esc_range(out, src, ls, le)
+        md_pb(out, 10i64)
+      }
+      continue
+    }
+
+    // Blank line closes active block
+    if md_is_blank_line(src, ls, le) != 0i64 {
+      if mode != 0i64 {
+        md_close_block(out, mode)
+        mode = 0i64
+      }
+      continue
+    }
+
+    // Fenced code block start
+    let fc: i64 = md_fence_char(src, ls, le)
+    if fc != 0i64 {
+      if mode != 0i64 { md_close_block(out, mode) mode = 0i64 }
+      let mut p: u64 = ls
+      while p < le && r6_get8(src, p) == 32i64 { p = p + 1u64 }
+      while p < le && r6_get8(src, p) == fc { p = p + 1u64 }
+      while p < le && md_is_ws(r6_get8(src, p)) != 0i64 { p = p + 1u64 }
+      let lang_s: u64 = p
+      while p < le && md_is_lang_char(r6_get8(src, p)) != 0i64 { p = p + 1u64 }
+      let lang_e: u64 = p
+      // <pre><code...>
+      md_p5(out, 60i64, 112i64, 114i64, 101i64, 62i64)
+      if lang_e > lang_s {
+        // <code class="language-...">
+        md_p5(out, 60i64, 99i64, 111i64, 100i64, 101i64)
+        md_p5(out, 32i64, 99i64, 108i64, 97i64, 115i64)
+        md_p4(out, 115i64, 61i64, 34i64, 108i64)
+        md_p5(out, 97i64, 110i64, 103i64, 117i64, 97i64)
+        md_p3(out, 103i64, 101i64, 45i64)
+        md_push_esc_range(out, src, lang_s, lang_e)
+        md_p2(out, 34i64, 62i64)
+      } else {
+        md_emit_tag_open_code(out)
+      }
+      in_fence = 1i64
+      fence_ch = fc
+      continue
+    }
+
+    // Trim up to 3 leading spaces for block detection
+    let mut ts: u64 = ls
+    let mut sp_n: i64 = 0i64
+    while ts < le && r6_get8(src, ts) == 32i64 && sp_n < 3i64 { ts = ts + 1u64 sp_n = sp_n + 1i64 }
+
+    // ATX Heading: # .. ###### followed by space or EOL
+    if ts < le && r6_get8(src, ts) == 35i64 {
+      let mut lvl: i64 = 0i64
+      let mut hp: u64 = ts
+      while hp < le && r6_get8(src, hp) == 35i64 && lvl < 7i64 { hp = hp + 1u64 lvl = lvl + 1i64 }
+      if lvl >= 1i64 && lvl <= 6i64 && (hp == le || md_is_ws(r6_get8(src, hp)) != 0i64) {
+        if mode != 0i64 { md_close_block(out, mode) mode = 0i64 }
+        while hp < le && md_is_ws(r6_get8(src, hp)) != 0i64 { hp = hp + 1u64 }
+        let mut he: u64 = le
+        while he > hp && md_is_ws(r6_get8(src, he - 1u64)) != 0i64 { he = he - 1u64 }
+        while he > hp && r6_get8(src, he - 1u64) == 35i64 { he = he - 1u64 }
+        while he > hp && md_is_ws(r6_get8(src, he - 1u64)) != 0i64 { he = he - 1u64 }
+        md_p4(out, 60i64, 104i64, 48i64 + lvl, 62i64)
+        md_render_inline_range(out, src, hp, he, 0i64)
+        md_p5(out, 60i64, 47i64, 104i64, 48i64 + lvl, 62i64)
+        md_pb(out, 10i64)
+        continue
+      }
+    }
+
+    // Horizontal rule (---, ***, ___)
+    if md_is_hr(src, ts, le) != 0i64 {
+      if mode != 0i64 { md_close_block(out, mode) mode = 0i64 }
+      md_p5(out, 60i64, 104i64, 114i64, 62i64, 10i64) // <hr>\n
+      continue
+    }
+
+    // Blockquote: > ...
+    if ts < le && r6_get8(src, ts) == 62i64 {
+      let mut qs: u64 = ts + 1u64
+      if qs < le && r6_get8(src, qs) == 32i64 { qs = qs + 1u64 }
+      if mode != 4i64 {
+        if mode != 0i64 { md_close_block(out, mode) }
+        // <blockquote>\n<p>
+        md_p5(out, 60i64, 98i64, 108i64, 111i64, 99i64)
+        md_p5(out, 107i64, 113i64, 117i64, 111i64, 116i64)
+        md_p3(out, 101i64, 62i64, 10i64)
+        md_p3(out, 60i64, 112i64, 62i64)
+        mode = 4i64
+      } else {
+        md_pb(out, 10i64)
+      }
+      md_render_inline_range(out, src, qs, le, 0i64)
+      continue
+    }
+
+    // Unordered list item: (- | * | +) + space
+    if ts + 1u64 < le &&
+       (r6_get8(src, ts) == 45i64 || r6_get8(src, ts) == 42i64 || r6_get8(src, ts) == 43i64) &&
+       md_is_ws(r6_get8(src, ts + 1u64)) != 0i64 {
+      if mode != 2i64 {
+        if mode != 0i64 { md_close_block(out, mode) }
+        md_p5(out, 60i64, 117i64, 108i64, 62i64, 10i64) // <ul>\n
+        mode = 2i64
+      }
+      let mut is0: u64 = ts + 2u64
+      while is0 < le && md_is_ws(r6_get8(src, is0)) != 0i64 { is0 = is0 + 1u64 }
+      md_p4(out, 60i64, 108i64, 105i64, 62i64) // <li>
+      md_render_inline_range(out, src, is0, le, 0i64)
+      md_p5(out, 60i64, 47i64, 108i64, 105i64, 62i64) md_pb(out, 10i64) // </li>\n
+      continue
+    }
+
+    // Ordered list item: <digits>. + space
+    let mut op: u64 = ts
+    while op < le && md_is_digit(r6_get8(src, op)) != 0i64 { op = op + 1u64 }
+    if op > ts && op + 1u64 < le && r6_get8(src, op) == 46i64 && md_is_ws(r6_get8(src, op + 1u64)) != 0i64 {
+      if mode != 3i64 {
+        if mode != 0i64 { md_close_block(out, mode) }
+        md_p5(out, 60i64, 111i64, 108i64, 62i64, 10i64) // <ol>\n
+        mode = 3i64
+      }
+      let mut is0: u64 = op + 2u64
+      while is0 < le && md_is_ws(r6_get8(src, is0)) != 0i64 { is0 = is0 + 1u64 }
+      md_p4(out, 60i64, 108i64, 105i64, 62i64) // <li>
+      md_render_inline_range(out, src, is0, le, 0i64)
+      md_p5(out, 60i64, 47i64, 108i64, 105i64, 62i64) md_pb(out, 10i64) // </li>\n
+      continue
+    }
+
+    // Paragraph text
+    if mode != 1i64 {
+      if mode != 0i64 { md_close_block(out, mode) }
+      md_p3(out, 60i64, 112i64, 62i64) // <p>
+      mode = 1i64
+    } else {
+      md_pb(out, 10i64)
+    }
+    md_render_inline_range(out, src, ts, le, 0i64)
+  }
+
+  if in_fence != 0i64 {
+    md_emit_tag_close_code(out)
+    md_p5(out, 60i64, 47i64, 112i64, 114i64, 101i64) md_p2(out, 62i64, 10i64)
+  }
+  if mode != 0i64 {
+    md_close_block(out, mode)
+  }
+  return md_buf_finish(out)
+}

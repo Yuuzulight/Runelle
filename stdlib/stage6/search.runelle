@@ -1,0 +1,741 @@
+module s6_search
+
+// Stage-6 Native Full-Text Inverted Index & Okapi BM25 Relevance Ranking
+// - Pure Stage-6 Runelle (pure vheap runtime, zero handle leaks)
+// - Case-insensitive ASCII alphanumeric tokenizer with FNV-1a open-addressing vocabulary
+// - O(1) per-token posting accumulation with exact TF, DF, and average document length
+// - Accurate IEEE-754 natural logarithm (~1e-15 relative precision) for BM25+ IDF
+// - Deterministic top-K ranking (descending BM25 score, tie-break by ascending doc_id)
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_getf64(h: Handle, idx: u64) -> f64
+extern fn r6_setf64(h: Handle, idx: u64, v: f64) -> i64
+extern fn r6_f64_to_bits(v: f64) -> u64
+extern fn r6_bits_to_f64(bits: u64) -> f64
+
+// Index header layout (18 x i64 = 144 bytes):
+//   0: doc_cnt      (indexed documents)
+//   1: doc_cap      (allocated doc slots)
+//   2: docs_h       (doc_cap * 16 bytes: [0]=doc_id, [1]=token_len)
+//   3: total_tokens (sum of token_len across all docs)
+//   4: term_cnt     (unique terms in vocabulary)
+//   5: term_cap     (allocated term slots)
+//   6: terms_h      (term_cap * 48 bytes: [0]=hash,[1]=off,[2]=len,[3]=df,[4]=post_head,[5]=last_doc_slot)
+//   7: ht_cap       (power-of-2 hash table capacity)
+//   8: ht_h         (ht_cap * 8 bytes: -1 empty or term_id)
+//   9: pool_h       (lowercased term byte pool)
+//  10: pool_len
+//  11: pool_cap
+//  12: post_cnt     (total posting nodes)
+//  13: post_cap     (allocated posting slots)
+//  14: posts_h      (post_cap * 24 bytes: [0]=doc_slot, [1]=tf, [2]=next_post)
+//  15: k1_bits      (f64 bits of BM25 k1, default 1.2)
+//  16: b_bits       (f64 bits of BM25 b, default 0.75)
+//  17: reserved
+
+const SR_HDR_BYTES: u64 = 144u64
+const SR_HDR_DOC_CNT: u64 = 0u64
+const SR_HDR_DOC_CAP: u64 = 1u64
+const SR_HDR_DOCS: u64 = 2u64
+const SR_HDR_TOT_TOK: u64 = 3u64
+const SR_HDR_TERM_CNT: u64 = 4u64
+const SR_HDR_TERM_CAP: u64 = 5u64
+const SR_HDR_TERMS: u64 = 6u64
+const SR_HDR_HT_CAP: u64 = 7u64
+const SR_HDR_HT: u64 = 8u64
+const SR_HDR_POOL: u64 = 9u64
+const SR_HDR_POOL_LEN: u64 = 10u64
+const SR_HDR_POOL_CAP: u64 = 11u64
+const SR_HDR_POST_CNT: u64 = 12u64
+const SR_HDR_POST_CAP: u64 = 13u64
+const SR_HDR_POSTS: u64 = 14u64
+const SR_HDR_K1: u64 = 15u64
+const SR_HDR_B: u64 = 16u64
+
+const SR_DOC_WORDS: i64 = 2i64
+const SR_DOC_BYTES: u64 = 16u64
+const SR_TERM_WORDS: i64 = 6i64
+const SR_TERM_BYTES: u64 = 48u64
+const SR_POST_WORDS: i64 = 3i64
+const SR_POST_BYTES: u64 = 24u64
+
+const SR_FNV_OFFSET: u64 = 14695981039346656037u64
+const SR_FNV_PRIME: u64 = 1099511628211u64
+
+// SearchResults layout:
+//   header Handle (3 x i64 = 24 bytes): [0]=count, [1]=ids_h, [2]=scores_h
+const SR_RES_BYTES: u64 = 24u64
+const SR_RES_CNT: u64 = 0u64
+const SR_RES_IDS: u64 = 1u64
+const SR_RES_SCORES: u64 = 2u64
+
+export struct SearchHit {
+  doc_id: i64,
+  score: f64,
+}
+
+// Accurate IEEE-754 natural logarithm for x > 0 (returns 0.0 for x <= 0)
+export fn search_ln_f64(x: f64) -> f64 {
+  if x <= 0.0 {
+    return 0.0
+  }
+  let bits: u64 = r6_f64_to_bits(x)
+  let raw_exp: i64 = i64(shr(bits, 52u64) & 2047u64)
+  let mut e: i64 = raw_exp - 1023i64
+  let mant_mask: u64 = shl(1u64, 52u64) - 1u64
+  let one_exp: u64 = shl(1023u64, 52u64)
+  let mut m: f64 = r6_bits_to_f64((bits & mant_mask) | one_exp)
+  // Normalize m into [sqrt(0.5), sqrt(2.0)] so |t| <= 0.171573
+  if m > 1.4142135623730951 {
+    m = m * 0.5
+    e = e + 1i64
+  }
+  let t: f64 = (m - 1.0) / (m + 1.0)
+  let t2: f64 = t * t
+  let mut poly: f64 = 1.0 / 15.0
+  poly = 1.0 / 13.0 + t2 * poly
+  poly = 1.0 / 11.0 + t2 * poly
+  poly = 1.0 / 9.0 + t2 * poly
+  poly = 1.0 / 7.0 + t2 * poly
+  poly = 1.0 / 5.0 + t2 * poly
+  poly = 1.0 / 3.0 + t2 * poly
+  poly = 1.0 + t2 * poly
+  let ln_m: f64 = 2.0 * t * poly
+  return ln_m + f64(e) * 0.693147180559945309417232121458176568
+}
+
+fn sr_lower_tok_ch(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 {
+    return c + 32i64
+  }
+  if (c >= 97i64 && c <= 122i64) || (c >= 48i64 && c <= 57i64) {
+    return c
+  }
+  return -1i64
+}
+
+fn sr_hash_lower_slice(src: Handle, start: i64, ln: i64) -> u64 {
+  let mut h: u64 = SR_FNV_OFFSET
+  tether src as sp, sn {
+    let mut i: i64 = 0i64
+    while i < ln {
+      let lc: i64 = sr_lower_tok_ch(ptr_get8(sp, u64(start + i), sn))
+      h = (h ^ u64(lc)) * SR_FNV_PRIME
+      i = i + 1i64
+    }
+  }
+  return h
+}
+
+fn sr_pool_eq_lower_slice(pool: Handle, poff: i64, plen: i64, src: Handle, start: i64, slen: i64) -> i64 {
+  if plen != slen {
+    return 0i64
+  }
+  let mut eq: i64 = 1i64
+  tether pool as pp, pn {
+    tether src as sp, sn {
+      let mut i: i64 = 0i64
+      while i < plen {
+        let a: i64 = ptr_get8(pp, u64(poff + i), pn)
+        let b: i64 = sr_lower_tok_ch(ptr_get8(sp, u64(start + i), sn))
+        if a != b {
+          eq = 0i64
+          break
+        }
+        i = i + 1i64
+      }
+    }
+  }
+  return eq
+}
+
+fn sr_ht_init(ht: Handle, cap: i64) -> i64 {
+  tether ht as hp, hn {
+    let wn: u64 = hn / 8u64
+    let mut i: i64 = 0i64
+    while i < cap {
+      ptr_set64(hp, u64(i), wn, -1i64)
+      i = i + 1i64
+    }
+  }
+  return 0i64
+}
+
+fn sr_ht_rehash(idx: Handle, new_cap: i64) -> i64 {
+  let old_ht: Handle = Handle(u64(r6_get64(idx, SR_HDR_HT)))
+  let new_ht: Handle = r6_alloc(u64(new_cap) * 8u64)
+  sr_ht_init(new_ht, new_cap)
+  let mask: u64 = u64(new_cap - 1i64)
+  let tcnt: i64 = r6_get64(idx, SR_HDR_TERM_CNT)
+  let terms: Handle = Handle(u64(r6_get64(idx, SR_HDR_TERMS)))
+  let mut tid: i64 = 0i64
+  while tid < tcnt {
+    let h: u64 = u64(r6_get64(terms, u64(tid * SR_TERM_WORDS)))
+    let mut slot: u64 = h & mask
+    while r6_get64(new_ht, slot) != -1i64 {
+      slot = (slot + 1u64) & mask
+    }
+    r6_set64(new_ht, slot, tid)
+    tid = tid + 1i64
+  }
+  r6_free(old_ht)
+  r6_set64(idx, SR_HDR_HT, i64(u64(new_ht)))
+  r6_set64(idx, SR_HDR_HT_CAP, new_cap)
+  return 0i64
+}
+
+fn sr_find_term(idx: Handle, src: Handle, start: i64, ln: i64) -> i64 {
+  let h: u64 = sr_hash_lower_slice(src, start, ln)
+  let ht_cap: i64 = r6_get64(idx, SR_HDR_HT_CAP)
+  let mask: u64 = u64(ht_cap - 1i64)
+  let ht: Handle = Handle(u64(r6_get64(idx, SR_HDR_HT)))
+  let terms: Handle = Handle(u64(r6_get64(idx, SR_HDR_TERMS)))
+  let pool: Handle = Handle(u64(r6_get64(idx, SR_HDR_POOL)))
+  let mut slot: u64 = h & mask
+  while 1i64 == 1i64 {
+    let tid: i64 = r6_get64(ht, slot)
+    if tid < 0i64 {
+      return -1i64
+    }
+    let base: i64 = tid * SR_TERM_WORDS
+    let th: u64 = u64(r6_get64(terms, u64(base)))
+    let tlen: i64 = r6_get64(terms, u64(base + 2i64))
+    if th == h && tlen == ln {
+      let toff: i64 = r6_get64(terms, u64(base + 1i64))
+      if sr_pool_eq_lower_slice(pool, toff, tlen, src, start, ln) != 0i64 {
+        return tid
+      }
+    }
+    slot = (slot + 1u64) & mask
+  }
+  return -1i64
+}
+
+fn sr_intern_term(idx: Handle, src: Handle, start: i64, ln: i64) -> i64 {
+  let existing: i64 = sr_find_term(idx, src, start, ln)
+  if existing >= 0i64 {
+    return existing
+  }
+  let tcnt: i64 = r6_get64(idx, SR_HDR_TERM_CNT)
+  let ht_cap: i64 = r6_get64(idx, SR_HDR_HT_CAP)
+  if (tcnt + 1i64) * 10i64 >= ht_cap * 7i64 {
+    sr_ht_rehash(idx, ht_cap * 2i64)
+  }
+
+  let mut tcap: i64 = r6_get64(idx, SR_HDR_TERM_CAP)
+  let mut terms: Handle = Handle(u64(r6_get64(idx, SR_HDR_TERMS)))
+  if tcnt >= tcap {
+    tcap = tcap * 2i64
+    terms = r6_realloc(terms, u64(tcap) * SR_TERM_BYTES)
+    r6_set64(idx, SR_HDR_TERMS, i64(u64(terms)))
+    r6_set64(idx, SR_HDR_TERM_CAP, tcap)
+  }
+
+  let plen: i64 = r6_get64(idx, SR_HDR_POOL_LEN)
+  let mut pcap: i64 = r6_get64(idx, SR_HDR_POOL_CAP)
+  let mut pool: Handle = Handle(u64(r6_get64(idx, SR_HDR_POOL)))
+  if plen + ln > pcap {
+    while plen + ln > pcap {
+      pcap = pcap * 2i64
+    }
+    pool = r6_realloc(pool, u64(pcap))
+    r6_set64(idx, SR_HDR_POOL, i64(u64(pool)))
+    r6_set64(idx, SR_HDR_POOL_CAP, pcap)
+  }
+
+  let mut h: u64 = SR_FNV_OFFSET
+  tether src as sp, sn {
+    tether pool as pp, pn {
+      let mut i: i64 = 0i64
+      while i < ln {
+        let lc: i64 = sr_lower_tok_ch(ptr_get8(sp, u64(start + i), sn))
+        ptr_set8(pp, u64(plen + i), pn, lc)
+        h = (h ^ u64(lc)) * SR_FNV_PRIME
+        i = i + 1i64
+      }
+    }
+  }
+  r6_set64(idx, SR_HDR_POOL_LEN, plen + ln)
+
+  let base: i64 = tcnt * SR_TERM_WORDS
+  r6_set64(terms, u64(base), i64(h))
+  r6_set64(terms, u64(base + 1i64), plen)
+  r6_set64(terms, u64(base + 2i64), ln)
+  r6_set64(terms, u64(base + 3i64), 0i64)
+  r6_set64(terms, u64(base + 4i64), -1i64)
+  r6_set64(terms, u64(base + 5i64), -1i64)
+  r6_set64(idx, SR_HDR_TERM_CNT, tcnt + 1i64)
+
+  let ht_cap2: i64 = r6_get64(idx, SR_HDR_HT_CAP)
+  let mask: u64 = u64(ht_cap2 - 1i64)
+  let ht: Handle = Handle(u64(r6_get64(idx, SR_HDR_HT)))
+  let mut slot: u64 = h & mask
+  while r6_get64(ht, slot) != -1i64 {
+    slot = (slot + 1u64) & mask
+  }
+  r6_set64(ht, slot, tcnt)
+  return tcnt
+}
+
+fn sr_record_posting(idx: Handle, term_id: i64, doc_slot: i64) -> i64 {
+  let terms: Handle = Handle(u64(r6_get64(idx, SR_HDR_TERMS)))
+  let tbase: i64 = term_id * SR_TERM_WORDS
+  let last_doc: i64 = r6_get64(terms, u64(tbase + 5i64))
+  let mut posts: Handle = Handle(u64(r6_get64(idx, SR_HDR_POSTS)))
+  if last_doc == doc_slot {
+    let head: i64 = r6_get64(terms, u64(tbase + 4i64))
+    let tf: i64 = r6_get64(posts, u64(head * SR_POST_WORDS + 1i64))
+    r6_set64(posts, u64(head * SR_POST_WORDS + 1i64), tf + 1i64)
+    return 0i64
+  }
+  let pcnt: i64 = r6_get64(idx, SR_HDR_POST_CNT)
+  let mut pcap: i64 = r6_get64(idx, SR_HDR_POST_CAP)
+  if pcnt >= pcap {
+    pcap = pcap * 2i64
+    posts = r6_realloc(posts, u64(pcap) * SR_POST_BYTES)
+    r6_set64(idx, SR_HDR_POSTS, i64(u64(posts)))
+    r6_set64(idx, SR_HDR_POST_CAP, pcap)
+  }
+  let old_head: i64 = r6_get64(terms, u64(tbase + 4i64))
+  let pbase: i64 = pcnt * SR_POST_WORDS
+  r6_set64(posts, u64(pbase), doc_slot)
+  r6_set64(posts, u64(pbase + 1i64), 1i64)
+  r6_set64(posts, u64(pbase + 2i64), old_head)
+  r6_set64(idx, SR_HDR_POST_CNT, pcnt + 1i64)
+
+  r6_set64(terms, u64(tbase + 3i64), r6_get64(terms, u64(tbase + 3i64)) + 1i64)
+  r6_set64(terms, u64(tbase + 4i64), pcnt)
+  r6_set64(terms, u64(tbase + 5i64), doc_slot)
+  return 1i64
+}
+
+export fn search_new() -> Handle {
+  let idx: Handle = r6_alloc(SR_HDR_BYTES)
+  let dcap: i64 = 16i64
+  let tcap: i64 = 64i64
+  let ht_cap: i64 = 128i64
+  let pool_cap: i64 = 1024i64
+  let pcap: i64 = 128i64
+
+  let docs: Handle = r6_alloc(u64(dcap) * SR_DOC_BYTES)
+  let terms: Handle = r6_alloc(u64(tcap) * SR_TERM_BYTES)
+  let ht: Handle = r6_alloc(u64(ht_cap) * 8u64)
+  let pool: Handle = r6_alloc(u64(pool_cap))
+  let posts: Handle = r6_alloc(u64(pcap) * SR_POST_BYTES)
+  sr_ht_init(ht, ht_cap)
+
+  r6_set64(idx, SR_HDR_DOC_CNT, 0i64)
+  r6_set64(idx, SR_HDR_DOC_CAP, dcap)
+  r6_set64(idx, SR_HDR_DOCS, i64(u64(docs)))
+  r6_set64(idx, SR_HDR_TOT_TOK, 0i64)
+  r6_set64(idx, SR_HDR_TERM_CNT, 0i64)
+  r6_set64(idx, SR_HDR_TERM_CAP, tcap)
+  r6_set64(idx, SR_HDR_TERMS, i64(u64(terms)))
+  r6_set64(idx, SR_HDR_HT_CAP, ht_cap)
+  r6_set64(idx, SR_HDR_HT, i64(u64(ht)))
+  r6_set64(idx, SR_HDR_POOL, i64(u64(pool)))
+  r6_set64(idx, SR_HDR_POOL_LEN, 0i64)
+  r6_set64(idx, SR_HDR_POOL_CAP, pool_cap)
+  r6_set64(idx, SR_HDR_POST_CNT, 0i64)
+  r6_set64(idx, SR_HDR_POST_CAP, pcap)
+  r6_set64(idx, SR_HDR_POSTS, i64(u64(posts)))
+  r6_set64(idx, SR_HDR_K1, i64(r6_f64_to_bits(1.2)))
+  r6_set64(idx, SR_HDR_B, i64(r6_f64_to_bits(0.75)))
+  return idx
+}
+
+export fn search_free(idx: Handle) -> i64 {
+  if u64(idx) == 0u64 {
+    return 0i64
+  }
+  let docs: Handle = Handle(u64(r6_get64(idx, SR_HDR_DOCS)))
+  let terms: Handle = Handle(u64(r6_get64(idx, SR_HDR_TERMS)))
+  let ht: Handle = Handle(u64(r6_get64(idx, SR_HDR_HT)))
+  let pool: Handle = Handle(u64(r6_get64(idx, SR_HDR_POOL)))
+  let posts: Handle = Handle(u64(r6_get64(idx, SR_HDR_POSTS)))
+  if u64(docs) != 0u64 { r6_free(docs) }
+  if u64(terms) != 0u64 { r6_free(terms) }
+  if u64(ht) != 0u64 { r6_free(ht) }
+  if u64(pool) != 0u64 { r6_free(pool) }
+  if u64(posts) != 0u64 { r6_free(posts) }
+  r6_free(idx)
+  return 0i64
+}
+
+export fn search_set_bm25_params(idx: Handle, k1: f64, b: f64) -> i64 {
+  if u64(idx) == 0u64 {
+    return 0i64
+  }
+  r6_set64(idx, SR_HDR_K1, i64(r6_f64_to_bits(k1)))
+  r6_set64(idx, SR_HDR_B, i64(r6_f64_to_bits(b)))
+  return 1i64
+}
+
+export fn search_doc_count(idx: Handle) -> i64 {
+  if u64(idx) == 0u64 { return 0i64 }
+  return r6_get64(idx, SR_HDR_DOC_CNT)
+}
+
+export fn search_term_count(idx: Handle) -> i64 {
+  if u64(idx) == 0u64 { return 0i64 }
+  return r6_get64(idx, SR_HDR_TERM_CNT)
+}
+
+// Indexes document text under `doc_id`. Returns total token count indexed for this document.
+export fn search_add_doc(idx: Handle, doc_id: i64, text: Handle) -> i64 {
+  if u64(idx) == 0u64 || u64(text) == 0u64 {
+    return 0i64
+  }
+  let dcnt: i64 = r6_get64(idx, SR_HDR_DOC_CNT)
+  let mut dcap: i64 = r6_get64(idx, SR_HDR_DOC_CAP)
+  let mut docs: Handle = Handle(u64(r6_get64(idx, SR_HDR_DOCS)))
+  if dcnt >= dcap {
+    dcap = dcap * 2i64
+    docs = r6_realloc(docs, u64(dcap) * SR_DOC_BYTES)
+    r6_set64(idx, SR_HDR_DOCS, i64(u64(docs)))
+    r6_set64(idx, SR_HDR_DOC_CAP, dcap)
+  }
+  let doc_slot: i64 = dcnt
+  r6_set64(idx, SR_HDR_DOC_CNT, dcnt + 1i64)
+
+  let tlen: i64 = i64(r6_len(text))
+  let mut p: i64 = 0i64
+  let mut tok_cnt: i64 = 0i64
+  while p < tlen {
+    while p < tlen && sr_lower_tok_ch(r6_get8(text, u64(p))) < 0i64 {
+      p = p + 1i64
+    }
+    let start: i64 = p
+    while p < tlen && sr_lower_tok_ch(r6_get8(text, u64(p))) >= 0i64 {
+      p = p + 1i64
+    }
+    let ln: i64 = p - start
+    if ln > 0i64 {
+      let tid: i64 = sr_intern_term(idx, text, start, ln)
+      sr_record_posting(idx, tid, doc_slot)
+      tok_cnt = tok_cnt + 1i64
+    }
+  }
+
+  let docs2: Handle = Handle(u64(r6_get64(idx, SR_HDR_DOCS)))
+  r6_set64(docs2, u64(doc_slot * SR_DOC_WORDS), doc_id)
+  r6_set64(docs2, u64(doc_slot * SR_DOC_WORDS + 1i64), tok_cnt)
+  r6_set64(idx, SR_HDR_TOT_TOK, r6_get64(idx, SR_HDR_TOT_TOK) + tok_cnt)
+  return tok_cnt
+}
+
+fn sr_idf_from_df(doc_cnt: i64, df: i64) -> f64 {
+  if doc_cnt <= 0i64 || df <= 0i64 {
+    return 0.0
+  }
+  let n_f: f64 = f64(doc_cnt)
+  let df_f: f64 = f64(df)
+  return search_ln_f64(1.0 + (n_f - df_f + 0.5) / (df_f + 0.5))
+}
+
+export fn search_term_df(idx: Handle, term: Handle) -> i64 {
+  if u64(idx) == 0u64 || u64(term) == 0u64 {
+    return 0i64
+  }
+  let tlen: i64 = i64(r6_len(term))
+  let mut p: i64 = 0i64
+  while p < tlen && sr_lower_tok_ch(r6_get8(term, u64(p))) < 0i64 {
+    p = p + 1i64
+  }
+  let start: i64 = p
+  while p < tlen && sr_lower_tok_ch(r6_get8(term, u64(p))) >= 0i64 {
+    p = p + 1i64
+  }
+  let ln: i64 = p - start
+  if ln <= 0i64 {
+    return 0i64
+  }
+  let tid: i64 = sr_find_term(idx, term, start, ln)
+  if tid < 0i64 {
+    return 0i64
+  }
+  let terms: Handle = Handle(u64(r6_get64(idx, SR_HDR_TERMS)))
+  return r6_get64(terms, u64(tid * SR_TERM_WORDS + 3i64))
+}
+
+export fn search_idf(idx: Handle, term: Handle) -> f64 {
+  if u64(idx) == 0u64 {
+    return 0.0
+  }
+  let df: i64 = search_term_df(idx, term)
+  if df <= 0i64 {
+    return 0.0
+  }
+  return sr_idf_from_df(r6_get64(idx, SR_HDR_DOC_CNT), df)
+}
+
+fn sr_extract_query_terms(idx: Handle, query: Handle, out_cnt_h: Handle) -> Handle {
+  let qlen: i64 = i64(r6_len(query))
+  let mut cap: i64 = 16i64
+  let mut qterms: Handle = r6_alloc(u64(cap) * 8u64)
+  let mut cnt: i64 = 0i64
+  let mut p: i64 = 0i64
+  while p < qlen {
+    while p < qlen && sr_lower_tok_ch(r6_get8(query, u64(p))) < 0i64 {
+      p = p + 1i64
+    }
+    let start: i64 = p
+    while p < qlen && sr_lower_tok_ch(r6_get8(query, u64(p))) >= 0i64 {
+      p = p + 1i64
+    }
+    let ln: i64 = p - start
+    if ln > 0i64 {
+      let tid: i64 = sr_find_term(idx, query, start, ln)
+      if tid >= 0i64 {
+        // Deduplicate query terms
+        let mut dup: i64 = 0i64
+        let mut j: i64 = 0i64
+        while j < cnt {
+          if r6_get64(qterms, u64(j)) == tid {
+            dup = 1i64
+            break
+          }
+          j = j + 1i64
+        }
+        if dup == 0i64 {
+          if cnt >= cap {
+            cap = cap * 2i64
+            qterms = r6_realloc(qterms, u64(cap) * 8u64)
+          }
+          r6_set64(qterms, u64(cnt), tid)
+          cnt = cnt + 1i64
+        }
+      }
+    }
+  }
+  r6_set64(out_cnt_h, 0u64, cnt)
+  return qterms
+}
+
+// Compute exact BM25 score of a specific external doc_id against query
+export fn search_score_doc(idx: Handle, doc_id: i64, query: Handle) -> f64 {
+  if u64(idx) == 0u64 || u64(query) == 0u64 {
+    return 0.0
+  }
+  let dcnt: i64 = r6_get64(idx, SR_HDR_DOC_CNT)
+  if dcnt <= 0i64 {
+    return 0.0
+  }
+  let docs: Handle = Handle(u64(r6_get64(idx, SR_HDR_DOCS)))
+  let mut target_slot: i64 = -1i64
+  let mut ds: i64 = 0i64
+  while ds < dcnt {
+    if r6_get64(docs, u64(ds * SR_DOC_WORDS)) == doc_id {
+      target_slot = ds
+      break
+    }
+    ds = ds + 1i64
+  }
+  if target_slot < 0i64 {
+    return 0.0
+  }
+  let tot_tok: i64 = r6_get64(idx, SR_HDR_TOT_TOK)
+  if tot_tok <= 0i64 {
+    return 0.0
+  }
+  let avgdl: f64 = f64(tot_tok) / f64(dcnt)
+  let dl: f64 = f64(r6_get64(docs, u64(target_slot * SR_DOC_WORDS + 1i64)))
+  let k1: f64 = r6_bits_to_f64(u64(r6_get64(idx, SR_HDR_K1)))
+  let b: f64 = r6_bits_to_f64(u64(r6_get64(idx, SR_HDR_B)))
+  let norm: f64 = k1 * (1.0 - b + b * (dl / avgdl))
+
+  let cnt_box: Handle = r6_alloc(8u64)
+  let qterms: Handle = sr_extract_query_terms(idx, query, cnt_box)
+  let qcnt: i64 = r6_get64(cnt_box, 0u64)
+  r6_free(cnt_box)
+
+  let terms: Handle = Handle(u64(r6_get64(idx, SR_HDR_TERMS)))
+  let posts: Handle = Handle(u64(r6_get64(idx, SR_HDR_POSTS)))
+  let mut total: f64 = 0.0
+  let mut qi: i64 = 0i64
+  while qi < qcnt {
+    let tid: i64 = r6_get64(qterms, u64(qi))
+    let df: i64 = r6_get64(terms, u64(tid * SR_TERM_WORDS + 3i64))
+    let idf: f64 = sr_idf_from_df(dcnt, df)
+    let mut pid: i64 = r6_get64(terms, u64(tid * SR_TERM_WORDS + 4i64))
+    while pid >= 0i64 {
+      let pbase: i64 = pid * SR_POST_WORDS
+      if r6_get64(posts, u64(pbase)) == target_slot {
+        let tf: f64 = f64(r6_get64(posts, u64(pbase + 1i64)))
+        total = total + idf * ((tf * (k1 + 1.0)) / (tf + norm))
+        break
+      }
+      pid = r6_get64(posts, u64(pbase + 2i64))
+    }
+    qi = qi + 1i64
+  }
+  r6_free(qterms)
+  return total
+}
+
+fn sr_res_empty() -> Handle {
+  let res: Handle = r6_alloc(SR_RES_BYTES)
+  let ids: Handle = r6_alloc(8u64)
+  let scores: Handle = r6_alloc(8u64)
+  r6_set64(res, SR_RES_CNT, 0i64)
+  r6_set64(res, SR_RES_IDS, i64(u64(ids)))
+  r6_set64(res, SR_RES_SCORES, i64(u64(scores)))
+  return res
+}
+
+// Returns owned SearchResults Handle ranked by descending BM25 score (tie-break: ascending doc_id)
+export fn search_query(idx: Handle, query: Handle, top_k: i64) -> Handle {
+  if u64(idx) == 0u64 || u64(query) == 0u64 || top_k <= 0i64 {
+    return sr_res_empty()
+  }
+  let dcnt: i64 = r6_get64(idx, SR_HDR_DOC_CNT)
+  let tot_tok: i64 = r6_get64(idx, SR_HDR_TOT_TOK)
+  if dcnt <= 0i64 || tot_tok <= 0i64 {
+    return sr_res_empty()
+  }
+
+  let cnt_box: Handle = r6_alloc(8u64)
+  let qterms: Handle = sr_extract_query_terms(idx, query, cnt_box)
+  let qcnt: i64 = r6_get64(cnt_box, 0u64)
+  r6_free(cnt_box)
+  if qcnt <= 0i64 {
+    r6_free(qterms)
+    return sr_res_empty()
+  }
+
+  let avgdl: f64 = f64(tot_tok) / f64(dcnt)
+  let k1: f64 = r6_bits_to_f64(u64(r6_get64(idx, SR_HDR_K1)))
+  let b: f64 = r6_bits_to_f64(u64(r6_get64(idx, SR_HDR_B)))
+
+  let docs: Handle = Handle(u64(r6_get64(idx, SR_HDR_DOCS)))
+  let terms: Handle = Handle(u64(r6_get64(idx, SR_HDR_TERMS)))
+  let posts: Handle = Handle(u64(r6_get64(idx, SR_HDR_POSTS)))
+
+  let scores: Handle = r6_alloc(u64(dcnt) * 8u64)
+  let seen: Handle = r6_alloc(u64(dcnt))
+  let touched: Handle = r6_alloc(u64(dcnt) * 8u64)
+  let mut tcnt: i64 = 0i64
+
+  let mut qi: i64 = 0i64
+  while qi < qcnt {
+    let tid: i64 = r6_get64(qterms, u64(qi))
+    let df: i64 = r6_get64(terms, u64(tid * SR_TERM_WORDS + 3i64))
+    let idf: f64 = sr_idf_from_df(dcnt, df)
+    let mut pid: i64 = r6_get64(terms, u64(tid * SR_TERM_WORDS + 4i64))
+    while pid >= 0i64 {
+      let pbase: i64 = pid * SR_POST_WORDS
+      let ds: i64 = r6_get64(posts, u64(pbase))
+      let tf: f64 = f64(r6_get64(posts, u64(pbase + 1i64)))
+      let dl: f64 = f64(r6_get64(docs, u64(ds * SR_DOC_WORDS + 1i64)))
+      let norm: f64 = k1 * (1.0 - b + b * (dl / avgdl))
+      let contrib: f64 = idf * ((tf * (k1 + 1.0)) / (tf + norm))
+      if r6_get8(seen, u64(ds)) == 0i64 {
+        r6_set8(seen, u64(ds), 1i64)
+        r6_set64(touched, u64(tcnt), ds)
+        tcnt = tcnt + 1i64
+      }
+      r6_setf64(scores, u64(ds), r6_getf64(scores, u64(ds)) + contrib)
+      pid = r6_get64(posts, u64(pbase + 2i64))
+    }
+    qi = qi + 1i64
+  }
+  r6_free(qterms)
+  r6_free(seen)
+
+  if tcnt <= 0i64 {
+    r6_free(scores)
+    r6_free(touched)
+    return sr_res_empty()
+  }
+
+  let out_n: i64 = if top_k < tcnt { top_k } else { tcnt }
+  let res_ids: Handle = r6_alloc(u64(out_n) * 8u64)
+  let res_scores: Handle = r6_alloc(u64(out_n) * 8u64)
+
+  // Deterministic partial selection of top `out_n` hits (desc score, asc doc_id)
+  let mut r: i64 = 0i64
+  while r < out_n {
+    let mut best: i64 = r
+    let mut best_ds: i64 = r6_get64(touched, u64(best))
+    let mut best_sc: f64 = r6_getf64(scores, u64(best_ds))
+    let mut best_id: i64 = r6_get64(docs, u64(best_ds * SR_DOC_WORDS))
+    let mut j: i64 = r + 1i64
+    while j < tcnt {
+      let cand_ds: i64 = r6_get64(touched, u64(j))
+      let cand_sc: f64 = r6_getf64(scores, u64(cand_ds))
+      let cand_id: i64 = r6_get64(docs, u64(cand_ds * SR_DOC_WORDS))
+      let better: i64 = if cand_sc > best_sc || (cand_sc == best_sc && cand_id < best_id) { 1i64 } else { 0i64 }
+      if better != 0i64 {
+        best = j
+        best_ds = cand_ds
+        best_sc = cand_sc
+        best_id = cand_id
+      }
+      j = j + 1i64
+    }
+    if best != r {
+      let tmp_ds: i64 = r6_get64(touched, u64(r))
+      r6_set64(touched, u64(r), best_ds)
+      r6_set64(touched, u64(best), tmp_ds)
+    }
+    r6_set64(res_ids, u64(r), best_id)
+    r6_setf64(res_scores, u64(r), best_sc)
+    r = r + 1i64
+  }
+
+  r6_free(scores)
+  r6_free(touched)
+
+  let res: Handle = r6_alloc(SR_RES_BYTES)
+  r6_set64(res, SR_RES_CNT, out_n)
+  r6_set64(res, SR_RES_IDS, i64(u64(res_ids)))
+  r6_set64(res, SR_RES_SCORES, i64(u64(res_scores)))
+  return res
+}
+
+export fn search_results_free(res: Handle) -> i64 {
+  if u64(res) == 0u64 {
+    return 0i64
+  }
+  let ids: Handle = Handle(u64(r6_get64(res, SR_RES_IDS)))
+  let scores: Handle = Handle(u64(r6_get64(res, SR_RES_SCORES)))
+  if u64(ids) != 0u64 { r6_free(ids) }
+  if u64(scores) != 0u64 { r6_free(scores) }
+  r6_free(res)
+  return 0i64
+}
+
+export fn search_results_len(res: Handle) -> i64 {
+  if u64(res) == 0u64 { return 0i64 }
+  return r6_get64(res, SR_RES_CNT)
+}
+
+export fn search_results_doc_id(res: Handle, rank: i64) -> i64 {
+  if u64(res) == 0u64 { return -1i64 }
+  let cnt: i64 = r6_get64(res, SR_RES_CNT)
+  if rank < 0i64 || rank >= cnt { return -1i64 }
+  let ids: Handle = Handle(u64(r6_get64(res, SR_RES_IDS)))
+  return r6_get64(ids, u64(rank))
+}
+
+export fn search_results_score(res: Handle, rank: i64) -> f64 {
+  if u64(res) == 0u64 { return 0.0 }
+  let cnt: i64 = r6_get64(res, SR_RES_CNT)
+  if rank < 0i64 || rank >= cnt { return 0.0 }
+  let scores: Handle = Handle(u64(r6_get64(res, SR_RES_SCORES)))
+  return r6_getf64(scores, u64(rank))
+}
+
+export fn search_results_hit(res: Handle, rank: i64) -> SearchHit {
+  return SearchHit {
+    doc_id: search_results_doc_id(res, rank),
+    score: search_results_score(res, rank),
+  }
+}

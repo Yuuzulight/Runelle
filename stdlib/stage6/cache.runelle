@@ -1,0 +1,596 @@
+module s6_cache
+
+// Stage-6 Native O(1) LRU Cache with TTL Expiration & Hit/Miss/Eviction Statistics
+// - Pure Stage-6 Runelle (pure vheap runtime, zero handle leaks)
+// - Pre-allocated fixed-slot node pool + doubly-linked LRU list + doubly-linked hash buckets
+// - Strictly O(1) get, put, delete, MRU promotion, and LRU eviction with zero tombstones
+// - Supports both scalar i64 -> i64 entries and owned i64 -> Handle byte blobs
+// - Explicit `now_ms` parameter enables deterministic TTL tests; `cache_now_ms()` wraps monotonic clock
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_clock_ns() -> u64
+
+// Header layout (14 x i64 = 112 bytes):
+//   0: cap         (max entries)
+//   1: len         (current live entries)
+//   2: nbuckets    (power-of-2 bucket table size)
+//   3: buckets_h   (nbuckets * 8 bytes: head node id or -1)
+//   4: nodes_h     (cap * 64 bytes per node)
+//   5: lru_head    (MRU node id or -1)
+//   6: lru_tail    (LRU node id or -1)
+//   7: free_head   (head of free slot stack or -1)
+//   8: hits
+//   9: misses
+//  10: evictions
+//  11: expirations
+//  12: is_blob     (0 = i64 val, 1 = owned Handle val)
+//  13: reserved
+
+const LC_HDR_BYTES: u64 = 112u64
+const LC_HDR_CAP: u64 = 0u64
+const LC_HDR_LEN: u64 = 1u64
+const LC_HDR_NBUCKETS: u64 = 2u64
+const LC_HDR_BUCKETS: u64 = 3u64
+const LC_HDR_NODES: u64 = 4u64
+const LC_HDR_HEAD: u64 = 5u64
+const LC_HDR_TAIL: u64 = 6u64
+const LC_HDR_FREE: u64 = 7u64
+const LC_HDR_HITS: u64 = 8u64
+const LC_HDR_MISSES: u64 = 9u64
+const LC_HDR_EVICT: u64 = 10u64
+const LC_HDR_EXPIRE: u64 = 11u64
+const LC_HDR_IS_BLOB: u64 = 12u64
+
+// Node layout (8 x i64 = 64 bytes):
+//   0: key
+//   1: val        (i64 or owned Handle cast to i64)
+//   2: expire_ms  (0 = no expiration, >0 = expires when now_ms >= expire_ms)
+//   3: lru_prev
+//   4: lru_next   (also next free slot when in_use == 0)
+//   5: hash_prev
+//   6: hash_next
+//   7: in_use     (1 = live, 0 = free)
+
+const LC_NODE_WORDS: i64 = 8i64
+const LC_NODE_BYTES: u64 = 64u64
+const LC_OFF_KEY: i64 = 0i64
+const LC_OFF_VAL: i64 = 1i64
+const LC_OFF_EXP: i64 = 2i64
+const LC_OFF_LPREV: i64 = 3i64
+const LC_OFF_LNEXT: i64 = 4i64
+const LC_OFF_HPREV: i64 = 5i64
+const LC_OFF_HNEXT: i64 = 6i64
+const LC_OFF_USED: i64 = 7i64
+
+const LC_SM64_MIX1: u64 = 0xbf58476d1ce4e5b9u64
+const LC_SM64_MIX2: u64 = 0x94d049bb133111ebu64
+
+export struct CacheStats {
+  hits: i64,
+  misses: i64,
+  evictions: i64,
+  expirations: i64,
+  len: i64,
+  cap: i64,
+}
+
+fn lc_hash_key(k: i64) -> u64 {
+  let mut z: u64 = u64(k) + 0x9e3779b97f4a7c15u64
+  z = (z ^ shr(z, 30u64)) * LC_SM64_MIX1
+  z = (z ^ shr(z, 27u64)) * LC_SM64_MIX2
+  return z ^ shr(z, 31u64)
+}
+
+fn lc_bucket_of(c: Handle, k: i64) -> u64 {
+  let mask: u64 = u64(r6_get64(c, LC_HDR_NBUCKETS) - 1i64)
+  return lc_hash_key(k) & mask
+}
+
+fn lc_clone_bytes(src: Handle) -> Handle {
+  if u64(src) == 0u64 {
+    return Handle(0u64)
+  }
+  let slen: u64 = r6_len(src)
+  let dst: Handle = r6_alloc(slen)
+  if slen == 0u64 {
+    return dst
+  }
+  tether src as sp, sn {
+    tether dst as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return dst
+}
+
+fn lc_lru_unlink(c: Handle, nid: i64) -> i64 {
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let base: i64 = nid * LC_NODE_WORDS
+  let pv: i64 = r6_get64(nodes, u64(base + LC_OFF_LPREV))
+  let nx: i64 = r6_get64(nodes, u64(base + LC_OFF_LNEXT))
+  if pv >= 0i64 {
+    r6_set64(nodes, u64(pv * LC_NODE_WORDS + LC_OFF_LNEXT), nx)
+  } else {
+    r6_set64(c, LC_HDR_HEAD, nx)
+  }
+  if nx >= 0i64 {
+    r6_set64(nodes, u64(nx * LC_NODE_WORDS + LC_OFF_LPREV), pv)
+  } else {
+    r6_set64(c, LC_HDR_TAIL, pv)
+  }
+  r6_set64(nodes, u64(base + LC_OFF_LPREV), -1i64)
+  r6_set64(nodes, u64(base + LC_OFF_LNEXT), -1i64)
+  return 0i64
+}
+
+fn lc_lru_push_head(c: Handle, nid: i64) -> i64 {
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let old_head: i64 = r6_get64(c, LC_HDR_HEAD)
+  let base: i64 = nid * LC_NODE_WORDS
+  r6_set64(nodes, u64(base + LC_OFF_LPREV), -1i64)
+  r6_set64(nodes, u64(base + LC_OFF_LNEXT), old_head)
+  if old_head >= 0i64 {
+    r6_set64(nodes, u64(old_head * LC_NODE_WORDS + LC_OFF_LPREV), nid)
+  } else {
+    r6_set64(c, LC_HDR_TAIL, nid)
+  }
+  r6_set64(c, LC_HDR_HEAD, nid)
+  return 0i64
+}
+
+fn lc_lru_move_head(c: Handle, nid: i64) -> i64 {
+  if r6_get64(c, LC_HDR_HEAD) == nid {
+    return 0i64
+  }
+  lc_lru_unlink(c, nid)
+  lc_lru_push_head(c, nid)
+  return 0i64
+}
+
+fn lc_hash_unlink(c: Handle, nid: i64) -> i64 {
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let buckets: Handle = Handle(u64(r6_get64(c, LC_HDR_BUCKETS)))
+  let base: i64 = nid * LC_NODE_WORDS
+  let k: i64 = r6_get64(nodes, u64(base + LC_OFF_KEY))
+  let bkt: u64 = lc_bucket_of(c, k)
+  let hp: i64 = r6_get64(nodes, u64(base + LC_OFF_HPREV))
+  let hn: i64 = r6_get64(nodes, u64(base + LC_OFF_HNEXT))
+  if hp >= 0i64 {
+    r6_set64(nodes, u64(hp * LC_NODE_WORDS + LC_OFF_HNEXT), hn)
+  } else {
+    r6_set64(buckets, bkt, hn)
+  }
+  if hn >= 0i64 {
+    r6_set64(nodes, u64(hn * LC_NODE_WORDS + LC_OFF_HPREV), hp)
+  }
+  r6_set64(nodes, u64(base + LC_OFF_HPREV), -1i64)
+  r6_set64(nodes, u64(base + LC_OFF_HNEXT), -1i64)
+  return 0i64
+}
+
+fn lc_hash_push(c: Handle, nid: i64, k: i64) -> i64 {
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let buckets: Handle = Handle(u64(r6_get64(c, LC_HDR_BUCKETS)))
+  let bkt: u64 = lc_bucket_of(c, k)
+  let old_head: i64 = r6_get64(buckets, bkt)
+  let base: i64 = nid * LC_NODE_WORDS
+  r6_set64(nodes, u64(base + LC_OFF_HPREV), -1i64)
+  r6_set64(nodes, u64(base + LC_OFF_HNEXT), old_head)
+  if old_head >= 0i64 {
+    r6_set64(nodes, u64(old_head * LC_NODE_WORDS + LC_OFF_HPREV), nid)
+  }
+  r6_set64(buckets, bkt, nid)
+  return 0i64
+}
+
+fn lc_find_node(c: Handle, k: i64) -> i64 {
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let buckets: Handle = Handle(u64(r6_get64(c, LC_HDR_BUCKETS)))
+  let bkt: u64 = lc_bucket_of(c, k)
+  let mut cur: i64 = r6_get64(buckets, bkt)
+  while cur >= 0i64 {
+    let base: i64 = cur * LC_NODE_WORDS
+    if r6_get64(nodes, u64(base + LC_OFF_KEY)) == k {
+      return cur
+    }
+    cur = r6_get64(nodes, u64(base + LC_OFF_HNEXT))
+  }
+  return -1i64
+}
+
+fn lc_remove_node(c: Handle, nid: i64) -> i64 {
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let base: i64 = nid * LC_NODE_WORDS
+  if r6_get64(c, LC_HDR_IS_BLOB) != 0i64 {
+    let vh: Handle = Handle(u64(r6_get64(nodes, u64(base + LC_OFF_VAL))))
+    if u64(vh) != 0u64 {
+      r6_free(vh)
+    }
+  }
+  lc_lru_unlink(c, nid)
+  lc_hash_unlink(c, nid)
+  r6_set64(nodes, u64(base + LC_OFF_VAL), 0i64)
+  r6_set64(nodes, u64(base + LC_OFF_EXP), 0i64)
+  r6_set64(nodes, u64(base + LC_OFF_USED), 0i64)
+  let fhead: i64 = r6_get64(c, LC_HDR_FREE)
+  r6_set64(nodes, u64(base + LC_OFF_LNEXT), fhead)
+  r6_set64(c, LC_HDR_FREE, nid)
+  r6_set64(c, LC_HDR_LEN, r6_get64(c, LC_HDR_LEN) - 1i64)
+  return 0i64
+}
+
+fn lc_alloc_slot(c: Handle, now_ms: i64) -> i64 {
+  let fhead: i64 = r6_get64(c, LC_HDR_FREE)
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  if fhead >= 0i64 {
+    let next_f: i64 = r6_get64(nodes, u64(fhead * LC_NODE_WORDS + LC_OFF_LNEXT))
+    r6_set64(c, LC_HDR_FREE, next_f)
+    return fhead
+  }
+  // Cache is full: evict LRU tail in O(1)
+  let tail: i64 = r6_get64(c, LC_HDR_TAIL)
+  let texp: i64 = r6_get64(nodes, u64(tail * LC_NODE_WORDS + LC_OFF_EXP))
+  if texp > 0i64 && now_ms >= texp {
+    r6_set64(c, LC_HDR_EXPIRE, r6_get64(c, LC_HDR_EXPIRE) + 1i64)
+  } else {
+    r6_set64(c, LC_HDR_EVICT, r6_get64(c, LC_HDR_EVICT) + 1i64)
+  }
+  lc_remove_node(c, tail)
+  let slot: i64 = r6_get64(c, LC_HDR_FREE)
+  let next_f2: i64 = r6_get64(nodes, u64(slot * LC_NODE_WORDS + LC_OFF_LNEXT))
+  r6_set64(c, LC_HDR_FREE, next_f2)
+  return slot
+}
+
+fn lc_create(capacity: i64, is_blob: i64) -> Handle {
+  if capacity <= 0i64 {
+    return Handle(0u64)
+  }
+  let mut nb: i64 = 16i64
+  while nb < capacity * 2i64 {
+    nb = nb * 2i64
+  }
+  let c: Handle = r6_alloc(LC_HDR_BYTES)
+  let buckets: Handle = r6_alloc(u64(nb) * 8u64)
+  let nodes: Handle = r6_alloc(u64(capacity) * LC_NODE_BYTES)
+
+  tether buckets as bp, bn {
+    let wn: u64 = bn / 8u64
+    let mut i: i64 = 0i64
+    while i < nb {
+      ptr_set64(bp, u64(i), wn, -1i64)
+      i = i + 1i64
+    }
+  }
+  tether nodes as np, nn {
+    let wn: u64 = nn / 8u64
+    let mut i: i64 = 0i64
+    while i < capacity {
+      let base: i64 = i * LC_NODE_WORDS
+      ptr_set64(np, u64(base + LC_OFF_LPREV), wn, -1i64)
+      let nxt: i64 = if i + 1i64 < capacity { i + 1i64 } else { -1i64 }
+      ptr_set64(np, u64(base + LC_OFF_LNEXT), wn, nxt)
+      ptr_set64(np, u64(base + LC_OFF_HPREV), wn, -1i64)
+      ptr_set64(np, u64(base + LC_OFF_HNEXT), wn, -1i64)
+      ptr_set64(np, u64(base + LC_OFF_USED), wn, 0i64)
+      i = i + 1i64
+    }
+  }
+
+  r6_set64(c, LC_HDR_CAP, capacity)
+  r6_set64(c, LC_HDR_LEN, 0i64)
+  r6_set64(c, LC_HDR_NBUCKETS, nb)
+  r6_set64(c, LC_HDR_BUCKETS, i64(u64(buckets)))
+  r6_set64(c, LC_HDR_NODES, i64(u64(nodes)))
+  r6_set64(c, LC_HDR_HEAD, -1i64)
+  r6_set64(c, LC_HDR_TAIL, -1i64)
+  r6_set64(c, LC_HDR_FREE, 0i64)
+  r6_set64(c, LC_HDR_HITS, 0i64)
+  r6_set64(c, LC_HDR_MISSES, 0i64)
+  r6_set64(c, LC_HDR_EVICT, 0i64)
+  r6_set64(c, LC_HDR_EXPIRE, 0i64)
+  r6_set64(c, LC_HDR_IS_BLOB, is_blob)
+  return c
+}
+
+export fn cache_now_ms() -> i64 {
+  return i64(r6_clock_ns() / 1000000u64)
+}
+
+export fn cache_new(capacity: i64) -> Handle {
+  return lc_create(capacity, 0i64)
+}
+
+export fn cache_blob_new(capacity: i64) -> Handle {
+  return lc_create(capacity, 1i64)
+}
+
+export fn cache_free(c: Handle) -> i64 {
+  if u64(c) == 0u64 {
+    return 0i64
+  }
+  if r6_get64(c, LC_HDR_IS_BLOB) != 0i64 {
+    let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+    let mut cur: i64 = r6_get64(c, LC_HDR_HEAD)
+    while cur >= 0i64 {
+      let base: i64 = cur * LC_NODE_WORDS
+      let vh: Handle = Handle(u64(r6_get64(nodes, u64(base + LC_OFF_VAL))))
+      if u64(vh) != 0u64 {
+        r6_free(vh)
+      }
+      cur = r6_get64(nodes, u64(base + LC_OFF_LNEXT))
+    }
+  }
+  let buckets: Handle = Handle(u64(r6_get64(c, LC_HDR_BUCKETS)))
+  let nodes2: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  if u64(buckets) != 0u64 { r6_free(buckets) }
+  if u64(nodes2) != 0u64 { r6_free(nodes2) }
+  r6_free(c)
+  return 0i64
+}
+
+export fn cache_len(c: Handle) -> i64 {
+  if u64(c) == 0u64 { return 0i64 }
+  return r6_get64(c, LC_HDR_LEN)
+}
+
+export fn cache_cap(c: Handle) -> i64 {
+  if u64(c) == 0u64 { return 0i64 }
+  return r6_get64(c, LC_HDR_CAP)
+}
+
+// Inserts or updates (key -> val) with optional TTL (`ttl_ms == 0` means no expiration).
+// Returns 1 if inserted new, 0 if updated existing or immediately expired (`ttl_ms < 0`).
+export fn cache_put(c: Handle, key: i64, val: i64, ttl_ms: i64, now_ms: i64) -> i64 {
+  if u64(c) == 0u64 {
+    return 0i64
+  }
+  let existing: i64 = lc_find_node(c, key)
+  if ttl_ms < 0i64 {
+    if existing >= 0i64 {
+      lc_remove_node(c, existing)
+    }
+    return 0i64
+  }
+  let exp: i64 = if ttl_ms > 0i64 { now_ms + ttl_ms } else { 0i64 }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  if existing >= 0i64 {
+    let base: i64 = existing * LC_NODE_WORDS
+    r6_set64(nodes, u64(base + LC_OFF_VAL), val)
+    r6_set64(nodes, u64(base + LC_OFF_EXP), exp)
+    lc_lru_move_head(c, existing)
+    return 0i64
+  }
+  let nid: i64 = lc_alloc_slot(c, now_ms)
+  let base: i64 = nid * LC_NODE_WORDS
+  r6_set64(nodes, u64(base + LC_OFF_KEY), key)
+  r6_set64(nodes, u64(base + LC_OFF_VAL), val)
+  r6_set64(nodes, u64(base + LC_OFF_EXP), exp)
+  r6_set64(nodes, u64(base + LC_OFF_USED), 1i64)
+  lc_hash_push(c, nid, key)
+  lc_lru_push_head(c, nid)
+  r6_set64(c, LC_HDR_LEN, r6_get64(c, LC_HDR_LEN) + 1i64)
+  return 1i64
+}
+
+export fn cache_get(c: Handle, key: i64, now_ms: i64, default_val: i64) -> i64 {
+  if u64(c) == 0u64 {
+    return default_val
+  }
+  let nid: i64 = lc_find_node(c, key)
+  if nid < 0i64 {
+    r6_set64(c, LC_HDR_MISSES, r6_get64(c, LC_HDR_MISSES) + 1i64)
+    return default_val
+  }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let base: i64 = nid * LC_NODE_WORDS
+  let exp: i64 = r6_get64(nodes, u64(base + LC_OFF_EXP))
+  if exp > 0i64 && now_ms >= exp {
+    lc_remove_node(c, nid)
+    r6_set64(c, LC_HDR_EXPIRE, r6_get64(c, LC_HDR_EXPIRE) + 1i64)
+    r6_set64(c, LC_HDR_MISSES, r6_get64(c, LC_HDR_MISSES) + 1i64)
+    return default_val
+  }
+  lc_lru_move_head(c, nid)
+  r6_set64(c, LC_HDR_HITS, r6_get64(c, LC_HDR_HITS) + 1i64)
+  return r6_get64(nodes, u64(base + LC_OFF_VAL))
+}
+
+export fn cache_has(c: Handle, key: i64, now_ms: i64) -> i64 {
+  if u64(c) == 0u64 {
+    return 0i64
+  }
+  let nid: i64 = lc_find_node(c, key)
+  if nid < 0i64 {
+    return 0i64
+  }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let exp: i64 = r6_get64(nodes, u64(nid * LC_NODE_WORDS + LC_OFF_EXP))
+  if exp > 0i64 && now_ms >= exp {
+    return 0i64
+  }
+  return 1i64
+}
+
+export fn cache_peek(c: Handle, key: i64, now_ms: i64, default_val: i64) -> i64 {
+  if u64(c) == 0u64 {
+    return default_val
+  }
+  let nid: i64 = lc_find_node(c, key)
+  if nid < 0i64 {
+    return default_val
+  }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let base: i64 = nid * LC_NODE_WORDS
+  let exp: i64 = r6_get64(nodes, u64(base + LC_OFF_EXP))
+  if exp > 0i64 && now_ms >= exp {
+    return default_val
+  }
+  return r6_get64(nodes, u64(base + LC_OFF_VAL))
+}
+
+export fn cache_del(c: Handle, key: i64) -> i64 {
+  if u64(c) == 0u64 {
+    return 0i64
+  }
+  let nid: i64 = lc_find_node(c, key)
+  if nid < 0i64 {
+    return 0i64
+  }
+  lc_remove_node(c, nid)
+  return 1i64
+}
+
+export fn cache_purge_expired(c: Handle, now_ms: i64) -> i64 {
+  if u64(c) == 0u64 {
+    return 0i64
+  }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let mut cur: i64 = r6_get64(c, LC_HDR_HEAD)
+  let mut purged: i64 = 0i64
+  while cur >= 0i64 {
+    let base: i64 = cur * LC_NODE_WORDS
+    let nxt: i64 = r6_get64(nodes, u64(base + LC_OFF_LNEXT))
+    let exp: i64 = r6_get64(nodes, u64(base + LC_OFF_EXP))
+    if exp > 0i64 && now_ms >= exp {
+      lc_remove_node(c, cur)
+      r6_set64(c, LC_HDR_EXPIRE, r6_get64(c, LC_HDR_EXPIRE) + 1i64)
+      purged = purged + 1i64
+    }
+    cur = nxt
+  }
+  return purged
+}
+
+export fn cache_clear(c: Handle) -> i64 {
+  if u64(c) == 0u64 {
+    return 0i64
+  }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let mut cur: i64 = r6_get64(c, LC_HDR_HEAD)
+  while cur >= 0i64 {
+    let nxt: i64 = r6_get64(nodes, u64(cur * LC_NODE_WORDS + LC_OFF_LNEXT))
+    lc_remove_node(c, cur)
+    cur = nxt
+  }
+  return 0i64
+}
+
+export fn cache_mru_key(c: Handle) -> i64 {
+  if u64(c) == 0u64 { return 0i64 }
+  let hd: i64 = r6_get64(c, LC_HDR_HEAD)
+  if hd < 0i64 { return 0i64 }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  return r6_get64(nodes, u64(hd * LC_NODE_WORDS + LC_OFF_KEY))
+}
+
+export fn cache_lru_key(c: Handle) -> i64 {
+  if u64(c) == 0u64 { return 0i64 }
+  let tl: i64 = r6_get64(c, LC_HDR_TAIL)
+  if tl < 0i64 { return 0i64 }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  return r6_get64(nodes, u64(tl * LC_NODE_WORDS + LC_OFF_KEY))
+}
+
+export fn cache_stats(c: Handle) -> CacheStats {
+  if u64(c) == 0u64 {
+    return CacheStats { hits: 0i64, misses: 0i64, evictions: 0i64, expirations: 0i64, len: 0i64, cap: 0i64 }
+  }
+  return CacheStats {
+    hits: r6_get64(c, LC_HDR_HITS),
+    misses: r6_get64(c, LC_HDR_MISSES),
+    evictions: r6_get64(c, LC_HDR_EVICT),
+    expirations: r6_get64(c, LC_HDR_EXPIRE),
+    len: r6_get64(c, LC_HDR_LEN),
+    cap: r6_get64(c, LC_HDR_CAP),
+  }
+}
+
+export fn cache_hit_rate(c: Handle) -> f64 {
+  if u64(c) == 0u64 {
+    return 0.0
+  }
+  let h: i64 = r6_get64(c, LC_HDR_HITS)
+  let m: i64 = r6_get64(c, LC_HDR_MISSES)
+  let tot: i64 = h + m
+  if tot <= 0i64 {
+    return 0.0
+  }
+  return f64(h) / f64(tot)
+}
+
+// ============================================================================
+// Owned Blob LRU+TTL Cache Extension (i64 -> Handle bytes, zero-leak eviction)
+// ============================================================================
+
+export fn cache_blob_put(c: Handle, key: i64, val: Handle, ttl_ms: i64, now_ms: i64) -> i64 {
+  if u64(c) == 0u64 {
+    return 0i64
+  }
+  let existing: i64 = lc_find_node(c, key)
+  if ttl_ms < 0i64 {
+    if existing >= 0i64 {
+      lc_remove_node(c, existing)
+    }
+    return 0i64
+  }
+  let copy_h: Handle = lc_clone_bytes(val)
+  let exp: i64 = if ttl_ms > 0i64 { now_ms + ttl_ms } else { 0i64 }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  if existing >= 0i64 {
+    let base: i64 = existing * LC_NODE_WORDS
+    let old_h: Handle = Handle(u64(r6_get64(nodes, u64(base + LC_OFF_VAL))))
+    if u64(old_h) != 0u64 {
+      r6_free(old_h)
+    }
+    r6_set64(nodes, u64(base + LC_OFF_VAL), i64(u64(copy_h)))
+    r6_set64(nodes, u64(base + LC_OFF_EXP), exp)
+    lc_lru_move_head(c, existing)
+    return 0i64
+  }
+  let nid: i64 = lc_alloc_slot(c, now_ms)
+  let base: i64 = nid * LC_NODE_WORDS
+  r6_set64(nodes, u64(base + LC_OFF_KEY), key)
+  r6_set64(nodes, u64(base + LC_OFF_VAL), i64(u64(copy_h)))
+  r6_set64(nodes, u64(base + LC_OFF_EXP), exp)
+  r6_set64(nodes, u64(base + LC_OFF_USED), 1i64)
+  lc_hash_push(c, nid, key)
+  lc_lru_push_head(c, nid)
+  r6_set64(c, LC_HDR_LEN, r6_get64(c, LC_HDR_LEN) + 1i64)
+  return 1i64
+}
+
+// Returns a newly allocated Handle copy on hit (caller frees), or Handle(0) on miss/expired
+export fn cache_blob_get(c: Handle, key: i64, now_ms: i64) -> Handle {
+  if u64(c) == 0u64 {
+    return Handle(0u64)
+  }
+  let nid: i64 = lc_find_node(c, key)
+  if nid < 0i64 {
+    r6_set64(c, LC_HDR_MISSES, r6_get64(c, LC_HDR_MISSES) + 1i64)
+    return Handle(0u64)
+  }
+  let nodes: Handle = Handle(u64(r6_get64(c, LC_HDR_NODES)))
+  let base: i64 = nid * LC_NODE_WORDS
+  let exp: i64 = r6_get64(nodes, u64(base + LC_OFF_EXP))
+  if exp > 0i64 && now_ms >= exp {
+    lc_remove_node(c, nid)
+    r6_set64(c, LC_HDR_EXPIRE, r6_get64(c, LC_HDR_EXPIRE) + 1i64)
+    r6_set64(c, LC_HDR_MISSES, r6_get64(c, LC_HDR_MISSES) + 1i64)
+    return Handle(0u64)
+  }
+  lc_lru_move_head(c, nid)
+  r6_set64(c, LC_HDR_HITS, r6_get64(c, LC_HDR_HITS) + 1i64)
+  let stored: Handle = Handle(u64(r6_get64(nodes, u64(base + LC_OFF_VAL))))
+  return lc_clone_bytes(stored)
+}

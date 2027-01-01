@@ -1,0 +1,654 @@
+// Runelle Stage-6 Standard Library: IPv4/IPv6 Parsing, Canonical Formatting,
+// CIDR Subnet Matching, Address Classification & Network Byte-Order Helpers
+module s6_ip
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// ============================================================================
+// 1. Network Byte-Order Helpers (Host <-> Big-Endian Network Order)
+// ============================================================================
+
+export fn htons(v: u64) -> u64 {
+  let lo: u64 = v & 0xFFu64
+  let hi: u64 = shr(v, 8u64) & 0xFFu64
+  return shl(lo, 8u64) | hi
+}
+
+export fn ntohs(v: u64) -> u64 {
+  return htons(v)
+}
+
+export fn htonl(v: u64) -> u64 {
+  let b0: u64 = v & 0xFFu64
+  let b1: u64 = shr(v, 8u64) & 0xFFu64
+  let b2: u64 = shr(v, 16u64) & 0xFFu64
+  let b3: u64 = shr(v, 24u64) & 0xFFu64
+  return shl(b0, 24u64) | shl(b1, 16u64) | shl(b2, 8u64) | b3
+}
+
+export fn ntohl(v: u64) -> u64 {
+  return htonl(v)
+}
+
+export fn hton64(v: u64) -> u64 {
+  let hi: u64 = htonl(v & 0xFFFFFFFFu64)
+  let lo: u64 = htonl(shr(v, 32u64) & 0xFFFFFFFFu64)
+  return shl(hi, 32u64) | lo
+}
+
+export fn ntoh64(v: u64) -> u64 {
+  return hton64(v)
+}
+
+// ============================================================================
+// 2. IPv4 Parse, Format, Classification & CIDR4 Matching
+// ============================================================================
+
+export struct Ipv4Parse {
+  ok: i64,
+  addr: u64,
+}
+
+export struct Cidr4 {
+  ok: i64,
+  network: u64,
+  prefix_len: i64,
+}
+
+export fn ipv4_from_octets(a: i64, b: i64, c: i64, d: i64) -> u64 {
+  geis a >= 0i64 && a <= 255i64
+  geis b >= 0i64 && b <= 255i64
+  geis c >= 0i64 && c <= 255i64
+  geis d >= 0i64 && d <= 255i64
+  return shl(u64(a), 24u64) | shl(u64(b), 16u64) | shl(u64(c), 8u64) | u64(d)
+}
+
+fn ip_priv_parse_v4_slice(p: u64, n: u64, start: u64, end: u64) -> Ipv4Parse {
+  if start >= end {
+    return Ipv4Parse { ok: 0i64, addr: 0u64 }
+  }
+  let mut pos: u64 = start
+  let mut oct_idx: i64 = 0i64
+  let mut acc: u64 = 0u64
+  while oct_idx < 4i64 {
+    if pos >= end {
+      return Ipv4Parse { ok: 0i64, addr: 0u64 }
+    }
+    let first: i64 = ptr_get8(p, pos, n)
+    if first < 48i64 || first > 57i64 {
+      return Ipv4Parse { ok: 0i64, addr: 0u64 }
+    }
+    let mut val: i64 = 0i64
+    let mut digits: i64 = 0i64
+    while pos < end {
+      let ch: i64 = ptr_get8(p, pos, n)
+      if ch < 48i64 || ch > 57i64 {
+        break
+      }
+      if digits > 0i64 && first == 48i64 {
+        // Reject ambiguous leading zeros (e.g. "01")
+        return Ipv4Parse { ok: 0i64, addr: 0u64 }
+      }
+      val = val * 10i64 + (ch - 48i64)
+      digits = digits + 1i64
+      if digits > 3i64 || val > 255i64 {
+        return Ipv4Parse { ok: 0i64, addr: 0u64 }
+      }
+      pos = pos + 1u64
+    }
+    acc = shl(acc, 8u64) | u64(val)
+    if oct_idx < 3i64 {
+      if pos >= end || ptr_get8(p, pos, n) != 46i64 {
+        return Ipv4Parse { ok: 0i64, addr: 0u64 }
+      }
+      pos = pos + 1u64
+    }
+    oct_idx = oct_idx + 1i64
+  }
+  if pos != end {
+    return Ipv4Parse { ok: 0i64, addr: 0u64 }
+  }
+  return Ipv4Parse { ok: 1i64, addr: acc }
+}
+
+export fn ipv4_parse(s: str) -> Ipv4Parse {
+  tether s as p, n {
+    return ip_priv_parse_v4_slice(p, n, 0u64, n)
+  }
+  return Ipv4Parse { ok: 0i64, addr: 0u64 }
+}
+
+fn ip_priv_dec_len(v: i64) -> u64 {
+  if v >= 100i64 { return 3u64 }
+  if v >= 10i64 { return 2u64 }
+  return 1u64
+}
+
+fn ip_priv_write_dec(op: u64, on: u64, pos: u64, v: i64) -> u64 {
+  let mut cur: u64 = pos
+  if v >= 100i64 {
+    ptr_set8(op, cur, on, 48i64 + (v / 100i64))
+    cur = cur + 1u64
+    ptr_set8(op, cur, on, 48i64 + ((v / 10i64) % 10i64))
+    cur = cur + 1u64
+    ptr_set8(op, cur, on, 48i64 + (v % 10i64))
+    return cur + 1u64
+  }
+  if v >= 10i64 {
+    ptr_set8(op, cur, on, 48i64 + (v / 10i64))
+    cur = cur + 1u64
+    ptr_set8(op, cur, on, 48i64 + (v % 10i64))
+    return cur + 1u64
+  }
+  ptr_set8(op, cur, on, 48i64 + v)
+  return cur + 1u64
+}
+
+export fn ipv4_format(addr: u64) -> String {
+  let a: i64 = i64(shr(addr, 24u64) & 0xFFu64)
+  let b: i64 = i64(shr(addr, 16u64) & 0xFFu64)
+  let c: i64 = i64(shr(addr, 8u64) & 0xFFu64)
+  let d: i64 = i64(addr & 0xFFu64)
+  let total: u64 = ip_priv_dec_len(a) + ip_priv_dec_len(b) + ip_priv_dec_len(c) + ip_priv_dec_len(d) + 3u64
+  let out: Handle = r6_alloc(total)
+  tether out as op, on {
+    let mut pos: u64 = 0u64
+    pos = ip_priv_write_dec(op, on, pos, a)
+    ptr_set8(op, pos, on, 46i64)
+    pos = pos + 1u64
+    pos = ip_priv_write_dec(op, on, pos, b)
+    ptr_set8(op, pos, on, 46i64)
+    pos = pos + 1u64
+    pos = ip_priv_write_dec(op, on, pos, c)
+    ptr_set8(op, pos, on, 46i64)
+    pos = pos + 1u64
+    let _end: u64 = ip_priv_write_dec(op, on, pos, d)
+  }
+  return out
+}
+
+export fn ipv4_is_loopback(addr: u64) -> i64 {
+  return if (shr(addr, 24u64) & 0xFFu64) == 127u64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv4_is_private(addr: u64) -> i64 {
+  let a: u64 = shr(addr, 24u64) & 0xFFu64
+  let b: u64 = shr(addr, 16u64) & 0xFFu64
+  if a == 10u64 { return 1i64 }
+  if a == 172u64 && b >= 16u64 && b <= 31u64 { return 1i64 }
+  if a == 192u64 && b == 168u64 { return 1i64 }
+  return 0i64
+}
+
+export fn ipv4_is_link_local(addr: u64) -> i64 {
+  let a: u64 = shr(addr, 24u64) & 0xFFu64
+  let b: u64 = shr(addr, 16u64) & 0xFFu64
+  return if a == 169u64 && b == 254u64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv4_is_multicast(addr: u64) -> i64 {
+  return if (addr & 0xF0000000u64) == 0xE0000000u64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv4_is_unspecified(addr: u64) -> i64 {
+  return if (addr & 0xFFFFFFFFu64) == 0u64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv4_is_broadcast(addr: u64) -> i64 {
+  return if (addr & 0xFFFFFFFFu64) == 0xFFFFFFFFu64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv4_is_global(addr: u64) -> i64 {
+  let v: u64 = addr & 0xFFFFFFFFu64
+  if ipv4_is_unspecified(v) != 0i64 { return 0i64 }
+  if ipv4_is_loopback(v) != 0i64 { return 0i64 }
+  if ipv4_is_private(v) != 0i64 { return 0i64 }
+  if ipv4_is_link_local(v) != 0i64 { return 0i64 }
+  if ipv4_is_multicast(v) != 0i64 { return 0i64 }
+  if ipv4_is_broadcast(v) != 0i64 { return 0i64 }
+  // Exclude 0.0.0.0/8, CGNAT 100.64.0.0/10, and reserved 240.0.0.0/4
+  let a: u64 = shr(v, 24u64)
+  if a == 0u64 { return 0i64 }
+  if (v & 0xFFC00000u64) == 0x64400000u64 { return 0i64 }
+  if (v & 0xF0000000u64) == 0xF0000000u64 { return 0i64 }
+  return 1i64
+}
+
+export fn ipv4_cidr_mask(prefix_len: i64) -> u64 {
+  geis prefix_len >= 0i64 && prefix_len <= 32i64
+  if prefix_len == 0i64 { return 0u64 }
+  if prefix_len == 32i64 { return 0xFFFFFFFFu64 }
+  return shl(0xFFFFFFFFu64, u64(32i64 - prefix_len)) & 0xFFFFFFFFu64
+}
+
+fn ip_priv_parse_prefix(p: u64, n: u64, start: u64, end: u64, max_bits: i64) -> i64 {
+  if start >= end { return -1i64 }
+  let first: i64 = ptr_get8(p, start, n)
+  if first < 48i64 || first > 57i64 { return -1i64 }
+  let mut pos: u64 = start
+  let mut val: i64 = 0i64
+  let mut digits: i64 = 0i64
+  while pos < end {
+    let ch: i64 = ptr_get8(p, pos, n)
+    if ch < 48i64 || ch > 57i64 { return -1i64 }
+    if digits > 0i64 && first == 48i64 { return -1i64 }
+    val = val * 10i64 + (ch - 48i64)
+    digits = digits + 1i64
+    if digits > 3i64 || val > max_bits { return -1i64 }
+    pos = pos + 1u64
+  }
+  return val
+}
+
+export fn ipv4_cidr_parse(s: str) -> Cidr4 {
+  tether s as p, n {
+    let mut slash: u64 = n
+    let mut i: u64 = 0u64
+    while i < n {
+      if ptr_get8(p, i, n) == 47i64 {
+        slash = i
+        break
+      }
+      i = i + 1u64
+    }
+    if slash >= n {
+      return Cidr4 { ok: 0i64, network: 0u64, prefix_len: 0i64 }
+    }
+    let ipr: Ipv4Parse = ip_priv_parse_v4_slice(p, n, 0u64, slash)
+    if ipr.ok == 0i64 {
+      return Cidr4 { ok: 0i64, network: 0u64, prefix_len: 0i64 }
+    }
+    let plen: i64 = ip_priv_parse_prefix(p, n, slash + 1u64, n, 32i64)
+    if plen < 0i64 {
+      return Cidr4 { ok: 0i64, network: 0u64, prefix_len: 0i64 }
+    }
+    let mask: u64 = ipv4_cidr_mask(plen)
+    return Cidr4 { ok: 1i64, network: ipr.addr & mask, prefix_len: plen }
+  }
+  return Cidr4 { ok: 0i64, network: 0u64, prefix_len: 0i64 }
+}
+
+export fn ipv4_cidr_contains(cidr: Cidr4, addr: u64) -> i64 {
+  if cidr.ok == 0i64 || cidr.prefix_len < 0i64 || cidr.prefix_len > 32i64 {
+    return 0i64
+  }
+  let mask: u64 = ipv4_cidr_mask(cidr.prefix_len)
+  return if (addr & mask) == (cidr.network & mask) { 1i64 } else { 0i64 }
+}
+
+// ============================================================================
+// 3. IPv6 Parse, RFC 5952 Canonical Format, Classification & CIDR6 Matching
+// ============================================================================
+
+export struct Ipv6Addr {
+  ok: i64,
+  hi: u64,
+  lo: u64,
+}
+
+export struct Cidr6 {
+  ok: i64,
+  hi: u64,
+  lo: u64,
+  prefix_len: i64,
+}
+
+fn ip_priv_hex_val(ch: i64) -> i64 {
+  if ch >= 48i64 && ch <= 57i64 { return ch - 48i64 }
+  if ch >= 97i64 && ch <= 102i64 { return ch - 87i64 }
+  if ch >= 65i64 && ch <= 70i64 { return ch - 55i64 }
+  return -1i64
+}
+
+fn ip_priv_hex_char(d: i64) -> i64 {
+  return if d < 10i64 { 48i64 + d } else { 87i64 + d }
+}
+
+fn ip_priv_parse_v6_slice(p: u64, n: u64, start: u64, end: u64) -> Ipv6Addr {
+  if start >= end {
+    return Ipv6Addr { ok: 0i64, hi: 0u64, lo: 0u64 }
+  }
+  // Scratch for up to 8 left hextets and 8 right hextets (128 bytes = 16 x i64)
+  let scratch: Handle = r6_alloc(128u64)
+  let mut left_cnt: i64 = 0i64
+  let mut right_cnt: i64 = 0i64
+  let mut seen_dc: i64 = 0i64
+  let mut pos: u64 = start
+  let mut bad: i64 = 0i64
+
+  // Check leading "::"
+  if pos + 1u64 < end && ptr_get8(p, pos, n) == 58i64 && ptr_get8(p, pos + 1u64, n) == 58i64 {
+    seen_dc = 1i64
+    pos = pos + 2u64
+  } else if ptr_get8(p, pos, n) == 58i64 {
+    bad = 1i64
+  }
+
+  while bad == 0i64 && pos < end {
+    // Check if remaining token is an embedded IPv4 address (contains '.')
+    let mut scan: u64 = pos
+    let mut has_dot: i64 = 0i64
+    while scan < end {
+      let sc: i64 = ptr_get8(p, scan, n)
+      if sc == 58i64 { break }
+      if sc == 46i64 { has_dot = 1i64 }
+      scan = scan + 1u64
+    }
+    if has_dot != 0i64 {
+      if scan != end {
+        bad = 1i64
+        break
+      }
+      let v4: Ipv4Parse = ip_priv_parse_v4_slice(p, n, pos, end)
+      if v4.ok == 0i64 {
+        bad = 1i64
+        break
+      }
+      let h_hi: i64 = i64(shr(v4.addr, 16u64) & 0xFFFFu64)
+      let h_lo: i64 = i64(v4.addr & 0xFFFFu64)
+      if seen_dc == 0i64 {
+        if left_cnt + 2i64 > 8i64 { bad = 1i64 break }
+        r6_set64(scratch, u64(left_cnt), h_hi)
+        r6_set64(scratch, u64(left_cnt + 1i64), h_lo)
+        left_cnt = left_cnt + 2i64
+      } else {
+        if right_cnt + 2i64 > 8i64 { bad = 1i64 break }
+        r6_set64(scratch, u64(8i64 + right_cnt), h_hi)
+        r6_set64(scratch, u64(8i64 + right_cnt + 1i64), h_lo)
+        right_cnt = right_cnt + 2i64
+      }
+      pos = end
+      break
+    }
+
+    // Parse 1..4 hex digits
+    let mut hval: i64 = 0i64
+    let mut hlen: i64 = 0i64
+    while pos < end {
+      let hv: i64 = ip_priv_hex_val(ptr_get8(p, pos, n))
+      if hv < 0i64 { break }
+      hval = hval * 16i64 + hv
+      hlen = hlen + 1i64
+      if hlen > 4i64 {
+        bad = 1i64
+        break
+      }
+      pos = pos + 1u64
+    }
+    if bad != 0i64 || hlen == 0i64 {
+      bad = 1i64
+      break
+    }
+    if seen_dc == 0i64 {
+      if left_cnt >= 8i64 { bad = 1i64 break }
+      r6_set64(scratch, u64(left_cnt), hval)
+      left_cnt = left_cnt + 1i64
+    } else {
+      if right_cnt >= 8i64 { bad = 1i64 break }
+      r6_set64(scratch, u64(8i64 + right_cnt), hval)
+      right_cnt = right_cnt + 1i64
+    }
+
+    if pos < end {
+      if ptr_get8(p, pos, n) != 58i64 {
+        bad = 1i64
+        break
+      }
+      pos = pos + 1u64
+      if pos >= end {
+        // Trailing single ':' is invalid
+        bad = 1i64
+        break
+      }
+      if ptr_get8(p, pos, n) == 58i64 {
+        if seen_dc != 0i64 {
+          // Second "::" is invalid
+          bad = 1i64
+          break
+        }
+        seen_dc = 1i64
+        pos = pos + 1u64
+      }
+    }
+  }
+
+  let mut hi: u64 = 0u64
+  let mut lo: u64 = 0u64
+  if bad == 0i64 {
+    if seen_dc == 0i64 {
+      if left_cnt != 8i64 {
+        bad = 1i64
+      } else {
+        hi = shl(u64(r6_get64(scratch, 0u64)), 48u64) |
+             shl(u64(r6_get64(scratch, 1u64)), 32u64) |
+             shl(u64(r6_get64(scratch, 2u64)), 16u64) |
+             u64(r6_get64(scratch, 3u64))
+        lo = shl(u64(r6_get64(scratch, 4u64)), 48u64) |
+             shl(u64(r6_get64(scratch, 5u64)), 32u64) |
+             shl(u64(r6_get64(scratch, 6u64)), 16u64) |
+             u64(r6_get64(scratch, 7u64))
+      }
+    } else {
+      if left_cnt + right_cnt >= 8i64 {
+        // "::" must compress at least 1 group
+        bad = 1i64
+      } else {
+        let mut g: i64 = 0i64
+        while g < 8i64 {
+          let mut w: u64 = 0u64
+          if g < left_cnt {
+            w = u64(r6_get64(scratch, u64(g)))
+          } else if g >= 8i64 - right_cnt {
+            w = u64(r6_get64(scratch, u64(8i64 + g - (8i64 - right_cnt))))
+          }
+          if g < 4i64 {
+            hi = shl(hi, 16u64) | w
+          } else {
+            lo = shl(lo, 16u64) | w
+          }
+          g = g + 1i64
+        }
+      }
+    }
+  }
+  r6_free(scratch)
+  if bad != 0i64 {
+    return Ipv6Addr { ok: 0i64, hi: 0u64, lo: 0u64 }
+  }
+  return Ipv6Addr { ok: 1i64, hi: hi, lo: lo }
+}
+
+export fn ipv6_parse(s: str) -> Ipv6Addr {
+  tether s as p, n {
+    return ip_priv_parse_v6_slice(p, n, 0u64, n)
+  }
+  return Ipv6Addr { ok: 0i64, hi: 0u64, lo: 0u64 }
+}
+
+fn ip_priv_v6_group(ip: Ipv6Addr, idx: i64) -> i64 {
+  if idx < 4i64 {
+    let shift: u64 = u64((3i64 - idx) * 16i64)
+    return i64(shr(ip.hi, shift) & 0xFFFFu64)
+  }
+  let shift: u64 = u64((7i64 - idx) * 16i64)
+  return i64(shr(ip.lo, shift) & 0xFFFFu64)
+}
+
+fn ip_priv_hex16_len(v: i64) -> u64 {
+  if v >= 4096i64 { return 4u64 }
+  if v >= 256i64 { return 3u64 }
+  if v >= 16i64 { return 2u64 }
+  return 1u64
+}
+
+fn ip_priv_write_hex16(op: u64, on: u64, pos: u64, v: i64) -> u64 {
+  let mut cur: u64 = pos
+  if v >= 4096i64 {
+    ptr_set8(op, cur, on, ip_priv_hex_char((v / 4096i64) & 15i64))
+    cur = cur + 1u64
+  }
+  if v >= 256i64 {
+    ptr_set8(op, cur, on, ip_priv_hex_char((v / 256i64) & 15i64))
+    cur = cur + 1u64
+  }
+  if v >= 16i64 {
+    ptr_set8(op, cur, on, ip_priv_hex_char((v / 16i64) & 15i64))
+    cur = cur + 1u64
+  }
+  ptr_set8(op, cur, on, ip_priv_hex_char(v & 15i64))
+  return cur + 1u64
+}
+
+// Formats IPv6 address in RFC 5952 canonical lowercase form with longest "::" run >= 2.
+export fn ipv6_format(ip: Ipv6Addr) -> String {
+  // Find longest run of >= 2 zero groups (leftmost wins ties)
+  let mut best_start: i64 = -1i64
+  let mut best_len: i64 = 0i64
+  let mut cur_start: i64 = -1i64
+  let mut cur_len: i64 = 0i64
+  let mut i: i64 = 0i64
+  while i < 8i64 {
+    if ip_priv_v6_group(ip, i) == 0i64 {
+      if cur_len == 0i64 { cur_start = i }
+      cur_len = cur_len + 1i64
+      if cur_len > best_len {
+        best_start = cur_start
+        best_len = cur_len
+      }
+    } else {
+      cur_len = 0i64
+    }
+    i = i + 1i64
+  }
+  if best_len < 2i64 {
+    best_start = -1i64
+    best_len = 0i64
+  }
+
+  // Pass 1: measure exact output byte length
+  let mut out_len: u64 = 0u64
+  let mut idx: i64 = 0i64
+  while idx < 8i64 {
+    if idx == best_start {
+      out_len = out_len + 2u64
+      idx = idx + best_len
+    } else {
+      if idx > 0i64 && idx != best_start + best_len {
+        out_len = out_len + 1u64
+      }
+      out_len = out_len + ip_priv_hex16_len(ip_priv_v6_group(ip, idx))
+      idx = idx + 1i64
+    }
+  }
+
+  // Pass 2: write exact bytes
+  let out: Handle = r6_alloc(out_len)
+  tether out as op, on {
+    let mut pos: u64 = 0u64
+    idx = 0i64
+    while idx < 8i64 {
+      if idx == best_start {
+        ptr_set8(op, pos, on, 58i64)
+        ptr_set8(op, pos + 1u64, on, 58i64)
+        pos = pos + 2u64
+        idx = idx + best_len
+      } else {
+        if idx > 0i64 && idx != best_start + best_len {
+          ptr_set8(op, pos, on, 58i64)
+          pos = pos + 1u64
+        }
+        pos = ip_priv_write_hex16(op, on, pos, ip_priv_v6_group(ip, idx))
+        idx = idx + 1i64
+      }
+    }
+  }
+  return out
+}
+
+export fn ipv6_is_loopback(ip: Ipv6Addr) -> i64 {
+  return if ip.ok != 0i64 && ip.hi == 0u64 && ip.lo == 1u64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv6_is_unspecified(ip: Ipv6Addr) -> i64 {
+  return if ip.ok != 0i64 && ip.hi == 0u64 && ip.lo == 0u64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv6_is_unique_local(ip: Ipv6Addr) -> i64 {
+  return if ip.ok != 0i64 && (shr(ip.hi, 56u64) & 0xFEu64) == 0xFCu64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv6_is_link_local(ip: Ipv6Addr) -> i64 {
+  return if ip.ok != 0i64 && shr(ip.hi, 54u64) == 0x3FAu64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv6_is_multicast(ip: Ipv6Addr) -> i64 {
+  return if ip.ok != 0i64 && shr(ip.hi, 56u64) == 0xFFu64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv6_is_ipv4_mapped(ip: Ipv6Addr) -> i64 {
+  return if ip.ok != 0i64 && ip.hi == 0u64 && shr(ip.lo, 32u64) == 0xFFFFu64 { 1i64 } else { 0i64 }
+}
+
+export fn ipv6_is_private(ip: Ipv6Addr) -> i64 {
+  if ip.ok == 0i64 { return 0i64 }
+  if ipv6_is_loopback(ip) != 0i64 { return 1i64 }
+  if ipv6_is_unspecified(ip) != 0i64 { return 1i64 }
+  if ipv6_is_unique_local(ip) != 0i64 { return 1i64 }
+  if ipv6_is_link_local(ip) != 0i64 { return 1i64 }
+  if ipv6_is_ipv4_mapped(ip) != 0i64 {
+    let v4: u64 = ip.lo & 0xFFFFFFFFu64
+    if ipv4_is_private(v4) != 0i64 || ipv4_is_loopback(v4) != 0i64 || ipv4_is_link_local(v4) != 0i64 {
+      return 1i64
+    }
+  }
+  return 0i64
+}
+
+fn ip_priv_mask64(bits: i64) -> u64 {
+  if bits <= 0i64 { return 0u64 }
+  if bits >= 64i64 { return 0xFFFFFFFFFFFFFFFFu64 }
+  return shl(0xFFFFFFFFFFFFFFFFu64, u64(64i64 - bits))
+}
+
+export fn ipv6_cidr_parse(s: str) -> Cidr6 {
+  tether s as p, n {
+    let mut slash: u64 = n
+    let mut i: u64 = 0u64
+    while i < n {
+      if ptr_get8(p, i, n) == 47i64 {
+        slash = i
+        break
+      }
+      i = i + 1u64
+    }
+    if slash >= n {
+      return Cidr6 { ok: 0i64, hi: 0u64, lo: 0u64, prefix_len: 0i64 }
+    }
+    let ip: Ipv6Addr = ip_priv_parse_v6_slice(p, n, 0u64, slash)
+    if ip.ok == 0i64 {
+      return Cidr6 { ok: 0i64, hi: 0u64, lo: 0u64, prefix_len: 0i64 }
+    }
+    let plen: i64 = ip_priv_parse_prefix(p, n, slash + 1u64, n, 128i64)
+    if plen < 0i64 {
+      return Cidr6 { ok: 0i64, hi: 0u64, lo: 0u64, prefix_len: 0i64 }
+    }
+    let mhi: u64 = ip_priv_mask64(plen)
+    let mlo: u64 = ip_priv_mask64(plen - 64i64)
+    return Cidr6 { ok: 1i64, hi: ip.hi & mhi, lo: ip.lo & mlo, prefix_len: plen }
+  }
+  return Cidr6 { ok: 0i64, hi: 0u64, lo: 0u64, prefix_len: 0i64 }
+}
+
+export fn ipv6_cidr_contains(cidr: Cidr6, ip: Ipv6Addr) -> i64 {
+  if cidr.ok == 0i64 || ip.ok == 0i64 || cidr.prefix_len < 0i64 || cidr.prefix_len > 128i64 {
+    return 0i64
+  }
+  let mhi: u64 = ip_priv_mask64(cidr.prefix_len)
+  let mlo: u64 = ip_priv_mask64(cidr.prefix_len - 64i64)
+  if (ip.hi & mhi) != (cidr.hi & mhi) { return 0i64 }
+  if (ip.lo & mlo) != (cidr.lo & mlo) { return 0i64 }
+  return 1i64
+}

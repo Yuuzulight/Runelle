@@ -1,0 +1,402 @@
+// Runelle Stage-6 Stdlib: Constant-Time RFC 7748 X25519 (Curve25519 Diffie-Hellman)
+//
+// Features:
+// - Pure 64-bit unsigned radix-2^16 GF(2^255 - 19) field arithmetic (zero 128-bit deps, zero overflow)
+// - Branchless constant-time Montgomery ladder with conditional swap (fe_cswap)
+// - Branchless constant-time canonical reduction mod (2^255 - 19)
+// - Fast 11-mul + 254-sq Ref10 addition-chain modular inversion z^(2^255 - 21)
+// - RFC 7748 Section 5 scalar clamping, u-coordinate MSB masking, non-canonical input support
+// - Constant-time all-zero low-order point check (x25519_is_zero) & equality (x25519_ct_eq)
+//
+// Pure Stage-6c Runelle, zero external dependencies, zero vheap leaks.
+module s6_x25519
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+
+// Contiguous tethered workspace layout (256 u64s = 2048 bytes):
+// 14 field element slots (16 u64s each) + 32-qword scratch (FE_TMP).
+const FE_X1: u64 = 0
+const FE_X2: u64 = 16
+const FE_Z2: u64 = 32
+const FE_X3: u64 = 48
+const FE_Z3: u64 = 64
+const FE_A: u64 = 80
+const FE_AA: u64 = 96
+const FE_B: u64 = 112
+const FE_BB: u64 = 128
+const FE_E: u64 = 144
+const FE_C: u64 = 160
+const FE_D: u64 = 176
+const FE_DA: u64 = 192
+const FE_CB: u64 = 208
+const FE_TMP: u64 = 224
+
+// 8 * (2^255 - 19) telescoping bias constants keeping subtraction strictly non-negative.
+const BIAS8_LO: u64 = 524136
+const BIAS8_MID: u64 = 524280
+const BIAS8_HI: u64 = 262136
+
+const A24: u64 = 121665
+
+fn x25_fe_zero(wp: u64, qlen: u64, slot: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(wp, slot + i, qlen, 0i64)
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn x25_fe_one(wp: u64, qlen: u64, slot: u64) -> i64 {
+  x25_fe_zero(wp, qlen, slot)
+  ptr_set64(wp, slot, qlen, 1i64)
+  return 0i64
+}
+
+fn x25_fe_copy(wp: u64, qlen: u64, dst: u64, src: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(wp, dst + i, qlen, ptr_get64(wp, src + i, qlen))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+// Constant-time conditional swap of two 16-limb field elements when swap == 1.
+fn x25_fe_cswap(wp: u64, qlen: u64, a: u64, b: u64, swap: u64) -> i64 {
+  let mask: u64 = 0u64 - (swap & 1u64)
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let va: u64 = u64(ptr_get64(wp, a + i, qlen))
+    let vb: u64 = u64(ptr_get64(wp, b + i, qlen))
+    let x: u64 = mask & (va ^ vb)
+    ptr_set64(wp, a + i, qlen, i64(va ^ x))
+    ptr_set64(wp, b + i, qlen, i64(vb ^ x))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+// Two-pass branchless radix-2^16 carry reduction (2^256 == 38 mod p).
+// Output invariant: limbs 1..15 in [0, 65535], limb 0 in [0, 65573].
+fn x25_fe_carry(wp: u64, qlen: u64, slot: u64) -> i64 {
+  let mut pass: i64 = 0i64
+  while pass < 2i64 {
+    let mut i: u64 = 0u64
+    while i < 15u64 {
+      let v: u64 = u64(ptr_get64(wp, slot + i, qlen))
+      let c: u64 = shr(v, 16u64)
+      ptr_set64(wp, slot + i, qlen, i64(v & 65535u64))
+      let nxt: u64 = u64(ptr_get64(wp, slot + i + 1u64, qlen)) + c
+      ptr_set64(wp, slot + i + 1u64, qlen, i64(nxt))
+      i = i + 1u64
+    }
+    let v15: u64 = u64(ptr_get64(wp, slot + 15u64, qlen))
+    let c15: u64 = shr(v15, 16u64)
+    ptr_set64(wp, slot + 15u64, qlen, i64(v15 & 65535u64))
+    let v0: u64 = u64(ptr_get64(wp, slot, qlen)) + c15 * 38u64
+    ptr_set64(wp, slot, qlen, i64(v0))
+    pass = pass + 1i64
+  }
+  return 0i64
+}
+
+fn x25_fe_add(wp: u64, qlen: u64, dst: u64, a: u64, b: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let va: u64 = u64(ptr_get64(wp, a + i, qlen))
+    let vb: u64 = u64(ptr_get64(wp, b + i, qlen))
+    ptr_set64(wp, dst + i, qlen, i64(va + vb))
+    i = i + 1u64
+  }
+  return x25_fe_carry(wp, qlen, dst)
+}
+
+fn x25_fe_sub(wp: u64, qlen: u64, dst: u64, a: u64, b: u64) -> i64 {
+  let v0: u64 = (BIAS8_LO + u64(ptr_get64(wp, a, qlen))) - u64(ptr_get64(wp, b, qlen))
+  ptr_set64(wp, dst, qlen, i64(v0))
+  let mut i: u64 = 1u64
+  while i < 15u64 {
+    let vi: u64 = (BIAS8_MID + u64(ptr_get64(wp, a + i, qlen))) - u64(ptr_get64(wp, b + i, qlen))
+    ptr_set64(wp, dst + i, qlen, i64(vi))
+    i = i + 1u64
+  }
+  let v15: u64 = (BIAS8_HI + u64(ptr_get64(wp, a + 15u64, qlen))) - u64(ptr_get64(wp, b + 15u64, qlen))
+  ptr_set64(wp, dst + 15u64, qlen, i64(v15))
+  return x25_fe_carry(wp, qlen, dst)
+}
+
+fn x25_fe_mul_a24(wp: u64, qlen: u64, dst: u64, a: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let v: u64 = u64(ptr_get64(wp, a + i, qlen)) * A24
+    ptr_set64(wp, dst + i, qlen, i64(v))
+    i = i + 1u64
+  }
+  return x25_fe_carry(wp, qlen, dst)
+}
+
+// Schoolbook 16x16 multiplication mod (2^255 - 19); dst may safely alias a or b.
+fn x25_fe_mul(wp: u64, qlen: u64, dst: u64, a: u64, b: u64) -> i64 {
+  let mut k: u64 = 0u64
+  while k < 31u64 {
+    ptr_set64(wp, FE_TMP + k, qlen, 0i64)
+    k = k + 1u64
+  }
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let ai: u64 = u64(ptr_get64(wp, a + i, qlen))
+    let mut j: u64 = 0u64
+    while j < 16u64 {
+      let bj: u64 = u64(ptr_get64(wp, b + j, qlen))
+      let cur: u64 = u64(ptr_get64(wp, FE_TMP + i + j, qlen))
+      ptr_set64(wp, FE_TMP + i + j, qlen, i64(cur + ai * bj))
+      j = j + 1u64
+    }
+    i = i + 1u64
+  }
+  k = 0u64
+  while k < 15u64 {
+    let lo: u64 = u64(ptr_get64(wp, FE_TMP + k, qlen))
+    let hi: u64 = u64(ptr_get64(wp, FE_TMP + k + 16u64, qlen))
+    ptr_set64(wp, dst + k, qlen, i64(lo + hi * 38u64))
+    k = k + 1u64
+  }
+  ptr_set64(wp, dst + 15u64, qlen, ptr_get64(wp, FE_TMP + 15u64, qlen))
+  return x25_fe_carry(wp, qlen, dst)
+}
+
+fn x25_fe_sq(wp: u64, qlen: u64, dst: u64, a: u64) -> i64 {
+  return x25_fe_mul(wp, qlen, dst, a, a)
+}
+
+fn x25_fe_sq_n(wp: u64, qlen: u64, dst: u64, src: u64, n_times: i64) -> i64 {
+  x25_fe_sq(wp, qlen, dst, src)
+  let mut k: i64 = 1i64
+  while k < n_times {
+    x25_fe_sq(wp, qlen, dst, dst)
+    k = k + 1i64
+  }
+  return 0i64
+}
+
+// Constant-time modular inversion z^(2^255 - 21) mod p using the 11-mul + 254-sq addition chain.
+// Uses FE_A, FE_AA, FE_B, FE_BB as temporaries (caller's z must not alias those 4 slots).
+fn x25_fe_inv(wp: u64, qlen: u64, out_slot: u64, z_slot: u64) -> i64 {
+  // t0 = FE_A, t1 = FE_AA, t2 = FE_B, t3 = FE_BB
+  x25_fe_sq(wp, qlen, FE_A, z_slot)              // t0 = z^2
+  x25_fe_sq_n(wp, qlen, FE_AA, FE_A, 2i64)       // t1 = z^8
+  x25_fe_mul(wp, qlen, FE_AA, z_slot, FE_AA)     // t1 = z^9
+  x25_fe_mul(wp, qlen, FE_A, FE_A, FE_AA)        // t0 = z^11
+  x25_fe_sq(wp, qlen, FE_B, FE_A)                // t2 = z^22
+  x25_fe_mul(wp, qlen, FE_AA, FE_AA, FE_B)       // t1 = z^(2^5 - 1)
+  x25_fe_sq_n(wp, qlen, FE_B, FE_AA, 5i64)       // t2 = z^(2^10 - 2^5)
+  x25_fe_mul(wp, qlen, FE_AA, FE_B, FE_AA)       // t1 = z^(2^10 - 1)
+  x25_fe_sq_n(wp, qlen, FE_B, FE_AA, 10i64)      // t2 = z^(2^20 - 2^10)
+  x25_fe_mul(wp, qlen, FE_B, FE_B, FE_AA)        // t2 = z^(2^20 - 1)
+  x25_fe_sq_n(wp, qlen, FE_BB, FE_B, 20i64)      // t3 = z^(2^40 - 2^20)
+  x25_fe_mul(wp, qlen, FE_B, FE_BB, FE_B)        // t2 = z^(2^40 - 1)
+  x25_fe_sq_n(wp, qlen, FE_B, FE_B, 10i64)       // t2 = z^(2^50 - 2^10)
+  x25_fe_mul(wp, qlen, FE_AA, FE_B, FE_AA)       // t1 = z^(2^50 - 1)
+  x25_fe_sq_n(wp, qlen, FE_B, FE_AA, 50i64)      // t2 = z^(2^100 - 2^50)
+  x25_fe_mul(wp, qlen, FE_B, FE_B, FE_AA)        // t2 = z^(2^100 - 1)
+  x25_fe_sq_n(wp, qlen, FE_BB, FE_B, 100i64)     // t3 = z^(2^200 - 2^100)
+  x25_fe_mul(wp, qlen, FE_B, FE_BB, FE_B)        // t2 = z^(2^200 - 1)
+  x25_fe_sq_n(wp, qlen, FE_B, FE_B, 50i64)       // t2 = z^(2^250 - 2^50)
+  x25_fe_mul(wp, qlen, FE_AA, FE_B, FE_AA)       // t1 = z^(2^250 - 1)
+  x25_fe_sq_n(wp, qlen, FE_AA, FE_AA, 5i64)      // t1 = z^(2^255 - 32)
+  return x25_fe_mul(wp, qlen, out_slot, FE_AA, FE_A) // out = z^(2^255 - 21)
+}
+
+// Decodes 32 little-endian bytes into 16 limbs, clearing bit 255 per RFC 7748 §5.
+fn x25_fe_unpack(wp: u64, qlen: u64, slot: u64, u32_h: Handle) -> i64 {
+  tether u32_h as up, un {
+    let mut i: u64 = 0u64
+    while i < 16u64 {
+      let lo: u64 = u64(ptr_get8(up, i * 2u64, un))
+      let mut hi: u64 = u64(ptr_get8(up, i * 2u64 + 1u64, un))
+      if i == 15u64 { hi = hi & 127u64 }
+      ptr_set64(wp, slot + i, qlen, i64(lo | shl(hi, 8u64)))
+      i = i + 1u64
+    }
+  }
+  return 0i64
+}
+
+// Branchless constant-time canonical reduction mod (2^255 - 19) and little-endian 32-byte encode.
+fn x25_fe_pack(wp: u64, qlen: u64, slot: u64, out32: Handle) -> i64 {
+  x25_fe_carry(wp, qlen, slot)
+  // Fold bit 255 (2^255 == 19 mod p) twice so integer value lies strictly in [0, 2^255 - 1].
+  let mut r: i64 = 0i64
+  while r < 2i64 {
+    let v15: u64 = u64(ptr_get64(wp, slot + 15u64, qlen))
+    let c15: u64 = shr(v15, 15u64)
+    ptr_set64(wp, slot + 15u64, qlen, i64(v15 & 32767u64))
+    let v0: u64 = u64(ptr_get64(wp, slot, qlen)) + c15 * 19u64
+    ptr_set64(wp, slot, qlen, i64(v0))
+    let mut i: u64 = 0u64
+    while i < 15u64 {
+      let vi: u64 = u64(ptr_get64(wp, slot + i, qlen))
+      let ci: u64 = shr(vi, 16u64)
+      ptr_set64(wp, slot + i, qlen, i64(vi & 65535u64))
+      let nxt: u64 = u64(ptr_get64(wp, slot + i + 1u64, qlen)) + ci
+      ptr_set64(wp, slot + i + 1u64, qlen, i64(nxt))
+      i = i + 1u64
+    }
+    r = r + 1i64
+  }
+
+  // Conditional subtraction of p = 2^255 - 19 via m = t + 19:
+  // If t >= p then bit 15 of m[15] is 1 and m & (2^255 - 1) == t - p.
+  let mut carry: u64 = 19u64
+  let mut i: u64 = 0u64
+  while i < 15u64 {
+    let v: u64 = u64(ptr_get64(wp, slot + i, qlen)) + carry
+    ptr_set64(wp, FE_TMP + i, qlen, i64(v & 65535u64))
+    carry = shr(v, 16u64)
+    i = i + 1u64
+  }
+  let m15_raw: u64 = u64(ptr_get64(wp, slot + 15u64, qlen)) + carry
+  let ge_p: u64 = shr(m15_raw, 15u64) & 1u64
+  ptr_set64(wp, FE_TMP + 15u64, qlen, i64(m15_raw & 32767u64))
+
+  let mask: u64 = 0u64 - ge_p
+  tether out32 as op, on {
+    i = 0u64
+    while i < 16u64 {
+      let ti: u64 = u64(ptr_get64(wp, slot + i, qlen))
+      let mi: u64 = u64(ptr_get64(wp, FE_TMP + i, qlen))
+      let fi: u64 = ti ^ (mask & (ti ^ mi))
+      ptr_set8(op, i * 2u64, on, i64(fi & 255u64))
+      ptr_set8(op, i * 2u64 + 1u64, on, i64(shr(fi, 8u64) & 255u64))
+      i = i + 1u64
+    }
+  }
+  return 0i64
+}
+
+// RFC 7748 Section 5 X25519 scalar multiplication: returns owned 32-byte Handle, or Handle(0u64) on bad input.
+export fn x25519(scalar32: Handle, u_coord32: Handle) -> Handle {
+  if u64(scalar32) == 0u64 || u64(u_coord32) == 0u64 { return Handle(0u64) }
+  if r6_len(scalar32) != 32u64 || r6_len(u_coord32) != 32u64 { return Handle(0u64) }
+
+  // Copy and clamp scalar k without mutating caller buffer
+  let kbuf: Handle = r6_alloc(32u64)
+  tether scalar32 as sp, sn {
+    tether kbuf as kp, kn {
+      let mut i: u64 = 0u64
+      while i < 32u64 {
+        ptr_set8(kp, i, kn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+      ptr_set8(kp, 0u64, kn, ptr_get8(kp, 0u64, kn) & 248i64)
+      ptr_set8(kp, 31u64, kn, (ptr_get8(kp, 31u64, kn) & 127i64) | 64i64)
+    }
+  }
+
+  let ws: Handle = r6_alloc(256u64 * 8u64)
+  let out32: Handle = r6_alloc(32u64)
+
+  tether ws as wp, wn {
+    tether kbuf as kp, kn {
+      let qlen: u64 = wn / 8u64
+      x25_fe_unpack(wp, qlen, FE_X1, u_coord32)
+      x25_fe_one(wp, qlen, FE_X2)
+      x25_fe_zero(wp, qlen, FE_Z2)
+      x25_fe_copy(wp, qlen, FE_X3, FE_X1)
+      x25_fe_one(wp, qlen, FE_Z3)
+
+      let mut swap: u64 = 0u64
+      let mut t: i64 = 254i64
+      while t >= 0i64 {
+        let byte_idx: u64 = shr(u64(t), 3u64)
+        let bit_idx: u64 = u64(t) & 7u64
+        let kt: u64 = shr(u64(ptr_get8(kp, byte_idx, kn)), bit_idx) & 1u64
+        swap = swap ^ kt
+        x25_fe_cswap(wp, qlen, FE_X2, FE_X3, swap)
+        x25_fe_cswap(wp, qlen, FE_Z2, FE_Z3, swap)
+        swap = kt
+
+        // Montgomery differential addition & doubling step (RFC 7748 §5)
+        x25_fe_add(wp, qlen, FE_A, FE_X2, FE_Z2)      // A  = x_2 + z_2
+        x25_fe_sq(wp, qlen, FE_AA, FE_A)              // AA = A^2
+        x25_fe_sub(wp, qlen, FE_B, FE_X2, FE_Z2)      // B  = x_2 - z_2
+        x25_fe_sq(wp, qlen, FE_BB, FE_B)              // BB = B^2
+        x25_fe_sub(wp, qlen, FE_E, FE_AA, FE_BB)      // E  = AA - BB
+        x25_fe_add(wp, qlen, FE_C, FE_X3, FE_Z3)      // C  = x_3 + z_3
+        x25_fe_sub(wp, qlen, FE_D, FE_X3, FE_Z3)      // D  = x_3 - z_3
+        x25_fe_mul(wp, qlen, FE_DA, FE_D, FE_A)       // DA = D * A
+        x25_fe_mul(wp, qlen, FE_CB, FE_C, FE_B)       // CB = C * B
+        x25_fe_add(wp, qlen, FE_X3, FE_DA, FE_CB)     // x_3 = DA + CB
+        x25_fe_sq(wp, qlen, FE_X3, FE_X3)             // x_3 = (DA + CB)^2
+        x25_fe_sub(wp, qlen, FE_Z3, FE_DA, FE_CB)     // z_3 = DA - CB
+        x25_fe_sq(wp, qlen, FE_Z3, FE_Z3)             // z_3 = (DA - CB)^2
+        x25_fe_mul(wp, qlen, FE_Z3, FE_X1, FE_Z3)     // z_3 = x_1 * (DA - CB)^2
+        x25_fe_mul(wp, qlen, FE_X2, FE_AA, FE_BB)     // x_2 = AA * BB
+        x25_fe_mul_a24(wp, qlen, FE_Z2, FE_E)         // z_2 = a24 * E
+        x25_fe_add(wp, qlen, FE_Z2, FE_AA, FE_Z2)     // z_2 = AA + a24 * E
+        x25_fe_mul(wp, qlen, FE_Z2, FE_E, FE_Z2)      // z_2 = E * (AA + a24 * E)
+
+        t = t - 1i64
+      }
+
+      x25_fe_cswap(wp, qlen, FE_X2, FE_X3, swap)
+      x25_fe_cswap(wp, qlen, FE_Z2, FE_Z3, swap)
+
+      // Compute x_2 * z_2^(p - 2) mod p and encode canonical little-endian bytes
+      x25_fe_inv(wp, qlen, FE_E, FE_Z2)
+      x25_fe_mul(wp, qlen, FE_X2, FE_X2, FE_E)
+      x25_fe_pack(wp, qlen, FE_X2, out32)
+    }
+  }
+
+  r6_free(ws)
+  r6_free(kbuf)
+  return out32
+}
+
+// Computes X25519 public key from a 32-byte secret scalar using Curve25519 basepoint u = 9.
+export fn x25519_base(scalar32: Handle) -> Handle {
+  if u64(scalar32) == 0u64 || r6_len(scalar32) != 32u64 { return Handle(0u64) }
+  let base: Handle = r6_alloc(32u64)
+  r6_set8(base, 0u64, 9i64)
+  let pub_k: Handle = x25519(scalar32, base)
+  r6_free(base)
+  return pub_k
+}
+
+// Constant-time all-zero check for low-order / contributory validation (RFC 7748 §6.1).
+// Returns 1 if all 32 bytes are 0, 0 if non-zero, -1 if null or wrong length.
+export fn x25519_is_zero(pt32: Handle) -> i64 {
+  if u64(pt32) == 0u64 || r6_len(pt32) != 32u64 { return -1i64 }
+  let mut acc: i64 = 0i64
+  tether pt32 as p, n {
+    let mut i: u64 = 0u64
+    while i < 32u64 {
+      acc = acc | ptr_get8(p, i, n)
+      i = i + 1u64
+    }
+  }
+  return if acc == 0i64 { 1i64 } else { 0i64 }
+}
+
+// Constant-time 32-byte point equality check (returns 1 if equal, 0 otherwise).
+export fn x25519_ct_eq(a32: Handle, b32: Handle) -> i64 {
+  if u64(a32) == 0u64 || u64(b32) == 0u64 { return 0i64 }
+  if r6_len(a32) != 32u64 || r6_len(b32) != 32u64 { return 0i64 }
+  let mut diff: i64 = 0i64
+  tether a32 as pa, na {
+    tether b32 as pb, nb {
+      let mut i: u64 = 0u64
+      while i < 32u64 {
+        diff = diff | (ptr_get8(pa, i, na) ^ ptr_get8(pb, i, nb))
+        i = i + 1u64
+      }
+    }
+  }
+  return if diff == 0i64 { 1i64 } else { 0i64 }
+}
