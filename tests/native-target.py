@@ -54,9 +54,6 @@ def exercise(kit, work, cores, output):
     if WIN:
         # Use an x64 MSVC developer environment. Keep tool and OS directories only.
         dirs = [Path(shutil.which(name)).parent for name in ('cl.exe', 'link.exe', 'rc.exe', 'mt.exe')]
-        clang = shutil.which('clang-cl.exe')
-        if clang:
-            dirs.append(Path(clang).parent)
         dirs.append(Path(env['SystemRoot']) / 'System32')
         env['PATH'] = os.pathsep.join(map(str, dirs))
     elif sys.platform == 'darwin':

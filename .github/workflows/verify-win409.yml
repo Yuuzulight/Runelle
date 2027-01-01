@@ -38,8 +38,8 @@ jobs:
               a,b = objs
               offsets = [i for i,(x,y) in enumerate(zip(a,b)) if x!=y]
               print('different bytes', len(offsets), offsets[:24], 'equal outside timestamp', a[:4]+a[8:]==b[:4]+b[8:], flush=True)
-          pair('cl.exe', ['/Brepro','/pathmap:ROOT=.'])
-          pair('clang-cl.exe', ['/Brepro','/clang:-ffile-prefix-map=ROOT=.'])
+          pair('cl.exe', ['/Brepro','/experimental:deterministic','/pathmap:ROOT=.'])
+          pair('cl.exe', ['/experimental:deterministic','/pathmap:ROOT=.'])
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: consumer-kits
