@@ -1,0 +1,36 @@
+name: Frozen incremental SCC pairs
+on:
+  push:
+    branches: [codex/scc-pairs-432]
+permissions:
+  contents: read
+jobs:
+  scc:
+    runs-on: macos-15-intel
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 5d2c9959d38e5fa7310c5a4c6f02fb6e4b705408
+          path: R11
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: f026f8777d215354fa4e698a2db3d00b64a738e0
+          path: R12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+      - name: Check exact fixtures and run six alternating pairs
+        run: |
+          test "$(uname -m)" = x86_64
+          for root in R11 R12; do
+            test "$(git -C "$root" rev-parse HEAD:tools/incremental)" = 03e4470a7e01f55276f4683f5aac2d3b00e1b161
+            test "$(git -C "$root" rev-parse HEAD:stdlib)" = edc833116ed16d7828bbbefe17e58eb3ef1389bc
+          done
+          node probe/tools/ci/scc-pairs/pairs.cjs R11 R12
