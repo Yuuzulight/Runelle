@@ -33,7 +33,7 @@ test('Stage 6 shared compiler arena separates debugger, optimizer, Wasm and reco
     ['ESC_H_BASE', 256 * 8], ['TY_ARG_STK_BASE', 512], ['D_CV', 4 * functions],
     ['G_WASM_INPUT', 1], ['G_C_PAIR', 1], ['G_C_IMPORT', 1], ['GPU_BODY', functions * 8],
     ['FN_LEAF_BASE', functions], ['IR_TMP_BASE', 6 * ir], ['D_POS', 11], ['D_STOP', 1],
-    ['D_EVENTS', 1], ['D_CLEAN', 768], ['D_MACH', 6], ['D_VARS', 3], ['D_MACH', 2, 14],
+    ['D_EVENTS', 1], ['D_RECOVER', 1], ['D_CLEAN', 768], ['D_MACH', 6], ['D_VARS', 3], ['D_MACH', 2, 14],
     ['ESC_USE_BASE', ir], ['D_IR', ir], ['D_TMP', ir], ['D_LINE', 200000],
     ['D_ROW', 131072 * 4], ['D_DIE', functions],
     ['NOMINAL_PARAM', 65536], ['CLEAN_BASE', 768 * 3], ['OBJ_TRAIT', 128], ['OBJ_TYPE', 128],

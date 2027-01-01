@@ -503,6 +503,7 @@ fn local_aliases() -> i64 {
 }
 const D_STOP: i64 = 1990011
 const D_EVENTS: i64 = 1990012
+const D_RECOVER: i64 = 1990013
 // Up to 131072 post-save and return PCs in the last 512 KiB of D_VARS.
 fn frame_event(delta: i64) -> i64 {
   if debug_enabled() != 0 && (current_target() & 1) == 0 {
@@ -1910,6 +1911,14 @@ fn optional_comma() -> i64 { if token_kind() == 44 { next_tok() } return 0 }
 fn optional_semicolon() -> i64 { if token_kind() == 59 { next_tok() } return 0 }
 fn optional_separator() -> i64 { if token_kind() == 44 || token_kind() == 59 { next_tok() } return 0 }
 fn expect_ch(ch: i64) -> i64 { if token_kind() != ch { diagnostic(source_position(), ch) abort(2) } next_tok() return 0 }
+// A bounded insertion consumes no token. The caller must have made
+// progress and own the following token. All other cases stay fatal.
+fn expect_before(ch: i64, a: i64, b: i64) -> i64 {
+  if get(D_RECOVER) && (token_kind() == a || token_kind() == b) {
+    return diagnostic(source_position(), ch)
+  }
+  return expect_ch(ch)
+}
 fn expect_ident() -> i64 { if token_kind() != TK_IDENT { diagnostic(source_position(), -3) abort(2) } let s = token_value() next_tok() return s }
 
 // ============================================================================
@@ -3043,15 +3052,17 @@ fn emit_rmi_file(path_h: Handle) -> i64 {
   i = 0
   while i < payload_len { out_b(r6_get8(hr, i)) i = i + 1 }
   out_b(69) out_b(78) out_b(68) out_b(10) // "END\n"
-  let hdata = r6_alloc(output_length())
-  let ho = geth(H_OUT)
-  let olen = output_length()
-  i = 0
-  while i < olen { r6_set8(hdata, i, r6_get8(ho, i)) i = i + 1 }
-  let rc = r6_file_write(path_h, hdata)
-  r6_free(hdata)
-  chk(rc == 0)
-  return 0
+  return write_output(path_h, geth(H_OUT), output_length())
+}
+
+// All artifact writes copy the exact live prefix of the bounded buffer.
+fn write_output(path_h: Handle, src: Handle, size: i64) -> i64 {
+  let data = r6_alloc(size)
+  let mut i = 0
+  while i < size { r6_set8(data, i, r6_get8(src, i)) i = i + 1 }
+  let rc = r6_file_write(path_h, data)
+  r6_free(data)
+  return chk(rc == 0)
 }
 
 fn rmi_spaces(h: Handle, n: i64, pos: i64) -> i64 {
@@ -5246,7 +5257,9 @@ fn parse_primary() -> i64 {
   if tok == 40 {
     next_tok()
     parse_local_value()
-    expect_ch(41)
+    // Only a grouping expression can insert ')' here. Leave the
+    // statement delimiter for the enclosing block and keep the error.
+    expect_before(41, 59, 125)
     return 0
   }
   if tok == TK_IDENT {
@@ -5868,7 +5881,9 @@ fn parse_one_stmt(owner: i64) -> i64 {
       next_tok()
       ann_ty = parse_type_expr()
     }
-    expect_ch(61)
+    // A numeric token already starts the initializer. Do not skip it,
+    // guess a type or scan ahead into a later statement.
+    expect_before(61, TK_INT, TK_FLOAT)
     parse_local_value()
     let et = expr_type()
     if obj_trait(et) >= 0 { chk(is_mut == 0) }
@@ -11782,14 +11797,7 @@ fn emit_c_exports(path_h: Handle) -> i64 {
     rmi_b(10)
     k = k + 1
   }
-  let size = get(G_RMI_LEN)
-  let data = r6_alloc(size)
-  let src = geth(H_RMI)
-  k = 0
-  while k < size { r6_set8(data, k, r6_get8(src, k)) k = k + 1 }
-  chk(r6_file_write(path_h, data) == 0)
-  r6_free(data)
-  return 0
+  return write_output(path_h, geth(H_RMI), get(G_RMI_LEN))
 }
 
 fn main() -> i64 {
@@ -11824,7 +11832,10 @@ fn main() -> i64 {
   let mut ai = 1
   while ai < argc {
     let ah = r6_argv(ai)
-    if cli_match(ah, 2, 0x672d, 0) != 0 { put(D_DEBUG, 1) }
+    if ai == 1 && cli_match(ah, 10, 0x6f6e676169642d2d, 0x6573) { // --diagnose
+      put(D_RECOVER, 1)
+    }
+    else if cli_match(ah, 2, 0x672d, 0) != 0 { put(D_DEBUG, 1) }
     else if cli_match(ah, 12, 0x692d6d7361772d2d, 0x7475706e) != 0 { // --wasm-input
       chk(allow_input == 0)
       allow_input = 1
@@ -11876,6 +11887,9 @@ fn main() -> i64 {
     chk(get(G_RMI_PATH_H) == 0 && get(G_IMP_RMI_CNT) == 0)
   }
   if debug_enabled() != 0 { chk(get(G_EXE_MODE) == 0 && current_target() < 4) }
+  if get(D_RECOVER) {
+    chk((c_abi | get(G_EXE_MODE) | get(G_RMI_PATH_H) | get(G_OUT_PATH_H)) == 0)
+  }
   // Load source from file arg or stdin
   if i64(u64(in_path_h)) != 0 {
     let fh = r6_file_read(in_path_h)
@@ -12148,15 +12162,7 @@ fn main() -> i64 {
   if get(G_EXE_MODE) != 0 {
     chk(tgt == 0 && get(G_MAIN_FN) >= 0)
     build_elf64_static_exe()
-    let olen = output_length()
-    let hbuf = r6_alloc(olen)
-    let ho = geth(H_OUT)
-    let mut k = 0
-    while k < olen { r6_set8(hbuf, k, r6_get8(ho, k)) k = k + 1 }
-    let rc = r6_file_write(geth(G_EXE_PATH_H), hbuf)
-    r6_free(hbuf)
-    chk(rc == 0)
-    return 0
+    return write_output(geth(G_EXE_PATH_H), geth(H_OUT), output_length())
   }
 
   if tgt == 4 { wasm_finish() }
@@ -12166,16 +12172,12 @@ fn main() -> i64 {
   else if tgt == 2 { build_elf64_obj(1, c_abi) }
   else if tgt == 3 { build_macho_arm64_obj(c_abi) }
   else { build_elf64_obj(0, c_abi) }
+  if get(D_RECOVER) { return 0 } // validate the target, publish nothing
 
   let olen = output_length()
   let ho = geth(H_OUT)
   if get(G_OUT_PATH_H) != 0 {
-    let hbuf = r6_alloc(olen)
-    let mut k = 0
-    while k < olen { r6_set8(hbuf, k, r6_get8(ho, k)) k = k + 1 }
-    let rc = r6_file_write(geth(G_OUT_PATH_H), hbuf)
-    r6_free(hbuf)
-    chk(rc == 0)
+    return write_output(geth(G_OUT_PATH_H), ho, olen)
   } else {
     let mut k = 0
     while k < olen { write(r6_get8(ho, k)) k = k + 1 }
