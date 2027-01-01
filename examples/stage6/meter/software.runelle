@@ -1,0 +1,35 @@
+module meter_io
+export struct MeterEvent { kind: i64, x: i64, y: i64 }
+
+// Single offline stream. No SDL, native bridge, or device selection.
+export fn open_meter() -> i64 { return 1 }
+export fn submit_meter(id: i64, canvas: Handle, pcm: Handle, seed: u64) -> u64 {
+  geis id == 1
+  let mut acc: u64 = seed
+  tether canvas as p,n {
+    let mut i: u64 = 16u64
+    while i < n {
+      let mut component: u64 = 0u64
+      while component < 3u64 {
+        acc = (acc ^ u64(ptr_get8(p,i+component,n))) * 1099511628211u64
+        component = component + 1u64
+      }
+      i = i + 4u64
+    }
+  }
+  tether pcm as q,size {
+    let mut j: u64 = 0u64
+    while j < size {
+      acc = (acc ^ u64(ptr_get8(q,j,size))) * 1099511628211u64
+      j = j + 1u64
+    }
+  }
+  return acc
+}
+export fn meter_event(id: i64, kind: i64, x: i64, y: i64) -> MeterEvent {
+  geis id == 1
+  return MeterEvent { kind: kind, x: x, y: y }
+}
+export fn close_meter(id: i64) -> i64 {
+  return if id == 1 { 0 } else { -1 }
+}
