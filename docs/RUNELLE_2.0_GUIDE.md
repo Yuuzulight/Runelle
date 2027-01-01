@@ -28,6 +28,8 @@ Runelle 2.0 (Stage-6c/d) is a self-hosted, ahead-of-time native systems language
 
 ## 1. Quickstart & Native Type System
 
+See [Source diagnostics and native debugging](STAGE6_DEBUGGING.md) for caret errors, trap traces and debugger commands.
+
 ### Compiling and Running a Program
 
 Compile any Stage-6 `.runelle` file into a native object file with `rc6_3` and link it against the single C11 runtime object `runtime-stage6-vheap.o`:
