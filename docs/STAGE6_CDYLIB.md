@@ -99,8 +99,8 @@ alone does not establish that a target passed native verification.
 
 ## Compiler-checked CPair input and fixed host import
 
-A shared-library module can take one or two CPair records by value and return an
-`i64`. In this experimental profile the name, field names, order, types and
+An export can take one or two CPair records by value, or one CPair and
+one signed `i64` in either order. Each of these exports returns an `i64`. In this experimental profile the name, field names, order, types and
 arity are part of the contract. Only the single-input signature is
 available for the trusted, statically linked host function `c_pair`.
 
@@ -112,11 +112,13 @@ export fn combine(p: CPair) -> i64 { return c_pair(p) + p.second }
 export fn determinant(left: CPair, right: CPair) -> i64 {
   return left.first * right.second - left.second * right.first
 }
+export fn affine(p: CPair, x: i64) -> i64 { return p.first * x + p.second }
+export fn residual(x: i64, p: CPair) -> i64 { return x - p.first * p.second }
 ```
 
 The native compiler checks the nominal type before lowering. It rejects
-other record names, mixed scalar and record inputs, three or more records,
-nested fields, alternate field types,
+other record names, scalar companions other than `i64`, more than two
+inputs when a record is present, nested fields, alternate field types,
 record results, scalar substitutes for the import, function pointers and
 other externs. Without `c_pair`, ordinary Linux x64 linking works directly.
 With that declaration, use `--stage-link` and supply the provider at final
@@ -146,6 +148,8 @@ typedef struct { int64_t first; int64_t second; } rn6_pair;
 int64_t rn6_host_pair(rn6_pair value);
 int32_t rn6_combine(rn6_pair a0, int64_t *out);
 int32_t rn6_determinant(rn6_pair a0, rn6_pair a1, int64_t *out);
+int32_t rn6_affine(rn6_pair a0, int64_t a1, int64_t *out);
+int32_t rn6_residual(int64_t a0, rn6_pair a1, int64_t *out);
 ```
 
 The record has size 16, alignment 8, and offsets 0 and 8. Use default
@@ -153,19 +157,32 @@ packing. The host C toolchain implements the platform ABI for the
 by-value inputs. For determinant, SysV x64 passes the records in RDI/RSI
 and RDX/RCX with out in R8. AAPCS64 and Darwin arm64 use x0–x3 with out
 in x4. Windows x64 passes indirect copies in RCX and RDX with out in R8.
+
+With one record and one scalar, the public argument registers are as follows.
+The two fields always appear in declaration order.
+
+| Target | affine (pair, x) | residual (x, pair) | out |
+| --- | --- | --- | --- |
+| Linux x64 SysV | RDI/RSI, RDX | RDI, RSI/RDX | RCX |
+| Linux and macOS arm64 | x0/x1, x2 | x0, x1/x2 | x3 |
+| Windows x64 | indirect copy in RCX, RDX | RCX, indirect copy in RDX | R8 |
+
 The shim translates each record to two private i64 lanes in field order
 and reassembles the by-value argument for the host import. No application
 code should call the private symbols. The compiler's private R6C2 metadata
 adds a single import-presence byte and encodes CPair as a single parameter
-with wire tag 6. The two-input entry begins with bytes `02 02 06 06`
-(arity, i64 result, two records). Older CLIs reject this entry.
+with wire tag 6. The determinant entry begins with bytes `02 02 06 06`
+(arity, i64 result, two records). The mixed forms begin with `02 02 06 02`
+and `02 02 02 06`. Earlier pair-only CLIs reject both mixed signatures.
+Use matching compiler and CLI builds and regenerate the header together
+with the library.
 Scalar-only modules retain the R6C1 encoding.
 
 Inputs are copied. Only the caller owns the output slot, which must stay
 writable and aligned through return. A null output fails before invoking
 the host (status 2). The output may alias an input field in the caller
-because both records have already been copied. Each multiplication and
-the subtraction are checked. On overflow (status 3) the slot is unchanged,
+because the arguments have already been copied. Each multiplication,
+addition and subtraction is checked. On overflow (status 3) the slot is unchanged,
 even when the mathematical products would cancel. Any effects of an already
 completed host call remain. The host must return normally with a valid
 `int64_t`, preserve the platform ABI, and avoid reentry, exceptions across
@@ -185,7 +202,7 @@ Its [origin checks](stage6-pair-origin.md) and signature tag guard against
 binding mistakes. Trust the library and its dependencies before loading
 because native constructors can run before validation. Closing consumes
 the typed handle. An already returned result remains caller-owned until
-freed. Neither CPair export is a dynamic import.
+freed. CPair exports are unavailable as dynamic imports.
 
 ## Optional C records over scalar exports
 
