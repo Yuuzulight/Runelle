@@ -1,4 +1,4 @@
-# Offline graph repair on Linux
+# Offline graph repair on Linux and macOS
 
 Use the same private directories, origin, root and constraint as the original
 `graph-update`. Stop processes using the installation first. Check it with
@@ -26,7 +26,8 @@ change package selections, restore old locks or discover trust keys.
 For a damaged installation the client needs free space for an entire second
 copy. It stages and verifies the active packages using the authenticated
 archives and rechecks expiry before exchanging the two directories with
-Linux renameat2(RENAME_EXCHANGE). The generation path and lock bytes stay
+Linux `renameat2(RENAME_EXCHANGE)` or macOS `renamex_np(RENAME_SWAP)`.
+The generation path and lock bytes stay
 unchanged. There is no non-atomic fallback. The private parent directory
 retains the old tree under a random .quarantine-XXXXXX name. Treat all such
 directories as untrusted, including partial staging left by interruption.
