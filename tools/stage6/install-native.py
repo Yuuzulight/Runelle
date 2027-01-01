@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import struct
 import subprocess
 import tempfile
 
@@ -59,20 +58,6 @@ def verify(cores):
     return 'x64-elf' if target == 'linux-x64' else target
 
 
-def installed_runtime_coff(data):
-    """Give the installed relocatable object a fixed COFF TimeDateStamp."""
-    # Only a regular AMD64 IMAGE_FILE_HEADER followed by a section table.
-    # Reject bigobj, import records, PE images and truncated input. Do not
-    # modify sections, relocations, symbol records or any linked executable.
-    if len(data) < 20:
-        raise ValueError('truncated runtime object')
-    machine, sections, _, _, _, optional, flags = struct.unpack_from('<HHIIIHH', data)
-    if (machine != 0x8664 or optional or flags & 0x0002 or
-            not sections or 20 + sections * 40 > len(data)):
-        raise ValueError('expected a regular AMD64 COFF runtime object')
-    return data[:4] + bytes(4) + data[8:]
-
-
 def build(work, target, cores):
     image = work / 'image'
     bin_dir = image / 'bin'
@@ -95,14 +80,23 @@ def build(work, target, cores):
     rt = 'runtime' + OBJ
     shutil.copyfile(ROOT / 'runtime/runtime-stage6-vheap.c', work / 'runtime.c')
     if WIN:
-        run('cl.exe', '/nologo', '/std:c11', '/O2', '/Brepro', '/c', 'runtime.c', '/Fo' + rt)
+        # /Brepro hashes the object, including embedded absolute paths.
+        # Map the private build root before compilation. Some MSVC versions
+        # still record it despite /pathmap. Use the MSVC-compatible LLVM
+        # driver on those hosts, with the same SDK and C runtime.
+        args = ['/nologo', '/std:c11', '/O2', '/Brepro', '/c', 'runtime.c', '/Fo' + rt]
+        run('cl.exe', '/pathmap:' + str(work) + '=.', *args)
+        def leaks_directory():
+            raw = (work / rt).read_bytes()
+            return any(work.name.encode(codec) in raw for codec in ('ascii', 'utf-16le'))
+        if leaks_directory():
+            print('MSVC retained the private build path, using clang-cl for the installed runtime')
+            run('clang-cl.exe', '/clang:-ffile-prefix-map=' + str(work) + '=.', *args)
+            if leaks_directory():
+                raise ValueError('runtime object contains the private build directory')
     else:
         run('cc', '-std=c11', '-O2', '-c', 'runtime.c', '-o', rt)
-    installed = bin_dir / 'runtime-stage6-vheap.o'
-    if WIN:
-        installed.write_bytes(installed_runtime_coff((work / rt).read_bytes()))
-    else:
-        shutil.copyfile(work / rt, installed)
+    shutil.copyfile(work / rt, bin_dir / 'runtime-stage6-vheap.o')
     if WIN:
         shutil.copyfile(TOOLS / 'native/windows-tools.c', work / 'windows-tools.c')
         rt = 'windows-tools.obj'
