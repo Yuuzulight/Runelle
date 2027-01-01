@@ -1,6 +1,6 @@
-# Stage-6 signed registry client (native POSIX draft)
+# Stage-6 signed registry client (native draft)
 
-This is an optional standalone companion to the libc-only runelle2-pkg. It does not change the seven release tools, the offline FNV lock format, the runtime, or the package server. The Stage-6 entry owns CLI dispatch, argument handles, positive decimal parsing, archive size limits, snapshot freshness and rollback policy. A C++17 adapter uses system OpenSSL 3 EVP, libcurl 7.85+ and POSIX filesystem calls with platform-specific atomic exchange. No registry, dependency manager or model download is needed to build it.
+This is an optional standalone companion to the libc-only runelle2-pkg. It does not change the seven release tools, the offline FNV lock format, the runtime, or the package server. The Stage-6 entry owns CLI dispatch, argument handles, positive decimal parsing, archive size limits, snapshot freshness and rollback policy. A C++17 adapter uses system OpenSSL 3 EVP, libcurl 7.85+ and platform-specific private stores. No registry, dependency manager or model download is needed to build it.
 
 ## Build and test
 
@@ -65,14 +65,14 @@ prefix and includes the companion in the installed SHA256SUMS.
 
 ```sh
 python3 -I "$KIT/tools/stage6/install-native.py" "$PREFIX" --registry runtime
-# Alternatively use --registry curl with a different fresh prefix.
+# On POSIX alternatively use --registry curl with a different fresh prefix.
 ```
 
 | Host | Additional requirements and scope |
 | --- | --- |
 | Linux x64 and ARM64 | OpenSSL 3 headers and libraries. The curl variant also needs libcurl 7.85+ with asynchronous DNS. Repair requires a filesystem supporting renameat2 exchange. |
 | macOS ARM64 | Use trusted OpenSSL 3 and curl prefixes as below. The test uses otool and shasum. Repair requires renamex_np swap support on the store volume. |
-| Windows x64 | Registry installation is refused before creating the prefix. The native in-memory test requires MSVC x64 and OpenSSL 3 headers, matching MD import libraries and DLLs. |
+| Windows x64 | Experimental NTFS graph store with runtime TLS only. Requires MSVC x64 and OpenSSL 3 headers, matching MD import libraries and DLLs. Set OPENSSL_ROOT_DIR to the trusted distribution and put its bin on PATH. |
 
 ```sh
 # macOS with existing Homebrew dependencies
@@ -81,14 +81,33 @@ export CURL_ROOT_DIR="$(brew --prefix curl)"
 export PATH="$OPENSSL_ROOT_DIR/bin:$PATH"
 ```
 
-The Windows test links the target-compiled registry entry with a test-only
-adapter. It checks a fixed loopback publisher over runtime TLS, Ed25519
-index and archive signatures, signed expiry, a fixed serial floor, archive
-hash and decoded bytes. It does not persist a lock, resolve a transitive
-graph, install packages, or exercise libcurl. A Windows store needs private
-ACLs, reparse-point and hard-link rejection, exclusive locking, durable
-publication and a crash-safe replacement for directory exchange. A pair of
-ordinary renames cannot preserve the repair contract.
+### Windows NTFS graph store
+
+Use a fresh, private directory for each of the store and trust roots on a
+local fixed NTFS drive. Use absolute drive paths with ordinary ASCII names
+and no short aliases. The current Windows account must own both roots.
+Require a protected DACL with a single full-control allow rule for this
+account, inherited by files and subdirectories. Provision fresh directories
+under already trusted ancestors. Never tighten permissions on a previously
+shared tree and assume its files are trustworthy. Supply authenticated
+NAME.pem files out of band. The test in `tests/stage6-registry-ntfs.cjs`
+shows the ACL construction for disposable directories.
+
+Only `graph-update` and `graph-locked` are available. Use the same command
+arguments as on POSIX. The client checks the local volume, rejects reparse
+components, requires owner-only access on opened store and trust entries,
+and refuses hard-linked files. A zero-share guard serializes store clients.
+Trusted ancestors, the current account, clock and OS administrators are
+part of the trust boundary. Do not run concurrent external writers or
+change the tree between verification and compilation.
+
+Every update or repair writes a fresh generation. The Windows lock starts
+with `runelle-ntfs/v1`, a space, a fresh 32-digit lowercase hex identifier
+and LF. The remaining bytes are the canonical graph lock. The directory
+name is SHA-256 of the entire envelope. Only the selected directory is
+active. Always consume the path printed by the latest successful locked
+verification. Never choose a directory by modification time. See
+[recovery](GRAPH_RECOVERY.md) for failure boundaries.
 
 The focused host driver `tools/ci/stage6-registry-host.py TARGET ARCHIVE SHA256`
 takes an authenticated object kit produced at the same revision by
@@ -96,7 +115,7 @@ takes an authenticated object kit produced at the same revision by
 native host. It checks the seed digest and revision before linking, then
 verifies the native kit before testing. Installed tests require Node 22
 or newer for the fixture and OpenSSL CLI for ephemeral certificates. The
-registry itself runs with no usable PATH. The TLS application check covers
+POSIX rehearsal runs the registry with no usable PATH. Windows requires the trusted OpenSSL DLL directory. The TLS application check covers
 cancellation separately from the registry's stalled-request deadline.
 
 ## Linux x64 shell installer and consumer example

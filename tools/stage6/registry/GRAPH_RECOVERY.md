@@ -38,3 +38,21 @@ leaves both trees in place. Re-run ordinary verification before use.
 The trusted local store, ancestors, key directory and clock assumptions in
 README.md still apply. This cannot detect restoration of an entire old store,
 and the graph lock does not serialize unrelated filesystem writers.
+
+## Windows x64 on local NTFS
+
+Use the installed runtime TLS companion and the same graph-locked repair
+option. Windows publishes a new directory by replacing the small selector
+file `registry.lock` in one same-volume MoveFileExW operation with
+REPLACE_EXISTING and WRITE_THROUGH. No directory is renamed out of the way.
+Each newly written file is flushed and checked before commit. Repair keeps
+the signed graph pins intact but changes the selector and returned path.
+It refuses unsafe links, ambiguous ACLs and unauthenticated cached archives.
+
+Interruption before publication leaves the old selector in force. If the
+process exits near commit, verify with graph-locked to determine which
+generation is current. Old, incomplete or unselected directories may remain.
+A nonempty graph directory missing its selector requires trusted recovery.
+There is no automatic deletion or power-loss durability guarantee. Never
+restore an older selector to bypass a rejection. Keep a trusted backup of
+the entire store and track rollback floors independently.
