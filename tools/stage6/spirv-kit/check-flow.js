@@ -1,0 +1,39 @@
+'use strict';
+// Exercise the direct compiler and Khronos validator, independently of ICD availability.
+const {spawnSync,execFileSync}=require('node:child_process');
+const {join}=require('node:path');
+const {readFileSync}=require('node:fs');
+const assert=require('node:assert/strict');
+const {createHash}=require('node:crypto');
+assert.equal(process.argv.length,3,'Usage: node check-flow.js /path/to/direct-compiler');
+function compile(input,ok) {
+  const r=spawnSync(process.argv[2],['--target','spirv'],{input});
+  if (r.error) throw r.error;
+  assert.equal(r.status,ok?0:2,input.toString());
+  if (!ok) return assert.equal(r.stdout.length,0);
+  execFileSync('spirv-val',['--target-env','vulkan1.0','-'],{input:r.stdout});
+  return r.stdout;
+}
+const loop=readFileSync(join(__dirname,'loop.runelle'));
+const bytes=compile(loop,true);
+assert.deepEqual(bytes,compile(loop,true));
+assert.equal(createHash('sha256').update(bytes).digest('hex'),
+  '4c52d1dfdb304677ee6ba42388ba38a4b88eeb6fb17b4a763450e380522dce7b');
+const source=s=>'export fn f(a:i64,b:i64)->i64 { let mut t=0 '+s+' return t }';
+for (const stmt of [
+  'if a > b { t = b }',
+  'if a > b { t = b } else if a < b { t = a } else { t = b }',
+  'while a > b { t = b }',
+  'while t < 10 { let mut i = 0 while i < a { t = t + 1 i = i + 1 } }',
+  'while a > t { if a > b { t = t + 1 } }',
+  'while t < b { geis a > t t = t + 1 }',
+  'while t < b { if a < b { t = a } else { t = t + 1 } }',
+  'if a < b { t = 4 } else { t = 5 }',
+  'while a > t { if b > t { t = t + 1 } else { t = t + 2 } }'
+]) compile(source(stmt),true);
+for (const stmt of [
+  'while a > b { break }','while a > b { continue }',
+  'while a > b { if a > 1 { break } }','while a > b { if a > 1 { continue } }',
+  'if a > b { return b }','if a > b && t < a { t = b }'
+]) compile(source(stmt),false);
+console.log('Vulkan 1.0 validation passed for the pinned loop and nine flow cases. Six unsupported shapes refused.');

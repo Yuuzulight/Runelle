@@ -1,0 +1,42 @@
+program
+import scope_signal
+import s6_audio_dsp
+import s6_canvas2d
+
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_write_handle(h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+fn matches(i: i64, name: str) -> Bool {
+  let arg: Handle = r6_argv(i)
+  let same: i64 = r6_str_eq(arg, name)
+  r6_free(arg)
+  r6_free(name)
+  return same != 0
+}
+
+fn main() -> i64 {
+  if r6_argc() != 3 { return 2 }
+  let png: Bool = matches(1, "--png")
+  if !png && !matches(1, "--wav") { return 2 }
+  let high: Bool = matches(2, "250")
+  if !high && !matches(2, "125") { return 2 }
+  let samples: Handle = sweep(high)
+  if png {
+    let c: Handle = trace(samples, high)
+    let image: Handle = canvas_encode_png(c)
+    canvas_free(c)
+    r6_write_handle(image)
+    r6_free(image)
+  } else {
+    let audio: Handle = dsp_encode_wav_pcm16(samples, 256, 8000)
+    r6_write_handle(audio)
+    r6_free(audio)
+  }
+  r6_free(samples)
+  geis r6_vheap_live_handles() == 0u64
+  return 0
+}

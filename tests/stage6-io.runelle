@@ -1,0 +1,20 @@
+program
+extern fn r6_random_bytes(n: i64) -> Handle
+extern fn r6_cwd() -> Handle
+extern fn r6_udp_bind(host: str, port: i64) -> Handle
+extern fn r6_net_port(sock: Handle) -> i64
+extern fn r6_net_close(sock: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_print_u64(n: u64) -> i64
+fn main() -> i64 {
+  let data = r6_random_bytes(32)
+  let cwd = r6_cwd()
+  let sock = r6_udp_bind("127.0.0.1", 0)
+  if r6_net_port(sock) < 1 { return 3 }
+  if r6_net_close(sock) != 0 { return 4 }
+  r6_print_u64(r6_len(data))
+  r6_free(data)
+  r6_free(cwd)
+  return 0
+}

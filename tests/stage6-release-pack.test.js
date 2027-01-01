@@ -274,7 +274,7 @@ function parseStrictYaml(text) {
   return root;
 }
 
-test('Stage-6 release packaging: reproducible double-build, 4-OS targets, --verify tampering rejection', { skip: SKIP_LINUX_X64, timeout: 240000 }, async (t) => {
+test('Stage-6 release packaging: reproducible double-build, 4-OS targets, --verify tampering rejection', { skip: SKIP_LINUX_X64, timeout: 540000 }, async (t) => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-s6-pack-test-'));
   try {
     const dirA = path.join(workDir, 'linux-x64-a');
@@ -400,6 +400,14 @@ test('Stage-6 release packaging: reproducible double-build, 4-OS targets, --veri
       execFileSync('cc', [smokeRt, smokeObj, '-Wl,-z,noexecstack', '-o', smokeExe], { env: CLEAN_ENV });
       const runOut = execFileSync(smokeExe, [], { encoding: 'utf8', env: CLEAN_ENV }).trim();
       assert.equal(runOut, '2027');
+    });
+
+    await t.test('Linux x64 installed developer tools on a Node-free PATH', () => {
+      // Reuse the already verified distribution. The installer and all child tools
+      // receive an explicit PATH containing only the native toolchain and utilities.
+      execFileSync('python3', ['-I', path.join(__dirname, 'native-install.py'), dirA], {
+        cwd: workDir, env: CLEAN_ENV, timeout: 300000, stdio: 'inherit',
+      });
     });
 
     await t.test('2. Cross-OS targets (win64-coff, arm64-elf, arm64-macho) double-build determinism & --verify', () => {

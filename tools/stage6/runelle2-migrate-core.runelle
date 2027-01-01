@@ -1,0 +1,401 @@
+program
+
+// Read-only Stage-6 migrator, one trusted file at a time. The preview is
+// the exact transformed source, without inline annotations. The full
+// runelle2-migrate CLI owns directory traversal, JSON and guarded writes.
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_file_open(path: Handle, mode: i64) -> Handle
+extern fn r6_stream_read(stream: Handle, bytes: u64) -> Handle
+extern fn r6_file_close(stream: Handle) -> i64
+extern fn r6_write_handle(data: Handle) -> i64
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(buf: Handle, bytes: u64) -> Handle
+extern fn r6_free(buf: Handle) -> i64
+extern fn r6_len(buf: Handle) -> u64
+extern fn r6_get8(buf: Handle, off: u64) -> i64
+extern fn r6_copy(dst: Handle, at: u64, src: Handle, off: u64, n: u64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+fn same(word: Handle, literal: str) -> i64 {
+  let result = r6_str_eq(word, literal)
+  r6_free(literal)
+  return result
+}
+
+fn error(message: str) -> i64 {
+  r6_eprint_str(message)
+  r6_free(message)
+  return 2i64
+}
+
+fn peek(src: Handle, i: u64) -> i64 {
+  if i >= r6_len(src) { return -1i64 }
+  return r6_get8(src, i)
+}
+
+// Check UTF-8 first. No replacement characters, normalization or decoding
+// of literal escapes. Non-ASCII bytes are copied as part of untouched gaps.
+fn valid_utf8(src: Handle) -> i64 {
+  let n = r6_len(src)
+  let mut i = 0u64
+  while i < n {
+    let a = r6_get8(src, i)
+    i = i + 1u64
+    if a >= 128i64 {
+      if a < 194i64 || a > 244i64 { return 0i64 }
+      let b = peek(src, i)
+      if (a == 224i64 && b < 160i64) || (a == 237i64 && b > 159i64) { return 0i64 }
+      if (a == 240i64 && b < 144i64) || (a == 244i64 && b > 143i64) { return 0i64 }
+      let end = i + if a < 224i64 { 1u64 } else if a < 240i64 { 2u64 } else { 3u64 }
+      while i < end {
+        let c = peek(src, i)
+        if c < 128i64 || c > 191i64 { return 0i64 }
+        i = i + 1u64
+      }
+    }
+  }
+  return 1i64
+}
+
+fn horizontal(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 { return 1i64 }
+  return 0i64
+}
+
+fn letter(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return 1i64 }
+  if c >= 97i64 && c <= 122i64 { return 1i64 }
+  return 0i64
+}
+
+fn digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  return 0i64
+}
+
+fn name_start(c: i64) -> i64 {
+  if c == 95i64 { return 1i64 }
+  return letter(c)
+}
+
+fn name_end(src: Handle, start: u64) -> u64 {
+  let mut i = start + 1u64
+  while name_start(peek(src, i)) != 0i64 || digit(peek(src, i)) != 0i64 { i = i + 1u64 }
+  return i
+}
+
+fn numeric_end(src: Handle, start: u64) -> u64 {
+  let mut i = start + 1u64
+  while digit(peek(src, i)) != 0i64 { i = i + 1u64 }
+  if peek(src, i) == 46i64 && digit(peek(src, i + 1u64)) != 0i64 { i = i + 1u64 }
+  while letter(peek(src, i)) != 0i64 || digit(peek(src, i)) != 0i64 { i = i + 1u64 }
+  return i
+}
+
+fn quote_end(src: Handle, start: u64, quote: i64) -> u64 {
+  let n = r6_len(src)
+  let mut i = start + 1u64
+  while i < n {
+    let c = r6_get8(src, i)
+    if quote == 39i64 && (c == 10i64 || c == 13i64) { break }
+    i = i + 1u64
+    if c == quote { break }
+    if c == 92i64 && i < n { i = i + 1u64 }
+  }
+  return i
+}
+
+// Both token scanning and lookahead skip whitespace and comments. A dot
+// remains the preceding code token across either sort of trivia.
+fn skip_trivia(src: Handle, start: u64) -> u64 {
+  let n = r6_len(src)
+  let mut i = start
+  while i < n {
+    let c = r6_get8(src, i)
+    if horizontal(c) != 0i64 || c == 10i64 || c == 13i64 {
+      i = i + 1u64
+    } else if c == 47i64 && peek(src, i + 1u64) == 47i64 {
+      i = i + 2u64
+      while i < n && r6_get8(src, i) != 10i64 && r6_get8(src, i) != 13i64 { i = i + 1u64 }
+    } else if c == 47i64 && peek(src, i + 1u64) == 42i64 {
+      i = i + 2u64
+      while i < n {
+        if r6_get8(src, i) == 42i64 && peek(src, i + 1u64) == 47i64 {
+          i = i + 2u64
+          break
+        }
+        i = i + 1u64
+      }
+    } else {
+      break
+    }
+  }
+  return i
+}
+
+fn review(symbol: Handle, suffix: str) -> i64 {
+  let prefix: Handle = "REVIEW ["
+  let name: Handle = r6_str_concat(prefix, symbol)
+  let message: Handle = r6_str_concat(name, suffix)
+  r6_eprint_str(message)
+  r6_free(prefix)
+  r6_free(name)
+  r6_free(suffix)
+  r6_free(message)
+  return 0i64
+}
+
+// Runtime names follow migrate-v2.js. Changed calling conventions and
+// unknown spellings need human review, even with no inserted comments.
+fn runtime_name(word: Handle) -> Handle {
+  if same(word, "r4_alloc") != 0i64 { return "r6_alloc" }
+  if same(word, "r4_realloc") != 0i64 { return "r6_realloc" }
+  if same(word, "r4_free") != 0i64 { return "r6_free" }
+  if same(word, "r4_len") != 0i64 { return "r6_len" }
+  if same(word, "r4_copy") != 0i64 { return "r6_copy" }
+  if same(word, "r4_get8") != 0i64 { return "r6_get8" }
+  if same(word, "r4_set8") != 0i64 { return "r6_set8" }
+  if same(word, "r4_get32") != 0i64 { return "r6_get32" }
+  if same(word, "r4_set32") != 0i64 { return "r6_set32" }
+  if same(word, "r4_get") != 0i64 {
+    review(word, "] r4_get -> r6_sget: Stage-4 fixed g_cells was removed; call r6_root_set(r6_alloc(...)) once at startup or migrate to Handle + r6_get64/tether.")
+    return "r6_sget"
+  }
+  if same(word, "r4_put") != 0i64 {
+    review(word, "] r4_put -> r6_sput: Stage-4 fixed g_cells was removed; call r6_root_set(r6_alloc(...)) once at startup or migrate to Handle + r6_set64/tether.")
+    return "r6_sput"
+  }
+  if same(word, "r4_print_h") != 0i64 {
+    review(word, "] r4_print_h -> r6_print_str: appends a trailing newline; switch to r6_write_handle(h) if exact raw bytes without newline are expected.")
+    return "r6_print_str"
+  }
+  if same(word, "r4_eprint_h") != 0i64 {
+    review(word, "] r4_eprint_h -> r6_eprint_str: appends a trailing newline to stderr.")
+    return "r6_eprint_str"
+  }
+  if same(word, "r4_read") != 0i64 { return "r6_read_byte" }
+  if same(word, "r4_write") != 0i64 { return "r6_write_byte" }
+  if same(word, "r4_argc") != 0i64 { return "r6_argc" }
+  if same(word, "r4_argv") != 0i64 { return "r6_argv" }
+  if same(word, "r4_env") != 0i64 { return "r6_env" }
+  if same(word, "r4_file_read") != 0i64 { return "r6_file_read" }
+  if same(word, "r4_file_write") != 0i64 { return "r6_file_write" }
+  if same(word, "r4_file_exists") != 0i64 { return "r6_file_exists" }
+  if same(word, "r4_mkdir") != 0i64 { return "r6_mkdir" }
+  if same(word, "r4_clock_ms") != 0i64 {
+    review(word, "] r4_clock_ms -> r6_clock_ns: returns monotonic nanoseconds (u64) instead of milliseconds; divide by 1000000u64 if ms is required.")
+    return "r6_clock_ns"
+  }
+  if same(word, "r4_sleep_ms") != 0i64 { return "r6_sleep_ms" }
+  if same(word, "r4_proc_run") != 0i64 {
+    review(word, "] r4_proc_run -> r6_spawn_wait: takes a single NUL-delimited argv buffer Handle instead of Stage-4 argv arguments.")
+    return "r6_spawn_wait"
+  }
+  if same(word, "r4_thread_spawn") != 0i64 { return "r6_thread_spawn" }
+  if same(word, "r4_thread_join") != 0i64 { return "r6_thread_join" }
+  if same(word, "r4_thread_cpu_count") != 0i64 { return "r6_cpu_count" }
+  if same(word, "r4_thread_yield") != 0i64 { return "r6_yield" }
+  if same(word, "r4_atomic_new") != 0i64 { return "r6_atomic_new" }
+  if same(word, "r4_atomic_load") != 0i64 { return "r6_atomic_load" }
+  if same(word, "r4_atomic_store") != 0i64 { return "r6_atomic_store" }
+  if same(word, "r4_atomic_add") != 0i64 { return "r6_atomic_add" }
+  if same(word, "r4_atomic_cas") != 0i64 { return "r6_atomic_cas" }
+  if same(word, "r4_atomic_free") != 0i64 { return "r6_atomic_free" }
+  if same(word, "r4_mutex_new") != 0i64 { return "r6_mutex_new" }
+  if same(word, "r4_mutex_lock") != 0i64 { return "r6_mutex_lock" }
+  if same(word, "r4_mutex_unlock") != 0i64 { return "r6_mutex_unlock" }
+  if same(word, "r4_mutex_free") != 0i64 { return "r6_mutex_free" }
+  if same(word, "r4_chan_new") != 0i64 { return "r6_chan_new" }
+  if same(word, "r4_chan_send") != 0i64 { return "r6_chan_send" }
+  if same(word, "r4_chan_recv") != 0i64 { return "r6_chan_recv" }
+  if same(word, "r4_chan_close") != 0i64 { return "r6_chan_close" }
+  if same(word, "r4_chan_free") != 0i64 { return "r6_chan_free" }
+  review(word, "] no automatic replacement, review manually")
+  return Handle(0u64)
+}
+
+fn replacement(src: Handle, end: u64, word: Handle) -> Handle {
+  if same(word, "Int") != 0i64 { return "i64" }
+  if peek(word, 0u64) == 114i64 && peek(word, 1u64) == 52i64 && peek(word, 2u64) == 95i64 {
+    return runtime_name(word)
+  }
+  let assignment = same(word, "set")
+  if assignment == 0i64 && same(word, "aspect") == 0i64 { return Handle(0u64) }
+  let name = skip_trivia(src, end)
+  if name_start(peek(src, name)) == 0i64 { return Handle(0u64) }
+  let after = skip_trivia(src, name_end(src, name))
+  let c = peek(src, after)
+  let next = peek(src, after + 1u64)
+  if assignment != 0i64 {
+    if c == 61i64 && next != 61i64 && next != 62i64 {
+      let mut i = end
+      while i < name {
+        if r6_get8(src, i) == 10i64 { return Handle(0u64) }
+        i = i + 1u64
+      }
+      return r6_alloc(0u64)
+    }
+  } else if c == 123i64 || c == 40i64 || (c == 60i64 && next != 60i64 && next != 61i64) {
+    return "element"
+  }
+  return Handle(0u64)
+}
+
+// Copy protected text only when flushing the gap before each rewrite.
+// All replacements are at most twice the byte length of the original.
+fn migrate(src: Handle) -> Handle {
+  let n = r6_len(src)
+  let out = r6_alloc(2u64 * n)
+  let mut used = 0u64
+  let mut gap = 0u64
+  let mut i = 0u64
+  let mut field = 0i64
+  while i < n {
+    i = skip_trivia(src, i)
+    if i >= n { break }
+    let start = i
+    let c = r6_get8(src, i)
+    if c == 34i64 || c == 39i64 {
+      i = quote_end(src, i, c)
+    } else if digit(c) != 0i64 {
+      i = numeric_end(src, i)
+    } else if name_start(c) != 0i64 {
+      i = name_end(src, i)
+      if field == 0i64 && (c == 73i64 || c == 97i64 || c == 115i64 || c == 114i64) {
+        let word = r6_alloc(i - start)
+        r6_copy(word, 0u64, src, start, i - start)
+        let mapped = replacement(src, i, word)
+        r6_free(word)
+        if u64(mapped) != 0u64 {
+          let size = r6_len(mapped)
+          if start > gap { r6_copy(out, used, src, gap, start - gap) }
+          used = used + (start - gap)
+          if size == 0u64 {
+            while horizontal(peek(src, i)) != 0i64 { i = i + 1u64 }
+          } else {
+            r6_copy(out, used, mapped, 0u64, size)
+            used = used + size
+          }
+          gap = i
+          r6_free(mapped)
+        }
+      }
+    } else {
+      i = i + 1u64
+    }
+    field = if c == 46i64 { 1i64 } else { 0i64 }
+  }
+  if n > gap { r6_copy(out, used, src, gap, n - gap) }
+  return r6_realloc(out, used + (n - gap))
+}
+
+// Use only the read mode of the Stage-6 file ABI. Support short reads,
+// and read one extra byte at the 16 MiB limit to distinguish overflow
+// from EOF. Neither partial reads nor failed closes produce source output.
+fn read_source(stream: Handle) -> Handle {
+  let limit = 16777216u64
+  let mut capacity = 65536u64
+  let src = r6_alloc(capacity)
+  let mut size = 0u64
+  while size <= limit {
+    let left = limit + 1u64 - size
+    let request = if left < 65536u64 { left } else { 65536u64 }
+    let block = r6_stream_read(stream, request)
+    if u64(block) == 0u64 { break }
+    let count = r6_len(block)
+    if count == 0u64 {
+      r6_free(block)
+      return r6_realloc(src, size)
+    }
+    if size + count > limit {
+      r6_free(block)
+      break
+    }
+    if size + count > capacity {
+      capacity = capacity * 2u64
+      r6_realloc(src, capacity)
+    }
+    r6_copy(src, size, block, 0u64, count)
+    size = size + count
+    r6_free(block)
+  }
+  r6_free(src)
+  return Handle(0u64)
+}
+
+fn run_file(path: Handle, check_only: i64) -> i64 {
+  let stream = r6_file_open(path, 0i64)
+  if u64(stream) == 0u64 { return error("runelle2-migrate-core: expected a readable regular file") }
+  let src = read_source(stream)
+  let closed = r6_file_close(stream)
+  if closed != 0i64 && u64(src) != 0u64 {
+    r6_free(src)
+    return error("runelle2-migrate-core: cannot close input file")
+  }
+  if u64(src) == 0u64 { return error("runelle2-migrate-core: read failed or input over 16 MiB") }
+  if valid_utf8(src) == 0i64 {
+    r6_free(src)
+    return error("runelle2-migrate-core: invalid UTF-8")
+  }
+  let out = migrate(src)
+  let mut status = 0i64
+  if check_only != 0i64 {
+    if r6_str_eq(src, out) == 0i64 { status = 1i64 }
+  } else {
+    r6_write_handle(out)
+  }
+  r6_free(out)
+  r6_free(src)
+  return status
+}
+
+fn run_cli() -> i64 {
+  let argc = r6_argc()
+  let mut file = 0i64
+  let mut check_only = 0i64
+  let mut i = 1i64
+  while i < argc {
+    let arg = r6_argv(i)
+    if same(arg, "--help") != 0i64 || same(arg, "-h") != 0i64 {
+      r6_free(arg)
+      let usage: Handle = "Usage: runelle2-migrate-core [--to-stage6] [--no-review-comments] [--check] FILE\nPreview one UTF-8 source file (up to 16 MiB) on stdout. Review notes go to stderr. --check exits 1 for changes."
+      r6_print_str(usage)
+      r6_free(usage)
+      return 0i64
+    }
+    if same(arg, "--version") != 0i64 {
+      r6_free(arg)
+      let version: Handle = "runelle2-migrate-core 2.0.0-stage6"
+      r6_print_str(version)
+      r6_free(version)
+      return 0i64
+    }
+    if same(arg, "--check") != 0i64 {
+      check_only = 1i64
+    } else if same(arg, "--to-stage6") == 0i64 && same(arg, "--no-review-comments") == 0i64 {
+      if peek(arg, 0u64) == 45i64 || file != 0i64 {
+        r6_free(arg)
+        return error("runelle2-migrate-core: unsupported option or extra input, see --help")
+      }
+      file = i
+    }
+    r6_free(arg)
+    i = i + 1i64
+  }
+  if file == 0i64 { return error("runelle2-migrate-core: expected one input file") }
+  let path = r6_argv(file)
+  let status = run_file(path, check_only)
+  r6_free(path)
+  return status
+}
+
+fn main() -> i64 {
+  let status = run_cli()
+  geis r6_vheap_live_handles() == 0u64
+  return status
+}

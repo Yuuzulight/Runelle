@@ -1,0 +1,87 @@
+# Stage-6 RTX 5080 correctness check
+
+This fixed fixture tests source lowering for i64 affine arithmetic with a
+`geis` guard and signed division. The checked-in PTX is generated directly
+from score.runelle. From this directory on the compiler host, set RC to
+the compiler built with direct targets and reproduce the exact bytes.
+
+```sh
+set -eu
+tmp=$(mktemp -d)
+"$RC" --target ptx score.runelle -o "$tmp/score.ptx"
+cmp "$tmp/score.ptx" score.ptx
+(cd "$tmp" && sha256sum score.ptx)
+```
+
+Expect SHA-256
+`0202ab68194b0fad0437046a2042f0498649ac786cdceda0f523b0c8cdd8364f`.
+Copy this directory and its sibling file `../gpu-layout.h` together, keeping
+the header one level above the kit. Use a fresh copy for each hardware check. Keep original
+LF bytes for the two pinned inputs. Node 24 prepares fixture.h only after
+checking both digests. It builds 257 independent BigInt reference rows.
+No hardware is involved until the final verifier runs.
+
+## Native Windows x64
+
+On a machine with the NVIDIA RTX 5080 as device 0, a compatible driver,
+CUDA Toolkit 12.8 or newer and an x64 Visual Studio Developer Command
+Prompt, run each command in order. Stop on any error.
+
+```bat
+node prepare.js
+ptxas -arch=sm_120 score.ptx -o score.cubin
+cl /nologo /EHsc /std:c++17 /I"%CUDA_PATH%\include" verify.cpp /link /LIBPATH:"%CUDA_PATH%\lib\x64" cuda.lib
+verify.exe
+```
+
+## Native Linux x64
+
+Same requirements with a supported C++17 compiler and CUDA_HOME set to
+the toolkit directory.
+
+```sh
+set -eu
+node prepare.js
+"$CUDA_HOME/bin/ptxas" -arch=sm_120 score.ptx -o score.cubin
+g++ -std=c++17 -I"$CUDA_HOME/include" verify.cpp -lcuda -o verify
+./verify
+```
+
+The assembler step checks the syntax independently. The verifier uses the
+driver JIT on the pinned PTX embedded in fixture.h. It loads no caller-supplied
+code or data. Run only in a trusted build directory. Record compiler commit,
+PTX digest, driver and toolkit versions, device name, exit status and output.
+Require the final PASS and exit 0. The six launches cover active counts
+0, 1, 127, 128, 129 and 257 with three 128-thread blocks. Every output and
+all unused slots are checked. Missing hardware, compilation failures and
+mismatches leave hardware qualification outstanding.
+
+The ABI takes two distinct aligned device pointers followed by a u32 row
+count. Use only a one-dimensional launch. Each input row is four i64 words
+in declaration order. Each output row holds the i64 result and status.
+Status 0 indicates success, 2 indicates a failed guard and 3 indicates
+arithmetic failure. Faults write zero for the result. The caller owns
+buffer sizing and lifetime. The verifier queries the CUDA allocation
+base, size and buffer ID before transfer. It requires distinct dedicated
+allocations and 8-byte aligned whole rows. The shared validator accepts
+1–16 input words per row, two output words and 0–4,294,967,295 active
+rows within both nonempty bindings. This fixture fixes arity at four and
+checks 0–257 active rows against 257 input and 384 output slots. This is a correctness check without timings.
+
+## Optional floating-point checks
+
+Use a separate clean directory for each of `f32` and `f64`. Repeat the
+procedure above with the corresponding source and PTX filenames. Replace
+`node prepare.js` with `node prepare-float.js f32` or
+`node prepare-float.js f64` and recompile verify.cpp against the new
+fixture.h each time. The preparation script verifies the respective file
+digests and writes 257 rows. Retain the device and pass records separately.
+
+Each row computes `((x * scale + bias) - x) / divisor`. Four 64-bit
+words hold the IEEE bit patterns. For f32 the low half contains the bits
+and the upper half is ignored on input and zeroed on output. Each
+arithmetic instruction rounds to nearest, ties to even. Stage-6 floating
+division by zero is nontrapping. The result word follows IEEE arithmetic
+and the status word stays zero. Checks include signed zero, subnormals,
+tie rounding, overflow, division by negative zero and a case that detects
+contraction of the product and sum. No NaN payload comparison is assumed.

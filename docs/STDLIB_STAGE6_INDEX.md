@@ -185,6 +185,27 @@ node --test tests/stage6-stdlib-catalog.test.js
 | `obj_inspect.runelle` | `s6_obj_inspect` | `struct ObjSummary`, `obj_{detect_format,arch_id,section_count,inspect_summary}`, `rmi_extract_hash` | Zero-copy ELF64, PE/COFF, Mach-O 64, Wasm & `RMI1` binary inspector |
 | `grimoire.runelle` | `s6_grimoire` | Spell-syntax `ManaBudget`, `AuditCircle` foundations, `Omen` results & `ward` guards | Signature Fate-inspired Spell-dialect (`art`/`bind`/`form`/`element`/`foundation`/`channel`/`anchor`/`ward`/`grant`) standard helpers |
 
+### GPU emitter launch requirements
+
+`s6_gpu_emit` returns shader source strings. The caller owns compilation, device
+limits, buffer sizes, launch geometry and synchronization. Padded indices and
+linear element offsets must fit in `u32`.
+
+- PTX `dot_f32` takes two arrays of `n` floats and a separate partial output array.
+  Use a one-dimensional grid of one-dimensional blocks, 1–256 threads per block.
+  Allocate one float per block. Each block reduces its products in a fixed binary
+  tree, counting lanes past `n` as zero. Combine those partial sums to obtain the
+  full dot product. Wider blocks exit without writing a result.
+- WGSL `gemm` uses row-major `A[m,k]`, `B[k,n]` and `C[m,n]`. Dispatch one
+  workgroup per output tile, rounding up on each axis (x covers columns).
+  Partial tiles zero-fill missing inputs before the workgroup barrier.
+  Choose a tile size whose square fits the device's workgroup limit.
+
+`node --test tests/stage6-backends-emit.test.js` runs the native emitter, checks
+the WGSL guards and simulates the emitted PTX reduction rounds on CPU. Shader
+assembly, validation by a device toolchain and GPU execution remain separate
+qualification steps.
+
 ---
 
 ## 11. Observability, Distributed Systems & Verification

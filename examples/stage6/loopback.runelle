@@ -1,0 +1,179 @@
+// Fixed-wire local protocol examples, exercised by tests/stage6-loopback.py.
+program
+import s6_ws
+import s6_crypto
+
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_get8(h: Handle, i: u64) -> i64
+extern fn r6_set8(h: Handle, i: u64, v: i64) -> i64
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_random_bytes(n: i64) -> Handle
+extern fn r6_ws_accept_key(key: Handle) -> Handle
+extern fn r6_tcp_connect(host: Handle, port: i64) -> Handle
+extern fn r6_tcp_send(sock: Handle, data: Handle) -> i64
+extern fn r6_tcp_recv(sock: Handle, size: i64) -> Handle
+extern fn r6_net_poll(sock: Handle, events: i64, ms: i64) -> i64
+extern fn r6_net_close(sock: Handle) -> i64
+extern fn r6_tls_connect(host: Handle, port: i64) -> Handle
+extern fn r6_tls_write(sock: Handle, data: Handle) -> i64
+extern fn r6_tls_read(sock: Handle, size: i64) -> Handle
+extern fn r6_tls_close(sock: Handle) -> i64
+extern fn r6_str_concat(a: Handle, b: Handle) -> Handle
+extern fn r6_print_i64(i: i64) -> i64
+
+// Consume both inputs.
+fn join_bytes(a: Handle, b: Handle) -> Handle {
+  let c = r6_str_concat(a,b)
+  r6_free(a)
+  r6_free(b)
+  return c
+}
+
+fn transmit(sock: Handle, secure: Bool, wire: Handle) -> Bool {
+  let n = i64(r6_len(wire))
+  let sent = if secure { r6_tls_write(sock,wire) } else { r6_tcp_send(sock,wire) }
+  r6_free(wire)
+  return sent == n
+}
+
+fn receive(sock: Handle, secure: Bool, n: i64) -> Handle {
+  if secure { return r6_tls_read(sock,n) }
+  if r6_net_poll(sock,1,2000) <= 0 { return Handle(0u64) }
+  return r6_tcp_recv(sock,n)
+}
+
+// Compare exactly one bounded message, even across short reads.
+fn matches(sock: Handle, secure: Bool, expected: Handle) -> Bool {
+  let n = r6_len(expected)
+  let mut offset: u64 = 0u64
+  let mut ok: Bool = true
+  while ok && offset < n {
+    let data = receive(sock,secure,i64(n-offset))
+    if u64(data) == 0u64 { ok = false } else {
+      if r6_len(data) == 0u64 { ok = false }
+      let mut i: u64 = 0u64
+      while i < r6_len(data) {
+        if r6_get8(data,i) != r6_get8(expected,offset+i) { ok = false }
+        i = i + 1u64
+      }
+      offset = offset + i
+      r6_free(data)
+    }
+  }
+  r6_free(expected)
+  return ok
+}
+
+fn send_frame(sock: Handle, opcode: i64, payload: Handle) -> Bool {
+  let random = r6_random_bytes(4)
+  if u64(random) == 0u64 {
+    r6_free(payload)
+    return false
+  }
+  let mut mask: u64 = 0u64
+  let mut i: u64 = 0u64
+  while i < 4u64 {
+    mask = mask * 256u64 + u64(r6_get8(random,i))
+    i = i + 1u64
+  }
+  r6_free(random)
+  let frame = ws_encode_frame(opcode,1,1,mask,payload)
+  r6_free(payload)
+  return transmit(sock,false,frame)
+}
+
+fn websocket(sock: Handle, request: Handle) -> Bool {
+  let nonce = r6_random_bytes(16)
+  if u64(nonce) == 0u64 {
+    r6_free(request)
+    return false
+  }
+  let key = base64_encode(nonce)
+  r6_free(nonce)
+  let proof = r6_ws_accept_key(key)
+  if u64(proof) == 0u64 {
+    r6_free(key)
+    r6_free(request)
+    return false
+  }
+  let fields = join_bytes(request,"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ")
+  let wire = join_bytes(join_bytes(fields,key),"\r\n\r\n")
+  let response = join_bytes(join_bytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ",proof),"\r\n\r\n")
+  if !transmit(sock,false,wire) {
+    r6_free(response)
+    return false
+  }
+  if !matches(sock,false,response) { return false }
+  if !send_frame(sock,1,"OK") { return false }
+  let reply = r6_alloc(4u64)
+  r6_set8(reply,0u64,129)
+  r6_set8(reply,1u64,2)
+  r6_set8(reply,2u64,79)
+  r6_set8(reply,3u64,75)
+  if !matches(sock,false,reply) { return false }
+  if !send_frame(sock,8,r6_alloc(0u64)) { return false }
+  let bye = r6_alloc(2u64)
+  r6_set8(bye,0u64,136)
+  r6_set8(bye,1u64,0)
+  return matches(sock,false,bye)
+}
+
+fn exchange(sock: Handle, secure: Bool, ws: Bool, digits: Handle) -> Bool {
+  let request = join_bytes("GET / HTTP/1.1\r\nHost: 127.0.0.1:",digits)
+  if ws { return websocket(sock,request) }
+  if !transmit(sock,secure,join_bytes(request,"\r\nConnection: close\r\n\r\n")) { return false }
+  return matches(sock,secure,"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+}
+
+fn port_number(digits: Handle) -> i64 {
+  if r6_len(digits) > 5u64 { return 0 }
+  let mut port: i64 = 0
+  let mut i: u64 = 0u64
+  while i < r6_len(digits) {
+    let b = r6_get8(digits,i)
+    if b < 48 || b > 57 { return 0 }
+    port = port * 10 + b - 48
+    i = i + 1u64
+  }
+  return port
+}
+
+fn main() -> i64 {
+  if r6_argc() != 3 { return 1 }
+  let arg = r6_argv(1)
+  let mode = if r6_len(arg) == 1u64 { r6_get8(arg,0u64) } else { 0 }
+  r6_free(arg)
+  if mode != 104 && mode != 115 && mode != 119 { return 1 }
+  let secure = mode == 115
+  let digits = r6_argv(2)
+  let port = port_number(digits)
+  if port < 1 || port > 65535 {
+    r6_free(digits)
+    return 1
+  }
+  let host: Handle = "127.0.0.1"
+  let sock = if secure { r6_tls_connect(host,port) } else { r6_tcp_connect(host,port) }
+  r6_free(host)
+  if u64(sock) == 0u64 {
+    r6_free(digits)
+    return 2
+  }
+  let ok = exchange(sock,secure,mode == 119,digits)
+  let mut clean: Bool = false
+  if ok {
+    let tail = receive(sock,secure,1)
+    if u64(tail) != 0u64 {
+      clean = r6_len(tail) == 0u64
+      r6_free(tail)
+    }
+  }
+  let closed = if secure { r6_tls_close(sock) } else { r6_net_close(sock) }
+  if r6_vheap_live_handles() != 0u64 { return 4 }
+  if !ok || !clean || closed != 0 { return 3 }
+  if mode == 119 { r6_print_i64(101) } else { r6_print_i64(200) }
+  return 0
+}

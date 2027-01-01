@@ -1,0 +1,29 @@
+// All exits from the tether unpin before freeing the allocation.
+program
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+enum Read { Ok(i64), Err(i64) }
+
+fn validate(b: i64) -> Read {
+  if b == 0 { return Read::Err(17) }
+  return Read::Ok(b)
+}
+
+fn visit(b: i64) -> Read {
+  let buf = r6_alloc(1u64)
+  defer r6_free(buf)
+  tether buf as p, n {
+    let v = validate(b)?
+    return Read::Ok(v + i64(n))
+  }
+  return Read::Err(99)
+}
+
+fn main() -> i64 {
+  let ok = match visit(5) { Read::Ok(v) => v, Read::Err(e) => -e }
+  let err = match visit(0) { Read::Ok(v) => v, Read::Err(e) => -e }
+  geis ok == 6 && err == -17
+  geis r6_vheap_live_handles() == 0u64
+  return 0
+}

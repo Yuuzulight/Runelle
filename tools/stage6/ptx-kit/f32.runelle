@@ -1,0 +1,1 @@
+export fn residual(x:f32, scale:f32, bias:f32, divisor:f32) -> f32 { return ((x * scale + bias) - x) / divisor }

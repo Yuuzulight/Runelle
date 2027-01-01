@@ -39,10 +39,21 @@ To connect the VS Code extension client to `tools/lsp/runelle-lsp.js`:
 2. Open the Runelle repository in VS Code and launch an Extension Development Host (`F5`), or symlink `editors/vscode` into `~/.vscode/extensions/runelle-vscode`.
 3. Open any `.runelle` file (for example `examples/system/geis-invoke.runelle`, `examples/system/hero.runelle`, `stdlib/json.runelle`, or `stdlib/math.runelle`).
 
+### Native Stage-6 server on Linux x64
+
+[Install the developer tools](../../tools/stage6/NATIVE.md) and set
+`runelle.lsp.nativeBinaryPath` in your user settings to the absolute path
+of the installed `bin/runelle2-lsp`. Restart the client. The extension
+launches the executable over stdio and still uses the VS Code language
+client bridge. Leave the setting empty to retain the hosted server.
+The native server uses open documents only. The feature list below
+describes the hosted server.
+
 ## Extension Settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
+| `runelle.lsp.nativeBinaryPath` | `""` | Explicit stdio executable for native mode. |
 | `runelle.lsp.nodePath` | `"node"` | Node.js binary used to launch the server. |
 | `runelle.lsp.serverPath` | `"tools/lsp/runelle-lsp.js"` | Path to the stdio server (use `tools/lsp/bin.js` for the minimal offline server). |
 | `runelle.lsp.delimiterHints` | `true` | Emit non-destructive delimiter hints on syntax errors. |

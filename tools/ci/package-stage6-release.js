@@ -615,6 +615,15 @@ function stageReleaseBundle(opts) {
     // Auto-discover tools/stage6/** (if present)
     collectDirRecursive(TOOLS_S6_DIR, 'tools/stage6', entries, rel => !shouldSkipToolFile(rel));
 
+    // Explicit consumer sources only. No build outputs or vendored SDL.
+    const scope = 'examples/stage6/scope/';
+    for (const rel of ['experiments/sdl2.h', 'experiments/SDL2.md',
+      ...['build.sh', 'README.md', 'signal.runelle', 'export.runelle', 'monitor.runelle',
+        'dummy.c'].map(name => scope + name)]) {
+      entries.push({path: rel, data: fs.readFileSync(path.join(REPO_ROOT, rel)),
+        mode: rel.endsWith('.sh') ? 0o755 : 0o644});
+    }
+
     // Deduplicate and sort strictly by POSIX path
     const byPath = new Map();
     for (const e of entries) byPath.set(e.path, e);

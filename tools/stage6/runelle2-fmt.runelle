@@ -191,6 +191,8 @@ fn format_source(src: Handle) -> Handle {
 
   let out: Handle = buf_new(n + 64u64)
   let mut indent: i64 = 0i64
+  let mut in_string: i64 = 0i64
+  let mut malformed: i64 = 0i64
   let mut in_block_comment: i64 = 0i64
   let mut pending_blanks: u64 = 0u64
   let mut emitted_any: i64 = 0i64
@@ -219,7 +221,11 @@ fn format_source(src: Handle) -> Handle {
       trim_start = trim_start + 1u64
     }
 
-    if trim_start == trim_end {
+    // rc6 accepts literal newlines inside strings. Do not reindent,
+    // trim whitespace or normalize CRLF within the quoted byte sequence.
+    let continuation: i64 = in_string
+    if continuation != 0i64 { trim_start = line_start }
+    if trim_start == trim_end && continuation == 0i64 {
       // Blank line: defer until next non-empty line (drops leading & trailing blanks)
       if emitted_any != 0i64 {
         pending_blanks = pending_blanks + 1u64
@@ -243,17 +249,19 @@ fn format_source(src: Handle) -> Handle {
 
       let mut line_indent: i64 = indent - leading_close
       if line_indent < 0i64 { line_indent = 0i64 }
-      buf_push_spaces(out, u64(line_indent) * 4u64)
-      buf_push_slice(out, src, trim_start, trim_end - trim_start)
-      buf_push_byte(out, 10i64)
-      emitted_any = 1i64
-
       // Scan braces outside strings, char literals, // comments, and /* */ comments
       let mut net: i64 = 0i64
       let mut i: u64 = trim_start
       while i < trim_end {
         let c: i64 = r6_get8(src, i)
-        if in_block_comment != 0i64 {
+        if in_string != 0i64 {
+          if c == 92i64 && i + 1u64 < trim_end {
+            i = i + 2u64
+          } else {
+            if c == 34i64 { in_string = 0i64 }
+            i = i + 1u64
+          }
+        } else if in_block_comment != 0i64 {
           if c == 42i64 && i + 1u64 < trim_end && r6_get8(src, i + 1u64) == 47i64 {
             in_block_comment = 0i64
             i = i + 2u64
@@ -267,19 +275,8 @@ fn format_source(src: Handle) -> Handle {
           in_block_comment = 1i64
           i = i + 2u64
         } else if c == 34i64 {
-          // Double-quoted string literal
+          in_string = 1i64
           i = i + 1u64
-          while i < trim_end {
-            let sc: i64 = r6_get8(src, i)
-            if sc == 92i64 && i + 1u64 < trim_end {
-              i = i + 2u64
-            } else if sc == 34i64 {
-              i = i + 1u64
-              break
-            } else {
-              i = i + 1u64
-            }
-          }
         } else if c == 39i64 {
           // Single-quoted char/rune literal
           i = i + 1u64
@@ -299,11 +296,18 @@ fn format_source(src: Handle) -> Handle {
           i = i + 1u64
         } else if c == 125i64 {
           net = net - 1i64
+          if indent + net < 0i64 { malformed = 1i64 }
           i = i + 1u64
         } else {
           i = i + 1u64
         }
       }
+
+      if continuation == 0i64 { buf_push_spaces(out, u64(line_indent) * 4u64) }
+      if in_string != 0i64 { trim_end = line_end }
+      buf_push_slice(out, src, trim_start, trim_end - trim_start)
+      buf_push_byte(out, 10i64)
+      emitted_any = 1i64
 
       indent = indent + net
       if indent < 0i64 { indent = 0i64 }
@@ -312,7 +316,12 @@ fn format_source(src: Handle) -> Handle {
     pos = next_pos
   }
 
-  return buf_finish(out)
+  let result: Handle = buf_finish(out)
+  if malformed != 0i64 || indent != 0i64 || in_string != 0i64 || in_block_comment != 0i64 {
+    r6_free(result)
+    return Handle(0u64)
+  }
+  return result
 }
 
 // ----------------------------------------------------------------------------
@@ -530,6 +539,11 @@ fn run_cli() -> i64 {
     file_path = arg1
   }
 
+  if (mode == 0i64 && argc != 2i64) || (mode != 0i64 && argc != 3i64) {
+    eprint_lit("runelle2-fmt: expected exactly one file")
+    r6_free(file_path)
+    return 1i64
+  }
   let src: Handle = r6_file_read(file_path)
   if u64(src) == 0u64 {
     eprint_pair("runelle2-fmt: failed to read file: ", file_path)
@@ -537,16 +551,21 @@ fn run_cli() -> i64 {
     return 1i64
   }
 
-  if mode == 0i64 {
+  if mode == 0i64 || mode == 1i64 {
     let formatted: Handle = format_source(src)
-    r6_write_handle(formatted)
-    r6_free(formatted)
-    r6_free(src)
-    r6_free(file_path)
-    return 0i64
-  }
-  if mode == 1i64 {
-    let formatted: Handle = format_source(src)
+    if u64(formatted) == 0u64 {
+      eprint_pair("runelle2-fmt: unbalanced braces, string or block comment: ", file_path)
+      r6_free(src)
+      r6_free(file_path)
+      return 1i64
+    }
+    if mode == 0i64 {
+      r6_write_handle(formatted)
+      r6_free(formatted)
+      r6_free(src)
+      r6_free(file_path)
+      return 0i64
+    }
     let same: i64 = r6_str_eq(src, formatted)
     r6_free(formatted)
     r6_free(src)

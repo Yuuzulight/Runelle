@@ -1,0 +1,109 @@
+# Stage 6 scoped cleanup and interpolation
+
+## A single scoped buffer owner
+
+[owned.runelle](../examples/stage6/ergonomics/owned.runelle) uses an
+ordinary string literal or a fresh allocation with a `u64` length.
+
+```runelle
+using bytes = "AB" {
+  using copy = r6_alloc(bytes.len()) {
+    for i in 0u64..copy.len() { copy[i] = bytes[i] }
+    return copy[1]
+  }
+}
+```
+
+Declare the runtime functions you use with their exact source signatures.
+The drop always requires `extern fn r6_free(h:Handle)->i64`. Allocation
+and length require `extern fn r6_alloc(n:u64)->Handle` and
+`extern fn r6_len(h:Handle)->u64` respectively. Use a fresh local name.
+`using` is contextual, so calls to a function named `using` still work.
+
+The owner exposes only checked byte projections, byte stores and
+`.len()`. It cannot be passed, copied into a record, captured, rebound,
+cast, explicitly freed, tethered or returned. A byte or length can be
+copied out. This rule applies to the scoped binding only. Ordinary
+Handle locals retain the previous explicit lifetime and alias rules.
+
+Register one release after acquiring each buffer. Inner defers run
+before that buffer drops and earlier defers run afterwards. A failed
+`?` during allocation size evaluation releases only previous owners.
+Loop exits dispose of owners inside the iteration and keep surrounding
+owners live. Fatal process termination never runs these cleanups.
+
+## Cleanup on a lexical exit
+
+[scoped-cleanup.runelle](../examples/stage6/ergonomics/scoped-cleanup.runelle)
+allocates a byte buffer, registers its release, pins it and validates a
+value. An early error from `validate(b)?` releases the pin before freeing
+the buffer. Success uses the same order.
+
+```runelle
+let buf = r6_alloc(1u64)
+defer r6_free(buf)
+tether buf as p, n {
+  let value = validate(b)?
+  return Read::Ok(value + i64(n))
+}
+```
+
+* `defer cleanup(value)` evaluates the argument once when control reaches
+  the statement. Registration occurs after successful argument evaluation.
+  Reassigning a local later leaves this saved value unchanged. A copied
+  Handle refers to the same allocation. Release it once and avoid returning
+  it or using it after the block. The compiler does not infer ownership.
+* Use a named, directly declared function taking one exact-type `i32`,
+  `i64`, `u64`, `Bool` or `Handle` parameter, or a source-defined
+  nullary function such as `defer done()`. The return type must be
+  `i64` (discarded) or omitted. An imported flattened RMI signature,
+  an indirect call, a block and a multi-argument call are unsupported.
+  Existing functions named `defer` can still be called as `defer(x)`.
+* Cleanup runs in reverse registration order, interleaved with lexical
+  tether exits and service restoration. A normal exit ends the current
+  block. A loop exit via `break` or `continue` ends only scopes inside
+  the nearest loop. Each iteration registers fresh values. An explicit
+  return evaluates its value first. A propagated enum error via `?` also
+  exits the function, running all active cleanups.
+* Fatal traps such as a failed contract, out-of-bounds access or checked
+  overflow terminate the process. They do not unwind. A trap during
+  cleanup terminates it too. Use a returned enum for recoverable errors.
+* At most 768 cleanup entries may be active, including pins and individual
+  service overrides. Each exit emits its own cleanup sequence within the
+  existing IR, register and 4,096-call limits. Explicit cleanup disables
+  automatic region conversion for that function.
+
+## Interpolating local values
+
+[interpolation.runelle](../examples/stage6/ergonomics/interpolation.runelle)
+formats `f"{{queue}} items={count} ready={ready}"`. The `f` must touch the
+opening quote. Ordinary literals retain their bytes, including braces.
+Use doubled braces for literal braces in a formatted string.
+
+The template accepts up to eight substitutions of local names, including parameters, in
+left-to-right order. Values render in decimal for `i32`, `i64`, `u64`
+or as `true` and `false` for `Bool`. Bind computed expressions to locals
+first. Invalid names, unpaired braces, unsupported types and templates
+over 4,096 decoded bytes fail at compile time. The closure capture scanner
+uses the same decoded hole parser as the emitter. For example,
+`let show = || -> str { f"count={count} {{units}}" }` captures the
+current value of `count` directly. Ordinary strings and doubled braces
+create no captures. Each occurrence uses a substitution slot, even when
+several holes refer to one captured value.
+
+Link the matching Stage 6 vheap runtime. Its private format helpers consume
+the hidden literal handle and return one owned string. Templates with
+zero through four substitutions keep the existing `r6_fmt4` call. Five
+through eight use `r6_fmt8` and require the updated runtime. No format bytes
+are treated as a C format string. Release the returned handle like any
+other string, for example with `defer r6_free(line)`.
+
+## Reproduce
+
+On Linux x64 run `node --test tests/stage6c-lang-parity.test.js` from the
+repository root. This builds the compiler from source, compares rc6_2.o
+with rc6_3.o, exercises all six passes and checks repeated emission on
+four targets. The foreign object checks are static. To run just the
+scope cases use `node tests/stage6-cleanup.js <rc6_3> <runtime.o>`.
+
+Run `node tests/stage6-format.js <rc6_3> <runtime.o>` to check the eight-slot limits, captured values and malformed templates.

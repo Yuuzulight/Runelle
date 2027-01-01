@@ -228,6 +228,8 @@ General-purpose cross-platform linkers (PE/COFF + PDB on Windows, Mach-O + `dyld
 
 ---
 
+See [direct Stage-6 compute targets](STAGE6_DIRECT_TARGETS.md) for the separate wasm32, spirv and ptx compiler flags and their supported subsets.
+
 ## Pure Stage-6c Self-Hosting (`rc6_stage0 -> rc6_1 -> rc6_2 === rc6_3`)
 
 `bootstrap/linux/x64/stage6/runellec6-selfhost.runelle` is written **100% in pure Stage-6b Runelle** (so the frozen Stage-6a/b seed `runellec6-ssa.runelle` compiles it) and links **only** with `runtime-stage6-vheap.o` and `libc.so.6`:

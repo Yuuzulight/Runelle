@@ -154,7 +154,9 @@ test('Runelle 2.0 Stage-6 showcase examples, native benchmark suite & developer 
 
     await t.test('1. All 6 examples/stage6/*.runelle compile, link cleanly (libc.so.6 only, GNU_STACK RW), run deterministically with 0 leaks', () => {
       const actualFiles = fs.readdirSync(EXAMPLES_DIR).filter((f) => f.endsWith('.runelle')).sort();
-      assert.deepEqual(actualFiles, EXPECTED_EXAMPLES, 'examples/stage6 should contain all 6 showcase programs');
+      // The loopback client needs ws/crypto RMIs and its own TLS fixture.
+      assert.deepEqual(actualFiles, [...EXPECTED_EXAMPLES, 'loopback.runelle'].sort(),
+        'expected the six standalone showcases and the loopback client');
 
       const outputs = new Map();
       for (const file of EXPECTED_EXAMPLES) {

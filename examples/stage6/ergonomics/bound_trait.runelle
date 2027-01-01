@@ -1,0 +1,29 @@
+// One erased method value. The receiver is copied, never borrowed.
+program
+struct Offset { base: i64 }
+struct Scale { factor: i64 }
+trait Apply { fn eval(self, x: i64) -> i64 }
+impl Apply for Offset {
+  fn eval(self, x: i64) -> i64 { return self.base + x }
+}
+grant Apply for Scale {
+  fn eval(self, x: i64) -> i64 { return self.factor * x }
+}
+extern fn r6_print_i64(x: i64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+fn select(scale: bool, n: i64) -> Fn(i64) -> i64 {
+  return if scale {
+    Apply::eval.bound(Scale { factor: n })
+  } else {
+    Apply::eval.bound(Offset { base: n })
+  }
+}
+fn invoke(f: Fn(i64) -> i64, x: i64) -> i64 { return f(x) }
+fn main() -> i64 {
+  let a = select(false, 7i64)
+  let b = select(true, 7i64)
+  r6_print_i64(invoke(a, 6i64))
+  r6_print_i64(invoke(b, 6i64))
+  geis r6_vheap_live_handles() == 0u64
+  return 0i64
+}

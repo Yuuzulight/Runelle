@@ -1,0 +1,20 @@
+program
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_file_exists(path: str) -> i64
+extern fn r6_set8(h: Handle, i: u64, v: i64) -> i64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_print_u64(v: u64) -> i64
+
+fn main() -> i64 {
+  let name: Handle = r6_argv(1i64)
+  r6_print_i64(r6_file_exists(name))
+  // Both the full name and its prefix exist. A truncated OS string would
+  // incorrectly accept the prefix instead of rejecting this embedded NUL.
+  r6_set8(name, 64u64, 0i64)
+  r6_print_i64(r6_file_exists(name))
+  r6_free(name)
+  r6_print_u64(r6_vheap_live_handles())
+  return 0i64
+}

@@ -1,0 +1,66 @@
+name: Stage-6 native C ABI
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/stage6-cdylib.yml'
+      - 'bootstrap/linux/x64/stage6/**'
+      - 'tools/stage6/cdylib-*'
+      - 'tools/stage6/runelle2-cli.runelle'
+      - 'tests/stage6-cli-incremental.test.js'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage6-cdylib-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node tools/stage6/cdylib-host.cjs generate artifacts/cdylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage6-cdylib-${{ github.event.pull_request.head.sha || github.sha }}
+          path: artifacts/cdylib/
+          if-no-files-found: error
+          retention-days: 2
+  native:
+    needs: generate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x64-elf }
+          - { os: ubuntu-24.04-arm, target: arm64-elf }
+          - { os: macos-15, target: arm64-macho }
+          - { os: windows-2022, target: win64-coff }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage6-cdylib-${{ github.event.pull_request.head.sha || github.sha }}
+          path: artifacts/cdylib
+      - run: node tools/stage6/cdylib-host.cjs verify artifacts/cdylib ${{ matrix.target }}

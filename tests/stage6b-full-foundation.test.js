@@ -593,6 +593,68 @@ fn main() -> i64 {
       assert.equal(trapRes.status, 2, `unhandled service must exit 2, got ${trapRes.status}`);
     });
 
+    await t.test('Loop leaf inlining keeps traps, argument effects and non-leaf fallbacks', () => {
+      const src = path.join(tmp, 'loop-leaf.runelle');
+      const obj = path.join(tmp, 'loop-leaf.o');
+      fs.writeFileSync(src, `program
+extern fn r6_argc() -> i64
+extern fn r6_print_i64(x:i64) -> i64
+fn product(x:i64,y:i64)->i64 { return x * y }
+fn difference(x:i64,y:i64)->i64 { return x - y }
+fn sum(x:i64,y:i64)->i64 { return x + y }
+fn trace(x:i64,y:i64)->i64 { r6_print_i64(x) return x + y }
+export fn hot(x:i64,y:i64,n:i64)->i64 {
+  let mut acc = x
+  let mut i = 0
+  while i < n { acc = product(acc,y) i = i + 1 }
+  return acc
+}
+export fn cold(x:i64,y:i64)->i64 { return product(x,y) }
+export fn effects(n:i64)->i64 {
+  let mut i = 0
+  let mut acc = 0
+  while i < n {
+    acc = sum(acc,difference(trace(i,7),trace(i+1,3)))
+    i = i + 1
+  }
+  return acc
+}
+fn main()->i64 {
+  let mode = r6_argc()
+  let max = 9223372036854775807i64
+  if mode == 2 { return hot(max,2,1) }
+  if mode == 3 {
+    let mut i = 0
+    while i < 1 { sum(max,1) i = i + 1 }
+    return 1
+  }
+  if mode == 4 { return hot(0 - max - 1,0 - 1,1) }
+  r6_print_i64(hot(max,2,0))
+  r6_print_i64(hot(3,0 - 2,5))
+  r6_print_i64(cold(7,9))
+  r6_print_i64(effects(2))
+  return 0
+}
+`);
+      runRc6(rc6_3, [src, '-o', obj]);
+      const disasm = symbol => execFileSync('objdump', ['-d', '--disassemble=' + symbol, obj],
+        { encoding: 'utf8', env: CLEAN_ENV, timeout: 15000 });
+      const hot = disasm('hot');
+      assert.match(hot, /\bimul\b[^\n]*\n[^\n]*\bjo\b/);
+      assert.doesNotMatch(hot, /\bcallq?\b/);
+      assert.match(disasm('cold'), /\bcallq?\b/);
+      assert.equal((disasm('effects').match(/\bcallq?\b/g) || []).length, 2);
+      const exe = linkExe([rt6Obj, obj], path.join(tmp, 'loop-leaf'));
+      const result = runExe(exe);
+      assert.equal(result.status, 0);
+      assert.deepEqual(result.stdout.toString().trim().split('\n'),
+        ['9223372036854775807', '-96', '63', '0', '1', '1', '2', '6']);
+      for (const count of [1, 2, 3]) {
+        const trap = spawnSync(exe, Array(count).fill('x'), { env: CLEAN_ENV, timeout: 15000 });
+        assert.equal(trap.status, 3);
+      }
+    });
+
     await t.test('5. Multi-target cross-OS backends: win64-coff, arm64-elf & arm64-macho (identical .text words)', () => {
       const src = path.join(tmp, 'xtarget.runelle');
       const coffObj = path.join(tmp, 'xtarget_w64.obj');

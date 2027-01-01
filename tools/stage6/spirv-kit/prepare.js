@@ -1,0 +1,43 @@
+'use strict';
+// Embed only this reviewed source's exact, validated SPIR-V. No runtime shader path.
+const {execFileSync}=require('node:child_process');
+const {createHash}=require('node:crypto');
+const {writeFileSync}=require('node:fs');
+const {join}=require('node:path');
+const assert=require('node:assert/strict');
+const mode=process.argv[3];
+assert(process.argv.length===3 || (process.argv.length===4 && ['--loop','--f32','--f64'].includes(mode)),
+  'Usage: node prepare.js /path/to/direct-compiler [--loop|--f32|--f64]');
+const name=mode?mode.slice(2):'score';
+const source=join(__dirname,name==='score'?'../ptx-kit/score.runelle':name+'.runelle');
+const bytes=execFileSync(process.argv[2],[source,'--target','spirv']);
+assert.equal(createHash('sha256').update(bytes).digest('hex'),{
+  f32:'e4a4a203590680a669d051ebd1fa783149ec0b741dc5f11739b29803ba0fa1ba',
+  f64:'ca60bb5f53eb25fecb15eae73db01b85682058428659c8c6af378afde32607c8',
+  loop:'4c52d1dfdb304677ee6ba42388ba38a4b88eeb6fb17b4a763450e380522dce7b',
+  score:'204795b3f5b6c5d394c7e8f185836c0009fc9e9c3fbf4fec33ddb15d1ff669fa'
+}[name]);
+execFileSync('spirv-val',['--target-env','vulkan1.0','-'],{input:bytes});
+let header=name==='loop'?'#define LOOP_CASE 1\n':'';
+if (name.startsWith('f')) {
+  const wasm=execFileSync(process.argv[2],[source,'--target','wasm32']);
+  const {affine}=new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports;
+  const single=name==='f32', round=single?Math.fround:Number, eps=2**(single?-23:-52);
+  const rows=[[1+eps,1.5,-1.5-eps,0],[-2,0.25,1,2],[0,1,-3,7],[2**-60,2**-20,0,0]];
+  for (let i=-32;i<=32;i++) rows.push([i/8,1.25,-7/16,3/32]);
+  const word=v=>{
+    const b=Buffer.alloc(8);
+    if (single) b.writeFloatLE(v); else b.writeDoubleLE(v);
+    return 'UINT64_C(0x'+b.readBigUInt64LE().toString(16)+')';
+  };
+  const answers=rows.map(([x,k,b,c])=>{
+    const y=round(round(round(x*k)+b)-c);
+    assert.equal(word(affine(x,k,b,c)),word(y));
+    return [y,0];
+  });
+  const matrix=(id,data)=>'static const uint64_t '+id+'[]['+data[0].length+']={\n'+
+    data.map(row=>'{'+row.map(word).join(',')+'}').join(',\n')+'\n};\n';
+  header='#define FLOAT_BITS '+name.slice(1)+'\n'+matrix('input',rows)+matrix('expected',answers);
+}
+const words=Array.from({length:bytes.length/4},(_,i)=>'0x'+bytes.readUInt32LE(4*i).toString(16));
+writeFileSync('score.h',header+'static const uint32_t code[] = {\n'+words.join(',\n')+'\n};\n');
