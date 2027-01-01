@@ -61,7 +61,7 @@ def exercise(kit, work, cores, output):
     else:
         tools = work / 'toolchain'
         tools.mkdir()
-        for name in ('cc', 'c++', 'as', 'ld', 'xcrun', 'dsymutil', 'codesign'):
+        for name in ('cc', 'c++', 'as', 'ld', 'false', 'xcrun', 'dsymutil', 'codesign'):
             src = shutil.which(name)
             if src:
                 (tools / name).symlink_to(src)
