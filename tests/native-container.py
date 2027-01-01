@@ -128,9 +128,15 @@ test "$(./build/demo)" = 'Hello from hello!'
         messages = (rpc('initialize', 0) +
                     rpc('textDocument/didOpen', textDocument=dict(doc, text=source)) +
                     rpc('textDocument/definition', 1, textDocument=doc, position=dict(line=2, character=27)) +
-                    rpc('shutdown', 2) + rpc('exit'))
+                    rpc('textDocument/references', 2, textDocument=doc, position=dict(line=1, character=3),
+                        context=dict(includeDeclaration=False)) +
+                    rpc('shutdown', 3) + rpc('exit'))
         raw = subprocess.check_output([*session, 'runelle2-lsp-core', '--stdio'], input=messages, timeout=30)
-        match = protocol['decode'](raw)[1]['result']
+        replies = protocol['decode'](raw)
+        match = replies[1]['result']
+        refs = replies[2]['result']
+        if len(refs) != 1 or refs[0]['uri'] != doc['uri'] or refs[0]['range']['start'] != dict(line=2, character=26):
+            raise ValueError('Runelle server failed reference lookup')
         if match['uri'] != doc['uri'] or match['range']['start'] != dict(line=1, character=3):
             raise ValueError('Runelle server failed definition lookup')
 
