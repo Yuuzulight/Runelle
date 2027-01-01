@@ -63,17 +63,23 @@ async function main() {
     for(const [name,file] of service.keys) fs.writeFileSync(path.join(keys,name+'.pem'),fs.readFileSync(file));
     await ps(`
       $id=[Security.Principal.WindowsIdentity]::GetCurrent().User
-      $acl=[Security.AccessControl.FileSecurity]::new()
-      $acl.SetOwner($id)
-      $acl.SetAccessRuleProtection($true,$false)
-      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl','Allow'))
       foreach ($file in [IO.Directory]::GetFiles($env:DEST)) {
+        # Persist clears the dirty flags. Construct a new descriptor per key.
+        $acl=[Security.AccessControl.FileSecurity]::new()
+        $acl.SetOwner($id)
+        $acl.SetAccessRuleProtection($true,$false)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl','Allow'))
         [IO.File]::SetAccessControl($file,$acl)
+        $actual=[IO.File]::GetAccessControl($file)
+        if (!$actual.GetOwner([Security.Principal.SecurityIdentifier]).Equals($id)) { throw 'key owner' }
       }
     `,{DEST:keys});
     await refuse(invoke('graph-update',{SSL_CERT_FILE:path.resolve('missing')}),/download rejected/);
     assert.equal(service.requests.length,0);
-    const first=await update();
+    const first=await update().catch(err=>{
+      console.error('Requests before refusal',service.requests);
+      throw err;
+    });
     assert.equal(await locked(),first);
     const saved=fs.readFileSync(lock);
     assert.match(saved.toString(),/active math [a-f0-9]{64} 1\.1\.0 /);
@@ -116,9 +122,15 @@ async function main() {
     await unchanged();
     console.log('PASS ambiguous ACL, hard link, root and nested reparse refusals');
     const pending=exec(companion,args('graph-update'),{env,timeout:15000});
-    kill=()=>pending.child.kill();
+    let contender;
+    kill=()=>{
+      contender=require('node:child_process').spawnSync(companion,args('graph-locked'),{env,timeout:6000});
+      pending.child.kill();
+    };
     await assert.rejects(pending);
     assert.equal(kill,null);
+    assert.equal(contender.status,1);
+    assert.match(contender.stderr.toString(),/store open failed/);
     await unchanged();
     await protect(base,'ReadAndExecute');
     await refuse(update(),/cannot create store directory|cannot create graph/);
