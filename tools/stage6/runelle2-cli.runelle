@@ -819,9 +819,9 @@ fn compute_hint(t: Handle) -> i64 {
   if eq_lit(t,"wasm32") != 0i64 {
     eprint_lit("wasm32 requires import-free scalar code with bounded ptr operations and no heap")
   } else if eq_lit(t,"ptx") != 0i64 {
-    eprint_lit("ptx requires one homogeneous export with 1-16 i64 or straight-line f32/f64 arguments")
+    eprint_lit("ptx requires one export with 1-16 arguments, i64 or straight-line floats with explicit casts")
   } else {
-    eprint_lit("spirv requires one homogeneous export with 1-16 arguments and structured i64 or straight-line float add/sub/mul")
+    eprint_lit("spirv requires one export with 1-16 arguments, structured i64 or float add/sub/mul with explicit widening only")
   }
   return 0i64
 }
