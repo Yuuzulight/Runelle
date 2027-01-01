@@ -23,10 +23,45 @@ function check(src,expected,flags=[]) {
   assert.doesNotMatch(execFileSync('objdump',['-d',f+'.o'],opts),/\b(call|jmp)q?\s+\*/);
   execFileSync('cc',['-no-pie',f+'.o',runtime,'-Wl,-z,noexecstack','-o',f],opts);
   const r = spawnSync(f,[],opts);
-  assert.equal(r.status,expected===3 ? 3 : 0,src+'\n'+r.stderr);
-  assert.equal(r.stdout,expected===3 ? '' : expected,src);
-  if (expected===3) trapped++; else passed++;
+  assert.equal(r.status,typeof expected==='number' ? expected : 0,src+'\n'+r.stderr);
+  assert.equal(r.stdout,typeof expected==='number' ? '' : expected,src);
+  if (typeof expected==='number') trapped++; else passed++;
   return fs.readFileSync(f+'.o');
+}
+// Cover every legal declaration order. Build small modules to stay
+// below the compiler's per-module limits on types and literal bodies.
+function layouts(header, main) {
+  const types = {i:'i64',u:'u64',b:'bool',h:'Handle'};
+  const rows = [];
+  function visit(shape) {
+    if (shape) rows.push(shape);
+    if (shape.length < 5 && !shape.endsWith('h'))
+      for (const k of Object.keys(types)) visit(shape+k);
+  }
+  visit('');
+  assert.equal(rows.length,484);
+  for (let start=0; start<rows.length; start+=20) {
+    let decl='',body='';
+    for (const shape of rows.slice(start,start+20)) {
+      const params=[],args=[],terms=[];
+      let expected=0;
+      for (const [j,k] of [...shape].entries()) {
+        const a='a'+j;
+        params.push(a+':'+types[k]);
+        args.push({i:-(10+j)+'i64',u:(13+j)+'u64',b:j%2?'false':'true',h:'move(raw)'}[k]);
+        const term={i:a,u:'i64('+a+')',b:'(if '+a+' {23} else {33})',h:a+'[x]'}[k];
+        terms.unshift(term+'*'+(j+1));
+        expected+={i:-10-j,u:13+j,b:j%2?33:23,h:65}[k]*(j+1);
+      }
+      const name='make'+shape;
+      decl+='fn '+name+'('+params+')->owned Fn(i64)->i64{return |x:i64|->i64{x+'+terms.join('+')+'}}\n';
+      const moved=shape.endsWith('h');
+      const second=expected+1+(moved?shape.length:0);
+      const test='using f='+name+'('+args+'){geis f(0)=='+expected+' && f(1)=='+second+'}';
+      body+=(moved?'using raw="AB"{'+test+' geis r6_vheap_live_handles()==0u64}':test)+'\n';
+    }
+    for (const flags of [[],['-O0']]) check(header+decl+main(body),'',flags);
+  }
 }
 const pre = `program
 extern fn r6_print_i64(n:i64)->i64
@@ -109,6 +144,69 @@ try {
   check(pre+main(bind(''))+factory);
   check(pre+factory.replace('owned ','')+main(bind('')));
   for (const target of ['ptx','spirv','wasm32']) check(run(bind('')),undefined,['--target',target]);
+  const env = fs.readFileSync(path.join(__dirname,'../examples/stage6/ergonomics/owned_environment.runelle'),'utf8');
+  assert.deepEqual(check(env,'264\n'),check(env.replace(/\b(spell|art|bind|ward)\b/g,
+    x=>({spell:'program',art:'fn',bind:'let',ward:'geis'})[x]),'264\n'));
+  const header = pre + `
+    extern fn r6_free(h:Handle)->i64
+    extern fn r6_len(h:Handle)->u64
+    fn live()->i64{return trace(i64(r6_vheap_live_handles()))}
+  `;
+  layouts(header,main);
+  const read = 'fn read(buf:Handle)->owned Fn(i64)->i64{return |i:i64|->i64{buf[i]}} ';
+  const use = body=>'using raw="AZ" {using f=read(move(raw)) {'+body+'}}';
+  const owned = body=>header+read+main(body);
+  for (const flags of [[],['-O0'],['-g'],['-O0','-g']]) {
+    check(owned('for i in 0..1024 {'+use(`
+      geis f(0)==65 && f(1)==90 && r6_vheap_live_handles()==1u64
+      if i==0 {continue}
+      if i==1023 {break}
+    `)+ ' geis r6_vheap_live_handles()==0u64 }'),'',flags);
+    check(env,'264\n',flags);
+  }
+  check(owned(use('defer live() using other="Z" {using g=read(move(other)){geis g(0)==f(1) defer live()}}')),'2\n1\n');
+  check(owned(use('geis f(0)==65')).replace('buf[i]','using v=borrow(buf){geis v.len()==2u64} buf[i]'),'');
+  check(owned('using raw="AB"{using f=read(move(raw)){} live()}'),'0\n');
+  for (const i of [-1,2]) check(owned(use('trace(f('+i+'))')),2);
+  check(env.replace('calibrate(2,','calibrate(9223372036854775807,'),3);
+  for (const [args,values,body] of [
+    ['a:i64','7','a+i'],['a:bool,b:u64','true,7u64','if a {i64(b)+i} else {0}'],
+    ['a:u64,b:i64,c:bool','3u64,4,true','if c {i64(a)+b+i} else {0}'],
+    ['a:i64,b:i64,c:i64,d:i64','1,2,3,1','a+b+c+d+i']
+  ]) check(pre+'fn sum('+args+')->owned Fn(i64)->i64{return |i:i64|->i64{'+body+'}} '+
+    main('using f=sum('+values+'){geis f(3)==10}'),'');
+  const fallible = header+`
+    enum R{Ok(i64),Err(i64)}
+    fn step(stop:i64,n:i64)->R {trace(n) if n==stop{return R::Err(n)} return R::Ok(n)}
+    fn sample(a:i64,b:i64,data:Handle)->owned Fn(i64)->i64{return |i:i64|->i64{a+b+data[i]}}
+    fn test(stop:i64)->R {
+      defer live()
+      using raw="A" {
+        using f=sample(step(stop,1)?,step(stop,2)?,move(raw)) {
+          defer live()
+          return R::Ok(f(step(stop,3)?-3))
+        }
+      }
+      return R::Err(9)
+    }
+    fn result(i:i64)->i64{return match test(i){R::Ok(n)=>n,R::Err(e)=>-e}}
+  `;
+  for (const [stop,v,log] of [[1,-1,'10'],[2,-2,'120'],[3,-3,'12310'],[0,68,'12310']])
+    check(fallible+main('geis result('+stop+')=='+v),Array.from(log,n=>n+'\n').join(''));
+
+  for (const expr of ['raw','borrow(raw)','move(missing)','move(raw[0])','"x"','move(1)','move(raw),0'])
+    check(owned(use('')).replace('move(raw)',expr));
+  for (const op of ['raw[0]=88','let n=raw[0]','using v=borrow(raw){}','using g=read(move(raw)){}'])
+    for (const body of [use(op),'using raw="AZ"{using f=read(move(raw)){} '+op+'}']) check(owned(body));
+  for (const op of ['buf[i]=0','let x=buf','let g=||->i64{buf[0]}','defer r6_free(buf)',
+    'r6_free(buf)','using x=move(buf){}','let n=u64(buf)','return buf'])
+    check(owned(use('')).replace('buf[i]',op+' buf[i]'));
+  for (const scope of ['using v=borrow(raw){@}','if true {@}','for i in 0..2 {@}','defer live() @'])
+    check(owned('using raw="X"{'+scope.replace('@','using f=read(move(raw)){}')+'}'));
+  check(owned('let raw=1 using f=read(move(raw)){}'));
+  check(header+'struct P{h:Handle} '+read+main('using p=P{h:"X"}{using f=read(move(p)){}}'));
+  for (const args of ['','a:f64','a:Handle,b:Handle','a:Handle,b:bool','a:i64,b:i64,c:i64,d:i64,e:i64,f:i64'])
+    check(header+'fn bad('+args+')->owned Fn(i64)->i64{return |i:i64|->i64{i}} '+main(''));
   console.log({passed,refused,trapped});
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});

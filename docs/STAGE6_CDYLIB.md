@@ -46,7 +46,7 @@ or cleanup failure can leave a staging directory or orphan header.
   writes the result. A null output or safety trap returns 2, an arithmetic trap
   returns 3. Non-null pointer validity is the caller's responsibility.
 * The native compiler validates source types before flattening and emits a private
-  R6C1 descriptor consumed by the CLI. Ordinary RMI1 output is unchanged. The C
+  R6C1 descriptor for scalar modules consumed by the CLI. Ordinary RMI1 output is unchanged. The C
   shim on Linux and macOS catches traps using thread-local `setjmp`/`longjmp`.
   Windows uses ordinary returns through generated frames, with the carry flag
   for private call failure and thread-local status in the shim. This avoids
@@ -54,7 +54,7 @@ or cleanup failure can leave a staging directory or orphan header.
   exported. Callers
   may use separate threads. Asynchronous reentry on the same thread is unsupported.
   Stack exhaustion, signals and bugs in native code are outside this contract.
-* Use closed, trusted source modules. Foreign declarations, indirect calls,
+* Use trusted source modules. Outside the CPair profile below, foreign declarations, indirect calls,
   services, pointer operations, generic exports, aggregate or handle signatures,
   Bool signatures, custom objects, runtime linking and module imports are outside
   this profile. There is no sandbox. Neither the runtime object nor Node.js is
@@ -96,6 +96,73 @@ on Linux x64. Transfer the directory to each corresponding host and run
 revision. Verification checks the host, links and loads a real library, inspects
 exports and runs threaded C calls including nested failures. Object generation
 alone does not establish that a target passed native verification.
+
+## Compiler-checked CPair input and fixed host import
+
+A shared-library module can take one plain record by value and return an
+`i64`. In this experimental profile the name, field names, order, types and
+arity are part of the contract. The module can also declare one trusted,
+statically linked host function with exactly this signature.
+
+```runelle
+module pairdemo
+struct CPair { first: i64, second: i64 }
+extern fn c_pair(p: CPair) -> i64
+export fn combine(p: CPair) -> i64 { return c_pair(p) + p.second }
+```
+
+The native compiler checks the nominal type before lowering. It rejects
+other record names, extra inputs, nested fields, alternate field types,
+record results, scalar substitutes for the import, function pointers and
+other externs. Without `c_pair`, ordinary Linux x64 linking works directly.
+With that declaration, use `--stage-link` and supply the provider at final
+native link. The source names `pair` and `host_pair` are reserved for this
+profile's generated C names. Use the compiler and CLI from the same build.
+
+For a Linux x64 rehearsal, run in a fresh directory with `repo` set to the
+absolute checkout and the matching tools on PATH.
+
+```sh
+kit="$repo/tools/stage6"
+runelle2 build "$kit/cdylib-pair.runelle" --emit-cdylib pairdemo.so --stage-link
+cc -std=c11 -O2 -fPIC -I. -shared -Wl,-z,defs,-z,noexecstack,-z,text,-z,relro,-z,now \
+  pairdemo.so.c pairdemo.so.o "$kit/cdylib-pair-provider.c" -o pairdemo.so
+cc -std=c11 -I. "$kit/cdylib-pair-call.c" ./pairdemo.so -o caller
+c++ -std=c++17 -I. -x c++ "$kit/cdylib-pair-call.c" -x none ./pairdemo.so -o caller-cpp
+./caller
+./caller-cpp
+```
+
+The generated header exposes these declarations and asserts the layout in
+C11 and C++17. The fixture provider checks a particular sequence of calls
+and is intended only for these tests.
+
+```c
+typedef struct { int64_t first; int64_t second; } rn6_pair;
+int64_t rn6_host_pair(rn6_pair value);
+int32_t rn6_combine(rn6_pair a0, int64_t *out);
+```
+
+The record has size 16, alignment 8, and offsets 0 and 8. Use default
+packing. The host C toolchain implements the platform ABI for the
+by-value input. SysV x64 uses two integer registers, AAPCS64 and Darwin
+arm64 use x0 and x1, and Windows x64 passes an indirect copy. In each
+case the generated shim translates the record to two private scalar lanes
+and reassembles the by-value argument for the host import. No application
+code should call the private symbols. The compiler's private R6C2 metadata
+adds a single import-presence byte and encodes CPair as a single parameter
+with wire tag 6. Scalar-only modules retain the R6C1 encoding.
+
+Inputs are copied. Only the caller owns the output slot, which must stay
+writable and aligned through return. A null output fails before invoking
+the host. On a trap the slot is unchanged. Any effects of an already
+completed host call remain. The host must return normally with a valid
+`int64_t`, preserve the platform ABI, and avoid reentry, exceptions across
+the boundary or nonlocal jumps. Do not retain references to argument
+storage. The provider is trusted native code with the process's authority.
+No dynamic function addresses, callbacks, record results, alternate layouts
+or host error channels are available. The native host verification above
+runs both C and C++ consumers for this profile in addition to scalar tests.
 
 ## Optional C records over scalar exports
 

@@ -20,6 +20,7 @@ extern fn r6_alloc(bytes: u64) -> Handle
 extern fn r6_realloc(buf: Handle, bytes: u64) -> Handle
 extern fn r6_free(buf: Handle) -> i64
 extern fn r6_len(buf: Handle) -> u64
+extern fn r6_set8(buf: Handle, off: u64, value: i64) -> i64
 extern fn r6_get8(buf: Handle, off: u64) -> i64
 extern fn r6_copy(dst: Handle, at: u64, src: Handle, off: u64, n: u64) -> i64
 extern fn r6_vheap_live_handles() -> u64
@@ -141,21 +142,59 @@ fn skip_trivia(src: Handle, start: u64) -> u64 {
   return i
 }
 
-fn review(symbol: Handle, suffix: str) -> i64 {
+// Positions are one-based and bounded by the source size plus one.
+fn decimal(value: u64) -> Handle {
+  let mut n = value
+  let mut digits = 1u64
+  while n >= 10u64 {
+    n = n / 10u64
+    digits = digits + 1u64
+  }
+  let result = r6_alloc(digits)
+  n = value
+  while digits > 0u64 {
+    digits = digits - 1u64
+    r6_set8(result, digits, 48i64 + i64(n % 10u64))
+    n = n / 10u64
+  }
+  return result
+}
+
+fn join_owned(a: Handle, b: Handle) -> Handle {
+  let result: Handle = r6_str_concat(a, b)
+  r6_free(a)
+  r6_free(b)
+  return result
+}
+
+fn review(symbol: Handle, line: u64, column: u64, suffix: str) -> i64 {
   let prefix: Handle = "REVIEW ["
   let name: Handle = r6_str_concat(prefix, symbol)
-  let message: Handle = r6_str_concat(name, suffix)
-  r6_eprint_str(message)
   r6_free(prefix)
-  r6_free(name)
+  let start = join_owned(name, "] ")
+  let number = join_owned(decimal(line), ":")
+  let position = join_owned(number, decimal(column))
+  let label = join_owned(join_owned(start, position), " ")
+  let text: Handle = r6_str_concat(symbol, suffix)
   r6_free(suffix)
+  let message = join_owned(label, text)
+  r6_eprint_str(message)
   r6_free(message)
+  return 0i64
+}
+
+fn starts_with(word: Handle, prefix: str) -> i64 {
+  let n = r6_len(prefix)
+  let mut i = 0u64
+  while i < n && peek(word, i) == r6_get8(prefix, i) { i = i + 1u64 }
+  r6_free(prefix)
+  if i == n { return 1i64 }
   return 0i64
 }
 
 // Runtime names follow migrate-v2.js. Changed calling conventions and
 // unknown spellings need human review, even with no inserted comments.
-fn runtime_name(word: Handle) -> Handle {
+fn runtime_name(word: Handle, line: u64, column: u64) -> Handle {
   if same(word, "r4_alloc") != 0i64 { return "r6_alloc" }
   if same(word, "r4_realloc") != 0i64 { return "r6_realloc" }
   if same(word, "r4_free") != 0i64 { return "r6_free" }
@@ -166,19 +205,19 @@ fn runtime_name(word: Handle) -> Handle {
   if same(word, "r4_get32") != 0i64 { return "r6_get32" }
   if same(word, "r4_set32") != 0i64 { return "r6_set32" }
   if same(word, "r4_get") != 0i64 {
-    review(word, "] r4_get -> r6_sget: Stage-4 fixed g_cells was removed; call r6_root_set(r6_alloc(...)) once at startup or migrate to Handle + r6_get64/tether.")
+    review(word, line, column, " -> r6_sget: Stage-4 fixed g_cells was removed; call r6_root_set(r6_alloc(...)) once at startup or migrate to Handle + r6_get64/tether.")
     return "r6_sget"
   }
   if same(word, "r4_put") != 0i64 {
-    review(word, "] r4_put -> r6_sput: Stage-4 fixed g_cells was removed; call r6_root_set(r6_alloc(...)) once at startup or migrate to Handle + r6_set64/tether.")
+    review(word, line, column, " -> r6_sput: Stage-4 fixed g_cells was removed; call r6_root_set(r6_alloc(...)) once at startup or migrate to Handle + r6_set64/tether.")
     return "r6_sput"
   }
   if same(word, "r4_print_h") != 0i64 {
-    review(word, "] r4_print_h -> r6_print_str: appends a trailing newline; switch to r6_write_handle(h) if exact raw bytes without newline are expected.")
+    review(word, line, column, " -> r6_print_str: appends a trailing newline; switch to r6_write_handle(h) if exact raw bytes without newline are expected.")
     return "r6_print_str"
   }
   if same(word, "r4_eprint_h") != 0i64 {
-    review(word, "] r4_eprint_h -> r6_eprint_str: appends a trailing newline to stderr.")
+    review(word, line, column, " -> r6_eprint_str: appends a trailing newline to stderr.")
     return "r6_eprint_str"
   }
   if same(word, "r4_read") != 0i64 { return "r6_read_byte" }
@@ -191,12 +230,12 @@ fn runtime_name(word: Handle) -> Handle {
   if same(word, "r4_file_exists") != 0i64 { return "r6_file_exists" }
   if same(word, "r4_mkdir") != 0i64 { return "r6_mkdir" }
   if same(word, "r4_clock_ms") != 0i64 {
-    review(word, "] r4_clock_ms -> r6_clock_ns: returns monotonic nanoseconds (u64) instead of milliseconds; divide by 1000000u64 if ms is required.")
+    review(word, line, column, " -> r6_clock_ns: returns monotonic nanoseconds (u64) instead of milliseconds; divide by 1000000u64 if ms is required.")
     return "r6_clock_ns"
   }
   if same(word, "r4_sleep_ms") != 0i64 { return "r6_sleep_ms" }
   if same(word, "r4_proc_run") != 0i64 {
-    review(word, "] r4_proc_run -> r6_spawn_wait: takes a single NUL-delimited argv buffer Handle instead of Stage-4 argv arguments.")
+    review(word, line, column, " -> r6_spawn_wait: takes a single NUL-delimited argv buffer Handle instead of Stage-4 argv arguments.")
     return "r6_spawn_wait"
   }
   if same(word, "r4_thread_spawn") != 0i64 { return "r6_thread_spawn" }
@@ -218,15 +257,21 @@ fn runtime_name(word: Handle) -> Handle {
   if same(word, "r4_chan_recv") != 0i64 { return "r6_chan_recv" }
   if same(word, "r4_chan_close") != 0i64 { return "r6_chan_close" }
   if same(word, "r4_chan_free") != 0i64 { return "r6_chan_free" }
-  review(word, "] no automatic replacement, review manually")
+  if same(word, "r4_str_lit") != 0i64 {
+    review(word, line, column, " has no r6_* counterpart: Stage-6 string literals (\"...\") are first-class str/String values natively.")
+  } else if starts_with(word, "r4_f64_") != 0i64 || starts_with(word, "r4_f32_") != 0i64 ||
+            starts_with(word, "r4_f16_") != 0i64 || starts_with(word, "r4_bf16_") != 0i64 {
+    review(word, line, column, ": Stage-6 has native unboxed f64/f32 scalars and v2f64/v4f32 SIMD; replace handle-boxed float calls with native arithmetic.")
+  } else if starts_with(word, "r4_i64_") != 0i64 || starts_with(word, "r4_u64_") != 0i64 {
+    review(word, line, column, ": Stage-6 has native 64-bit i64/u64 scalars; replace handle-boxed 64-bit integer calls with native arithmetic.")
+  } else {
+    review(word, line, column, ": no direct 1:1 r6_* runtime symbol; review manually against runtime-stage6-vheap.c or stdlib/stage6/.")
+  }
   return Handle(0u64)
 }
 
 fn replacement(src: Handle, end: u64, word: Handle) -> Handle {
   if same(word, "Int") != 0i64 { return "i64" }
-  if peek(word, 0u64) == 114i64 && peek(word, 1u64) == 52i64 && peek(word, 2u64) == 95i64 {
-    return runtime_name(word)
-  }
   let assignment = same(word, "set")
   if assignment == 0i64 && same(word, "aspect") == 0i64 { return Handle(0u64) }
   let name = skip_trivia(src, end)
@@ -258,6 +303,9 @@ fn migrate(src: Handle) -> Handle {
   let mut gap = 0u64
   let mut i = 0u64
   let mut field = 0i64
+  let mut cursor = 0u64
+  let mut line = 1u64
+  let mut column = 1u64
   while i < n {
     i = skip_trivia(src, i)
     if i >= n { break }
@@ -272,7 +320,26 @@ fn migrate(src: Handle) -> Handle {
       if field == 0i64 && (c == 73i64 || c == 97i64 || c == 115i64 || c == 114i64) {
         let word = r6_alloc(i - start)
         r6_copy(word, 0u64, src, start, i - start)
-        let mapped = replacement(src, i, word)
+        let mut mapped = Handle(0u64)
+        if c == 114i64 && peek(word, 1u64) == 52i64 && peek(word, 2u64) == 95i64 {
+          // Advance once through the original, already validated UTF-8 bytes.
+          // Count UTF-16 units, including protected text and skipped trivia.
+          while cursor < start {
+            let byte = r6_get8(src, cursor)
+            if byte == 10i64 {
+              line = line + 1u64
+              column = 1u64
+            } else if byte >= 240i64 {
+              column = column + 2u64
+            } else if byte < 128i64 || byte >= 192i64 {
+              column = column + 1u64
+            }
+            cursor = cursor + 1u64
+          }
+          mapped = runtime_name(word, line, column)
+        } else {
+          mapped = replacement(src, i, word)
+        }
         r6_free(word)
         if u64(mapped) != 0u64 {
           let size = r6_len(mapped)

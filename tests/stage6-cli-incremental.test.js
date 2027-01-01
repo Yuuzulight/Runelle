@@ -605,6 +605,59 @@ fn main() -> i64 { return f(State::A) }
       assert.deepEqual(sibRun.stdout.trim().split('\n'), ['40', '1', 'sib']);
     });
 
+    await t.test('CPair preserves nominal parameters, refuses ABI drift and requires staged host linking', () => {
+      const dir = fs.mkdtempSync(path.join(tmp,'pair-'));
+      const src = path.join(dir,'pair.runelle');
+      const lib = path.join(dir,'pairdemo.so');
+      const header = path.join(dir,'pairdemo.h');
+      const cmd = ['build', src, '--emit-cdylib', lib];
+      const declaration = 'struct CPair { first:i64, second:i64 }';
+      const host = 'extern fn c_pair(p:CPair) -> i64';
+      const identity = 'export fn first(p:CPair) -> i64 { return p.first }';
+      const write = body => fs.writeFileSync(src, 'module pairs\n'+body+'\n');
+      const reject = (body,stage=true) => {
+        write(body);
+        const result=runCli(stage ? [...cmd,'--stage-link'] : cmd);
+        assert.equal(result.status,1,body+' '+result.stderr);
+        assert.deepEqual(fs.readdirSync(dir),['pair.runelle']);
+      };
+      for (const fields of ['first:i64','second:i64,first:i64','first:i64,other:i64',
+        'first:i64,second:u64','first:i64,second:Handle','first:i64,second:Bool',
+        'first:i64,second:i64,third:i64','first:i64,second:Inner']) {
+        reject('struct Inner { n:i64 } struct CPair { '+fields+' } '+identity);
+      }
+      for (const body of [
+        'export fn bad(p:fn(i64)->i64) -> i64 { return p(1i64) }',
+        'extern fn c_pair(p:fn(i64)->i64) -> i64 '+identity,
+        'export fn bad(p:CPair) -> CPair { return p }',
+        'export fn bad(p:CPair) -> i32 { return 1i32 }',
+        'export fn bad(x:i64,p:CPair) -> i64 { return x }',
+        'export fn bad(p:CPair,x:i64) -> i64 { return x }',
+        'export fn pair(p:CPair) -> i64 { return p.first }',
+        'export fn host_pair(p:CPair) -> i64 { return p.second }',
+        'extern fn arbitrary(p:CPair) -> i64 '+identity,
+        'extern fn c_pair(a:i64,b:i64) -> i64 '+identity,
+        'extern fn c_pair(p:CPair) -> u64 '+identity,
+        host+' '+host+' '+identity,
+        host+' export fn bad() -> i64 { return c_pair(1i64,2i64) }',
+        host+' struct Other { first:i64,second:i64 } fn bad(p:Other) -> i64 { return c_pair(p) } '+identity,
+        host+' export fn bad(p:CPair) -> i64 { return if false { c_pair(p.first,p.second) } else { 1i64 } }',
+      ]) reject(declaration+' '+body);
+      reject(declaration+' '+host+' '+identity,false);
+      write(declaration+' '+identity+' export fn answer() -> i64 { return 42i64 }');
+      const result=runCli(cmd);
+      assert.equal(result.status,0,result.stderr);
+      const api=fs.readFileSync(header,'utf8');
+      assert.match(api,/rn6_first\(rn6_pair a0, int64_t \*out\)/);
+      assert.match(api,/rn6_answer\(int64_t \*out\)/);
+      assert.doesNotMatch(api,/rn6_host_pair/);
+      const caller=path.join(dir,'call.c');
+      const exe=path.join(dir,'call');
+      fs.writeFileSync(caller, '#include "pairdemo.h"\nint main(void) { rn6_pair p={-42,7}; int64_t n=0; return rn6_first(p,&n) || n != -42 || rn6_answer(&n) || n != 42; }\n');
+      execFileSync('cc',['-std=c11','-Wall','-Wextra','-Werror',caller,lib,'-o',exe],{env:CLEAN_ENV});
+      execFileSync(exe,[],{env:CLEAN_ENV});
+    });
+
     await t.test('runelle2 build --emit-cdylib: native SysV calls, private symbols, trapped faults and closed exports', () => {
       const dir = path.join(tmp, 'cdylib with spaces');
       fs.mkdirSync(dir);

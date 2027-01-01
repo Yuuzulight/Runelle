@@ -23,7 +23,9 @@ and length require `extern fn r6_alloc(n:u64)->Handle` and
 The owner exposes only checked byte projections, byte stores and
 `.len()`. It cannot be passed, copied into a record, captured, rebound,
 cast, explicitly freed, tethered or returned. A byte or length can be
-copied out. This rule applies to the scoped binding only. Ordinary
+copied out. An [owned closure factory](STAGE6_BOUND_METHODS.md#returning-an-owned-closure)
+can take ownership via an explicit final `move` in a nested `using`.
+This rule applies to the scoped binding only. Ordinary
 Handle locals retain the previous explicit lifetime and alias rules.
 
 Register one release after acquiring each buffer. Inner defers run

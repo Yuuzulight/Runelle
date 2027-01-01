@@ -133,6 +133,32 @@ async function main() {
   fs.unlinkSync(entry);
   fs.writeFileSync(entry,'program return 42\n',{mode:0o600});
   const c=row('1.10.0');
+  // Sign every malformed value so these exercise native policy after OpenSSL.
+  // An invalid row, even one unrelated to the selected range, blocks download.
+  const sized=size=>major.replace(/^([^ ]+) [^ ]+ /,'$1 '+size+' ');
+  const indexOnly=async (data,reason)=>{
+    const start=requests.length;
+    snapshot=data;
+    await cli(reason);
+    assert.deepEqual(requests.slice(start),['/v1/packages/math_lib/signed-index']);
+  };
+  for (const v of ['0','01','-1','+1','1x','18446744073709551616','100000000000000000000']) {
+    await indexOnly(index(v,[c]),/bad positive decimal/);
+    await indexOnly(index(3,[c],{expires:v}),/bad positive decimal/);
+    await indexOnly(index(3,[c,sized(v)]),/bad positive decimal/);
+  }
+  await indexOnly(index(3,[c,sized(16777217)]),/archive too large/);
+  await indexOnly(index(3,[c,sized('18446744073709551615')]),/archive too large/);
+  await indexOnly(index(3,[sized(16777216)]),/no matching version/);
+  await indexOnly(index('01',[c],{k:stranger}),/publisher signature/);
+  const max='18446744073709551615';
+  snapshot=index(max,[c],{expires:max});
+  const upper=fs.mkdtempSync(path.join(home,'upper-'));
+  const accepted=await cli(null,{root:upper});
+  assert.equal(await cli(null,{root:upper,mode:'locked'}),accepted);
+  snapshot=index('18446744073709551614',[c],{expires:max});
+  await cli(/snapshot rollback/,{root:upper});
+  assert.equal(await cli(null,{root:upper,mode:'locked'}),accepted);
   for (const [bad,reason] of [
     [index(1,[c]),/snapshot rollback/],
     [index(2,[c]),/equivocation/],

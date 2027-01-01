@@ -8,7 +8,6 @@ import argparse
 from pathlib import Path
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +36,9 @@ FIXTURES = [
     "/* 雪 */ set x = r4_get(2) // 😀 Int\r\n".encode(),
     b"//" + b"a" * 65530 + b"\nset name = r4_get32(x,0)",
     b"//" + b"x" * 65533 + "😀".encode() + b"\r\nInt",
+    "/* 😀 */ r4_f32_mul() + r4_u64_add() + r4_str_lit()\r\n".encode(),
+    b"\r\n" * 10 + b"set x = r4_f64_div() + r4_f16_sub() + r4_bf16_add() + r4_f32()",
+    b" " * 65536 + b"r4_get() + r4_put()",
     MULTILINE,
 ]
 
@@ -149,8 +151,10 @@ def exercise(root, core, native, reference, compiler):
                 assert preview.stdout == copy.read_bytes(), (data[:80], preview.stdout[:80])
             details = json.loads(report.stdout)
             assert details["changed"] == bool(status)
-            symbols = [n["symbol"] for n in details["files"][0]["reviewNotes"]]
-            assert re.findall(r"REVIEW \[(\w+)\]", preview.stderr.decode()) == symbols
+            expected = [f"REVIEW [{note['symbol']}] {note['line']}:{note['col']} {note['message']}"
+                        for note in details["files"][0]["reviewNotes"]]
+            actual = preview.stderr.decode().splitlines()
+            assert actual == expected, (data[:80], actual, expected)
         if data == MULTILINE:
             assert preview.stdout == data.replace(b"r4_alloc", b"r6_alloc")
         if data == SPELL:

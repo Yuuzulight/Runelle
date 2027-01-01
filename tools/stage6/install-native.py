@@ -102,7 +102,7 @@ def build(work, target, cores):
             '--emit-rmi', mod + '.rmi', '-o', mod + OBJ)
     names = ['cli', 'doc', 'eval', 'fmt', 'inspect', 'pkg', 'test']
     if cores:
-        names.extend(['graph-core', 'migrate-core'])
+        names.extend(['graph-core', 'migrate-core', 'lsp-core'])
     for tool in names:
         src = TOOLS / ('runelle2-' + tool + '.runelle')
         exe = ('runelle2' if tool == 'cli' else 'runelle2-' + tool) + EXE
@@ -120,6 +120,20 @@ def build(work, target, cores):
                     '/Brepro', '/c', host, '/Fograph-host.obj')
             else:
                 run('c++', '-std=c++17', '-O2', '-c', host, '-o', 'graph-host.o')
+        if tool == 'lsp-core':
+            for mod, imports in [('text', ['json']), ('symbols', ['lex', 'text'])]:
+                flags_in = [arg for dep in imports for arg in ('--import-rmi', dep + '.rmi')]
+                run(compiler, TOOLS / ('lsp-' + mod + '.runelle'), '--lib', '--target', target,
+                    *flags_in, '--emit-rmi', mod + '.rmi', '-o', mod + OBJ)
+            for mod in ('json', 'utf8', 'text', 'symbols'):
+                extra.extend(['--import-rmi', mod + '.rmi'])
+            deps.extend(name + OBJ for name in ('json', 'utf8', 'lex', 'text', 'symbols', 'lsp-files'))
+            files = TOOLS / 'native/lsp-files.cpp'
+            if WIN:
+                run('cl.exe', '/nologo', '/std:c++17', '/EHsc', '/utf-8', '/O2',
+                    '/Brepro', '/c', files, '/Folsp-files.obj')
+            else:
+                run('c++', '-std=c++17', '-O2', '-c', files, '-o', 'lsp-files.o')
         if tool == 'migrate-core':
             # Private replacement checks never become part of the application runtime.
             shutil.copyfile(TOOLS / 'native/migrate-replace.c', work / 'replace.c')
@@ -136,7 +150,7 @@ def build(work, target, cores):
             run('link.exe', '/nologo', '/Brepro', '/INCREMENTAL:NO', '/OUT:' + exe,
                 tool + OBJ, *deps, rt, 'kernel32.lib')
         else:
-            run('c++' if tool == 'graph-core' else 'cc', rt, tool + OBJ, *deps, *flags, '-o', exe)
+            run('c++' if tool in ('graph-core', 'lsp-core') else 'cc', rt, tool + OBJ, *deps, *flags, '-o', exe)
         (work / exe).rename(bin_dir / exe)
         if not tool.endswith('-core'):
             run(bin_dir / exe, '--version')
@@ -158,7 +172,7 @@ def build(work, target, cores):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('prefix', type=Path)
-    parser.add_argument('--with-cores', action='store_true', help='include experimental Runelle graph and migration commands')
+    parser.add_argument('--with-cores', action='store_true', help='include experimental Runelle graph, migration and LSP commands')
     args = parser.parse_args()
     prefix = args.prefix.absolute()
     if os.path.lexists(prefix):

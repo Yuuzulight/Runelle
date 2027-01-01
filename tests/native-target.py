@@ -159,7 +159,8 @@ def exercise(kit, work, cores, output):
     run(sys.executable, '-I', TESTS / 'native-migrate.py', tool('-migrate'), '--preview-only')
     if cores:
         run(sys.executable, '-I', TESTS / 'native-graph-core.py', binaries)
-        for check in ('build', 'manifest', 'lock'):
+        run(sys.executable, '-I', TESTS / 'native-lsp-core.py', tool('-lsp-core'), tool('-lsp'))
+        for check in ('build', 'manifest', 'lock', 'cross'):
             run(sys.executable, '-I', TESTS / f'native-graph-{check}.py', binaries, timeout=240)
         if not WIN:
             # Simulate modifications between the Runelle preflight and commit.

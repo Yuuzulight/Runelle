@@ -27,7 +27,7 @@ async function exercise(kit, home) {
     {name:'app',version:'1.0.0',deps:{math:'^1.0.0',tools:'*'}},
     {name:'tools',version:'1.0.0',deps:{math:'~1.1.0'}},
     {name:'math',version:'1.1.0'},{name:'math',version:'1.2.0'},
-  ],{tls});
+  ],{tls,serial:'18446744073709551615',expires:'18446744073709551615'});
   let hits=0;
   const stall=https.createServer(tls,()=>{hits++;});
   try {
@@ -65,10 +65,36 @@ async function exercise(kit, home) {
       const first=await invoke('graph-update');
       assert.equal(service.requests.length,before+6);
       assert.match(fs.readFileSync(path.join(first,'math/src/runelle.pkg'),'utf8'),/version = 1\.1\.0/);
-      const lock=fs.readFileSync(path.join(store,'.graph-app/registry.lock'));
+      const lockPath=path.join(store,'.graph-app/registry.lock');
+      const lock=fs.readFileSync(lockPath);
       if (expected) assert.deepEqual(lock,expected);
       expected=lock;
       assert.equal(await invoke('graph-locked',service.origin,{RUNELLE_REGISTRY_TIMEOUT_MS:'0'}),first);
+      assert.equal(service.requests.length,before+6);
+      // Tamper with one transitive dependency, keeping the record length and
+      // metadata grammar intact. Authentication must fail before tree access.
+      const forged=Buffer.from(lock);
+      const signed='runelle-index/v1 math 18446744073709551615 18446744073709551615';
+      const at=forged.indexOf(signed);
+      assert.ok(at>0);
+      forged[at+signed.length-1]=52; // still a fresh canonical uint64
+      fs.writeFileSync(lockPath,forged);
+      await assert.rejects(invoke('graph-locked'),err=>
+        err.code===1 && err.stdout==='' && /publisher signature/.test(err.stderr));
+      assert.deepEqual(fs.readFileSync(lockPath),forged);
+      fs.writeFileSync(lockPath,lock);
+      const archive=path.join(first,'math/archive');
+      const cached=fs.readFileSync(archive);
+      const damaged=Buffer.from(cached);
+      damaged[damaged.length-1]^=1;
+      fs.writeFileSync(archive,damaged);
+      for (const opts of [{},{RUNELLE_REPAIR_GRAPH:'1'}]) {
+        await assert.rejects(invoke('graph-locked',service.origin,opts),err=>
+          err.code===1 && err.stdout==='' && /archive integrity/.test(err.stderr));
+        assert.deepEqual(fs.readFileSync(lockPath),lock);
+        assert.deepEqual(fs.readFileSync(archive),damaged);
+      }
+      fs.writeFileSync(archive,cached);
       assert.equal(service.requests.length,before+6);
       const file=path.join(first,'math/src/runelle.pkg');
       const original=fs.readFileSync(file);
@@ -84,7 +110,7 @@ async function exercise(kit, home) {
       assert.equal(hits,previous+1);
       assert.equal(fs.existsSync(path.join(fresh,'.graph-app/registry.lock')),false);
       fs.unlinkSync(companion);
-      console.log('PASS',transport,'installed CLI, trust refusal, diamond, offline lock and repair, stalled HTTPS');
+      console.log('PASS',transport,'installed CLI, trust refusal, diamond, signed metadata, offline lock and repair, stalled HTTPS');
     }
     await exec('sha256sum',['--quiet','-c','SHA256SUMS'],{cwd:install,env});
   } finally {

@@ -1,0 +1,395 @@
+// Closed, bounded i64 function subset for read-only editor requests.
+// Reject unclassified syntax before returning *any* rename edits.
+module lsp_symbols
+import s6_lex
+import lsp_text
+
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, val: i64) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_copy(dst: Handle, off: u64, src: Handle, start: u64, n: u64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+
+// Six words per token or unit. Token zero is absent, row zero holds
+// token count. Token spellings belong to the table, document data is borrowed.
+const WORD: i64 = 0
+const POS: i64 = 1
+const KIND: i64 = 2
+const ROLE: i64 = 3
+const ARITY: i64 = 4
+const UNIT: i64 = 5
+const DECL: i64 = 1
+const PUBLIC: i64 = 2
+const CALL: i64 = 3
+const SELECT: i64 = 4
+
+const BEGIN: i64 = 0
+const STOP: i64 = 1
+const MOD: i64 = 2
+const FROM: i64 = 3
+const PICK: i64 = 4
+
+fn cell(t: Handle, i: i64, field: i64) -> i64 { return r6_get64(t,u64(i*6+field)) }
+fn store(t: Handle, i: i64, field: i64, v: i64) -> i64 { return r6_set64(t,u64(i*6+field),v) }
+fn word(t: Handle, i: i64) -> Handle { return Handle(u64(cell(t,i,WORD))) }
+fn doc(docs: Handle, i: i64, field: i64) -> Handle { return Handle(u64(r6_get64(docs,u64(i*3+field)))) }
+fn is_word(t: Handle, i: i64, lit: str) -> i64 {
+  let mut ok = 0
+  if i > 0 && i <= cell(t,0,WORD) { ok = r6_str_eq(word(t,i),lit) }
+  r6_free(lit)
+  return ok
+}
+fn equal(t: Handle, a: i64, b: i64) -> i64 {
+  if a == 0 || b == 0 { return 0 }
+  return r6_str_eq(word(t,a),word(t,b))
+}
+
+fn tokenize(src: Handle, d: i64, t: Handle) -> i64 {
+  let n = r6_len(src)
+  let mut p = 0u64
+  while p < n {
+    let tok = lex_next_token(src,p)
+    if tok.kind == 0 { break }
+    if tok.kind == 3 || tok.kind == 5 || tok.len > 128u64 { return 0 }
+    p = tok.off+tok.len
+    // s6_lex handles // itself. Match Stage-6 nonnested block comments.
+    if p < n && r6_get8(src,tok.off) == 47 && r6_get8(src,p) == 42 {
+      p = p+1u64
+      while p+1u64 < n && (r6_get8(src,p) != 42 || r6_get8(src,p+1u64) != 47) { p = p+1u64 }
+      if p+1u64 >= n { return 0 }
+      p = p+2u64
+    } else {
+      let next = cell(t,0,WORD)+1
+      if next > 4096 { return 0 }
+      let h = r6_alloc(tok.len)
+      r6_copy(h,0u64,src,tok.off,tok.len)
+      store(t,0,WORD,next)
+      store(t,next,WORD,i64(u64(h)))
+      store(t,next,POS,i64(tok.off))
+      store(t,next,KIND,tok.kind)
+      store(t,next,UNIT,d)
+    }
+  }
+  return 1
+}
+
+// Include standard and spell keywords, documented tooling vocabulary and
+// scalar intrinsics. Reserve the runtime namespace wholesale.
+fn allowed(name: Handle) -> i64 {
+  let n = r6_len(name)
+  if n == 0u64 || n > 128u64 { return 0 }
+  let tok = lex_next_token(name,0u64)
+  if tok.kind != 1 || tok.len != n { return 0 }
+  if n >= 3u64 && r6_get8(name,0u64) == 114 && r6_get8(name,1u64) == 54 && r6_get8(name,2u64) == 95 { return 0 }
+  let banned = "program spell system module domain job fn art struct form enum element service foundation provide channel tether anchor as collection const rune let bind import access export pub manifest trait impl grant for self geis requires ensures result generate invoke wards ward weaves weave if else match return repeat input strings limit await move drop release parallel authority true false while break continue mut set extern aspect kernel incantation Int Bool Bytes String str Handle i32 i64 u32 u64 f32 f64 v2f64 v4f32 Self Result Option Some None Fn Owned PrivateText Fault Host Ok Err LaneI32 LaneF32 ptr_get8 ptr_set8 ptr_get64 ptr_set64 ptr_getf64 ptr_setf64 v2f64_splat v2f64_make v2f64_lo v2f64_hi v2f64_sqrt v2f64_hsum v4f32_splat v4f32_make v4f32_sqrt v4f32_hsum sqrt write_byte f64_from_i64 f64_from_u64 f64_from_i32 f32_from_f64 f64_from_f32 i64_from_f64 shl shr sar bool Unit Void _ "
+  let mut ok = 1
+  tether banned as p, size {
+    let mut start = 0u64
+    let mut i = 0u64
+    while i < size {
+      if ptr_get8(p,i,size) == 32 {
+        if i-start == n {
+          let mut j = 0u64
+          while j < n && r6_get8(name,j) == ptr_get8(p,start+j,size) { j = j+1u64 }
+          if j == n { ok = 0 }
+        }
+        start = i+1u64
+      }
+      i = i+1u64
+    }
+  }
+  r6_free(banned)
+  return ok
+}
+
+fn ident(t: Handle, i: i64) -> i64 {
+  if cell(t,i,KIND) != 1 { return 0 }
+  return allowed(word(t,i))
+}
+
+// Only decimal integers, the sole i64 parameter, and direct calls may
+// participate. Record arities here and resolve calls after indexing all units.
+fn expression(t: Handle, start: i64, param: i64, depth: i64) -> i64 {
+  if depth > 32 { return 0 }
+  let mut i = start
+  while i <= cell(t,0,WORD) {
+    if cell(t,i,KIND) == 2 {
+      let n = i64(r6_len(word(t,i)))
+      if n > 18 { return 0 }
+      if is_word(t,i+1,"i64") != 0 && cell(t,i,POS)+n == cell(t,i+1,POS) { i = i+1 }
+      i = i+1
+    } else if equal(t,i,param) != 0 {
+      i = i+1
+    } else if cell(t,i,KIND) == 1 && is_word(t,i+1,"(") != 0 {
+      let call = i
+      store(t,call,ROLE,CALL)
+      i = i+2
+      if is_word(t,i,")") == 0 {
+        store(t,call,ARITY,1)
+        i = expression(t,i,param,depth+1)
+        if i == 0 || is_word(t,i,")") == 0 { return 0 }
+      }
+      i = i+1
+    } else { return 0 }
+    if is_word(t,i,"+") == 0 && is_word(t,i,"-") == 0 && is_word(t,i,"*") == 0 { return i }
+    i = i+1
+  }
+  return 0
+}
+
+fn parse_unit(t: Handle, units: Handle, d: i64, start: i64) -> i64 {
+  let end = cell(t,0,WORD)+1
+  store(units,d,BEGIN,start)
+  store(units,d,STOP,end)
+  let mut i = start
+  let mut program_unit = 0
+  if is_word(t,i,"program") != 0 {
+    program_unit = 1
+    i = i+1
+  } else if is_word(t,i,"module") != 0 && ident(t,i+1) != 0 {
+    store(units,d,MOD,i+1)
+    i = i+2
+  } else { return 0 }
+  if is_word(t,i,"import") != 0 {
+    if ident(t,i+1) == 0 { return 0 }
+    store(units,d,FROM,i+1)
+    i = i+2
+    if is_word(t,i,".") != 0 {
+      if ident(t,i+1) == 0 { return 0 }
+      store(units,d,PICK,i+1)
+      store(t,i+1,ROLE,SELECT)
+      i = i+2
+    }
+  }
+  let mut main_count = 0
+  if i == end { return 0 }
+  while i < end {
+    let mut role = DECL
+    if is_word(t,i,"export") != 0 {
+      if program_unit != 0 { return 0 }
+      role = PUBLIC
+      i = i+1
+    }
+    if is_word(t,i,"fn") == 0 || ident(t,i+1) == 0 || is_word(t,i+2,"(") == 0 { return 0 }
+    let decl = i+1
+    store(t,decl,ROLE,role)
+    i = i+3
+    let mut param = 0
+    if is_word(t,i,")") == 0 {
+      if ident(t,i) == 0 || is_word(t,i+1,":") == 0 || is_word(t,i+2,"i64") == 0 { return 0 }
+      param = i
+      store(t,decl,ARITY,1)
+      i = i+3
+    }
+    if is_word(t,decl,"main") != 0 {
+      if param != 0 { return 0 }
+      main_count = main_count+1
+    }
+    if is_word(t,i,")") == 0 || is_word(t,i+1,"->") == 0 || is_word(t,i+2,"i64") == 0 || is_word(t,i+3,"{") == 0 || is_word(t,i+4,"return") == 0 { return 0 }
+    i = expression(t,i+5,param,0)
+    if i == 0 || is_word(t,i,"}") == 0 { return 0 }
+    i = i+1
+  }
+  return main_count == program_unit
+}
+
+// The bounded subset requires one unambiguous declaration per spelling,
+// including all open units. Never infer imports from filenames. Only one
+// hop to a module without its own imports is accepted.
+fn check_imports(t: Handle, units: Handle, count: i64) -> i64 {
+  let mut d = 0
+  while d < count {
+    let from = cell(units,d,FROM)
+    let mut found = 0
+    let mut j = 0
+    while j < count {
+      let provider = cell(units,j,MOD)
+      if d != j && equal(t,provider,cell(units,d,MOD)) != 0 { return 0 }
+      if equal(t,provider,from) != 0 {
+        if cell(units,j,FROM) != 0 { return 0 }
+        found = 1
+      }
+      j = j+1
+    }
+    if from != 0 && found == 0 { return 0 }
+    d = d+1
+  }
+  return 1
+}
+
+fn resolve(t: Handle, units: Handle, idx: i64) -> i64 {
+  let d = cell(t,idx,UNIT)
+  let role = cell(t,idx,ROLE)
+  let mut hit = 0
+  let mut i = 1
+  while i <= cell(t,0,WORD) {
+    let kind = cell(t,i,ROLE)
+    if (kind == DECL || kind == PUBLIC) && equal(t,i,idx) != 0 {
+      if hit != 0 { return 0 }
+      hit = i
+    }
+    i = i+1
+  }
+  if hit == 0 { return 0 }
+  if role == CALL && cell(t,idx,ARITY) != cell(t,hit,ARITY) { return 0 }
+  let owner = cell(t,hit,UNIT)
+  if owner == d {
+    if role == SELECT { return 0 }
+    return hit
+  }
+  if cell(t,hit,ROLE) != PUBLIC || equal(t,cell(units,d,FROM),cell(units,owner,MOD)) == 0 { return 0 }
+  let pick = cell(units,d,PICK)
+  if pick != 0 && equal(t,pick,hit) == 0 { return 0 }
+  return hit
+}
+
+fn span(docs: Handle, t: Handle, idx: i64) -> Handle {
+  let start = cell(t,idx,POS)
+  return lsp_range(doc(docs,cell(t,idx,UNIT),1),start,start+i64(r6_len(word(t,idx))))
+}
+
+fn before_uri(a: Handle, b: Handle) -> i64 {
+  let mut i = 0u64
+  while i < r6_len(a) && i < r6_len(b) {
+    let x = r6_get8(a,i)
+    let y = r6_get8(b,i)
+    if x != y { return x < y }
+    i = i+1u64
+  }
+  return r6_len(a) < r6_len(b)
+}
+
+fn changes(docs: Handle, count: i64, t: Handle, units: Handle, hit: i64, name: Handle) -> Handle {
+  let order = r6_alloc(u64(count)*8u64)
+  let mut k = 0
+  while k < count {
+    let mut j = k
+    while j > 0 {
+      let prev = r6_get64(order,u64(j-1))
+      if before_uri(doc(docs,k,0),doc(docs,prev,0)) == 0 { break }
+      r6_set64(order,u64(j),prev)
+      j = j-1
+    }
+    r6_set64(order,u64(j),k)
+    k = k+1
+  }
+  let mut out = "{\"documentChanges\":["
+  let mut comma = 0
+  k = 0
+  while k < count {
+    let d = r6_get64(order,u64(k))
+    let mut i = cell(units,d,BEGIN)
+    let mut started = 0
+    while i < cell(units,d,STOP) {
+      if equal(t,i,hit) != 0 {
+        if started == 0 {
+          if comma != 0 { out = lsp_append(out,",") }
+          out = lsp_append(out,"{\"textDocument\":{\"uri\":")
+          out = lsp_append(out,lsp_quote(doc(docs,d,0)))
+          out = lsp_append(out,",\"version\":")
+          out = lsp_append(out,lsp_num(r6_get64(docs,u64(d*3+2))))
+          out = lsp_append(out,"},\"edits\":[")
+          started = 1
+          comma = 1
+        } else { out = lsp_append(out,",") }
+        out = lsp_append(out,"{\"range\":")
+        out = lsp_append(out,span(docs,t,i))
+        out = lsp_append(out,",\"newText\":")
+        out = lsp_append(out,lsp_quote(name))
+        out = lsp_append(out,"}")
+      }
+      i = i+1
+    }
+    if started != 0 { out = lsp_append(out,"]}") }
+    k = k+1
+  }
+  r6_free(order)
+  return lsp_append(out,"]}")
+}
+
+fn query(docs: Handle, count: i64, active: i64, offset: i64, mode: i64, name: Handle, t: Handle, units: Handle) -> Handle {
+  let none = Handle(0u64)
+  if mode == 3 {
+    if u64(name) == 0u64 || allowed(name) == 0 { return none }
+    let entry_name = "main"
+    let reserved = r6_str_eq(name,entry_name)
+    r6_free(entry_name)
+    if reserved != 0 { return none }
+  }
+  let mut d = 0
+  let mut size = 0u64
+  while d < count {
+    let src = doc(docs,d,1)
+    size = size+r6_len(src)
+    if size > 65536u64 || r6_len(doc(docs,d,0)) > 4096u64 { return none }
+    if mode != 1 && r6_get64(docs,u64(d*3+2)) < 0 { return none }
+    let start = cell(t,0,WORD)+1
+    if tokenize(src,d,t) == 0 || parse_unit(t,units,d,start) == 0 { return none }
+    // The C++ editor indexes dotted imports. rc6 accepts only whole-module
+    // imports, so a selective import anywhere precludes edits.
+    if mode != 1 && cell(units,d,PICK) != 0 { return none }
+    d = d+1
+  }
+  if check_imports(t,units,count) == 0 { return none }
+  let mut i = cell(units,active,BEGIN)
+  let mut focus = 0
+  while i < cell(units,active,STOP) {
+    let pos = cell(t,i,POS)
+    if offset >= pos && offset < pos+i64(r6_len(word(t,i))) { focus = i }
+    i = i+1
+  }
+  if focus == 0 || cell(t,focus,ROLE) == 0 { return none }
+  if mode != 1 && is_word(t,focus,"main") != 0 { return none }
+  let hit = resolve(t,units,focus)
+  if hit == 0 { return none }
+  let mut refs = 0
+  let mut symbols = 0
+  i = 1
+  while i <= cell(t,0,WORD) {
+    if mode == 3 && r6_str_eq(word(t,i),name) != 0 { return none }
+    let mut resolved = 0
+    if cell(t,i,ROLE) != 0 {
+      symbols = symbols+1
+      if symbols > 256 { return none }
+      resolved = resolve(t,units,i)
+      if resolved == 0 { return none }
+    }
+    if equal(t,i,focus) != 0 {
+      refs = refs+1
+      if refs > 128 || resolved != hit { return none }
+    }
+    i = i+1
+  }
+  if mode == 1 {
+    let location = lsp_append("{\"uri\":",lsp_quote(doc(docs,cell(t,hit,UNIT),0)))
+    let range = lsp_append(",\"range\":",span(docs,t,hit))
+    return lsp_append(lsp_append(location,range),"}")
+  }
+  if mode == 2 {
+    let range = lsp_append("{\"range\":",span(docs,t,focus))
+    let field = lsp_append(",\"placeholder\":",lsp_quote(word(t,focus)))
+    return lsp_append(lsp_append(range,field),"}")
+  }
+  return changes(docs,count,t,units,hit,name)
+}
+
+export fn symbol_query(docs: Handle, count: i64, active: i64, offset: i64, mode: i64, new_name: Handle) -> Handle {
+  let mut answer = Handle(0u64)
+  if count > 0 && count <= 64 && active >= 0 && active < count && mode >= 1 && mode <= 3 {
+    let t = r6_alloc(4098u64*48u64)
+    let units = r6_alloc(u64(count)*48u64)
+    answer = query(docs,count,active,offset,mode,new_name,t,units)
+    let mut i = 1
+    while i <= cell(t,0,WORD) {
+      r6_free(word(t,i))
+      i = i+1
+    }
+    r6_free(t)
+    r6_free(units)
+  }
+  if u64(answer) == 0u64 && mode == 1 { return "null" }
+  return answer
+}
