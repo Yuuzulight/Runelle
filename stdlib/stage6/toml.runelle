@@ -1,0 +1,744 @@
+module s6_toml
+
+// Stage-6c Native TOML Subset Parser for runelle.toml & Project Manifests
+// - Pure Stage-6c Runelle (pure vheap runtime, zero handle leaks)
+// - Supports [section] / [a.b] headers -> dotted keys (e.g. "package.name")
+// - Supports basic strings ("..." with \", \\, \n, \t, \r), literal strings ('...')
+// - Supports signed 64-bit integers (with optional '_' separators), booleans (true/false)
+// - Supports # comments and inline string arrays (key = ["a", "b"])
+// - Ownership: toml_get_str and toml_get_array_str return newly allocated Handles (caller frees)
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// Document header (9 x i64 = 72 bytes)
+const TM_HDR_BYTES: u64 = 72u64
+const TM_HDR_CNT: u64 = 0u64
+const TM_HDR_CAP: u64 = 1u64
+const TM_HDR_ENTRIES: u64 = 2u64
+const TM_HDR_POOL: u64 = 3u64
+const TM_HDR_POOL_LEN: u64 = 4u64
+const TM_HDR_POOL_CAP: u64 = 5u64
+const TM_HDR_ARR: u64 = 6u64
+const TM_HDR_ARR_LEN: u64 = 7u64
+const TM_HDR_ARR_CAP: u64 = 8u64
+
+// Entry record (6 x i64 = 48 bytes):
+//   0: key_off, 1: key_len, 2: val_kind, 3: val_a, 4: val_b, 5: key_hash
+const TM_ENT_WORDS: i64 = 6i64
+const TM_ENT_BYTES: u64 = 48u64
+
+const TM_KIND_STR: i64 = 1i64
+const TM_KIND_I64: i64 = 2i64
+const TM_KIND_BOOL: i64 = 3i64
+const TM_KIND_ARR: i64 = 4i64
+
+const TM_FNV_OFFSET: u64 = 14695981039346656037u64
+const TM_FNV_PRIME: u64 = 1099511628211u64
+
+fn tm_is_hspace(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn tm_is_eol(c: i64) -> i64 {
+  if c == 10i64 || c == 13i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn tm_is_bare_key_ch(c: i64) -> i64 {
+  if c >= 97i64 && c <= 122i64 { return 1i64 }
+  if c >= 65i64 && c <= 90i64 { return 1i64 }
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  if c == 95i64 || c == 45i64 || c == 46i64 { return 1i64 }
+  return 0i64
+}
+
+fn tm_is_digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  return 0i64
+}
+
+fn tm_is_val_delim(src: Handle, pos: i64, slen: i64) -> i64 {
+  if pos >= slen { return 1i64 }
+  let c: i64 = r6_get8(src, u64(pos))
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 || c == 35i64 || c == 44i64 || c == 93i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn tm_doc_new() -> Handle {
+  let doc: Handle = r6_alloc(TM_HDR_BYTES)
+  let ecap: i64 = 32i64
+  let pcap: i64 = 512i64
+  let acap: i64 = 32i64
+  let entries: Handle = r6_alloc(u64(ecap) * TM_ENT_BYTES)
+  let pool: Handle = r6_alloc(u64(pcap))
+  let arr: Handle = r6_alloc(u64(acap) * 16u64)
+  r6_set64(doc, TM_HDR_CNT, 0i64)
+  r6_set64(doc, TM_HDR_CAP, ecap)
+  r6_set64(doc, TM_HDR_ENTRIES, i64(u64(entries)))
+  r6_set64(doc, TM_HDR_POOL, i64(u64(pool)))
+  r6_set64(doc, TM_HDR_POOL_LEN, 0i64)
+  r6_set64(doc, TM_HDR_POOL_CAP, pcap)
+  r6_set64(doc, TM_HDR_ARR, i64(u64(arr)))
+  r6_set64(doc, TM_HDR_ARR_LEN, 0i64)
+  r6_set64(doc, TM_HDR_ARR_CAP, acap)
+  return doc
+}
+
+export fn toml_free(doc: Handle) -> i64 {
+  if u64(doc) == 0u64 {
+    return 0i64
+  }
+  let entries: Handle = Handle(u64(r6_get64(doc, TM_HDR_ENTRIES)))
+  let pool: Handle = Handle(u64(r6_get64(doc, TM_HDR_POOL)))
+  let arr: Handle = Handle(u64(r6_get64(doc, TM_HDR_ARR)))
+  if u64(entries) != 0u64 { r6_free(entries) }
+  if u64(pool) != 0u64 { r6_free(pool) }
+  if u64(arr) != 0u64 { r6_free(arr) }
+  r6_free(doc)
+  return 0i64
+}
+
+fn tm_pool_push_byte(doc: Handle, b: i64) -> i64 {
+  let plen: i64 = r6_get64(doc, TM_HDR_POOL_LEN)
+  let mut pcap: i64 = r6_get64(doc, TM_HDR_POOL_CAP)
+  let mut pool: Handle = Handle(u64(r6_get64(doc, TM_HDR_POOL)))
+  if plen >= pcap {
+    pcap = pcap * 2i64
+    pool = r6_realloc(pool, u64(pcap))
+    r6_set64(doc, TM_HDR_POOL, i64(u64(pool)))
+    r6_set64(doc, TM_HDR_POOL_CAP, pcap)
+  }
+  r6_set8(pool, u64(plen), b & 255i64)
+  r6_set64(doc, TM_HDR_POOL_LEN, plen + 1i64)
+  return 0i64
+}
+
+fn tm_arr_push_item(doc: Handle, off: i64, ln: i64) -> i64 {
+  let alen: i64 = r6_get64(doc, TM_HDR_ARR_LEN)
+  let mut acap: i64 = r6_get64(doc, TM_HDR_ARR_CAP)
+  let mut arr: Handle = Handle(u64(r6_get64(doc, TM_HDR_ARR)))
+  if alen >= acap {
+    acap = acap * 2i64
+    arr = r6_realloc(arr, u64(acap) * 16u64)
+    r6_set64(doc, TM_HDR_ARR, i64(u64(arr)))
+    r6_set64(doc, TM_HDR_ARR_CAP, acap)
+  }
+  r6_set64(arr, u64(alen * 2i64), off)
+  r6_set64(arr, u64(alen * 2i64 + 1i64), ln)
+  r6_set64(doc, TM_HDR_ARR_LEN, alen + 1i64)
+  return alen
+}
+
+fn tm_fnv64_slice(buf: Handle, off: i64, ln: i64) -> u64 {
+  let mut h: u64 = TM_FNV_OFFSET
+  if ln <= 0i64 {
+    return h
+  }
+  tether buf as p, n {
+    let mut i: i64 = 0i64
+    while i < ln {
+      let b: u64 = u64(ptr_get8(p, u64(off + i), n))
+      h = (h ^ b) * TM_FNV_PRIME
+      i = i + 1i64
+    }
+  }
+  return h
+}
+
+fn tm_slice_eq_handle(pool: Handle, off: i64, ln: i64, key: Handle) -> i64 {
+  let klen: i64 = i64(r6_len(key))
+  if ln != klen {
+    return 0i64
+  }
+  if ln == 0i64 {
+    return 1i64
+  }
+  let mut eq: i64 = 1i64
+  tether pool as pp, pn {
+    tether key as kp, kn {
+      let mut i: i64 = 0i64
+      while i < ln {
+        if ptr_get8(pp, u64(off + i), pn) != ptr_get8(kp, u64(i), kn) {
+          eq = 0i64
+          break
+        }
+        i = i + 1i64
+      }
+    }
+  }
+  return eq
+}
+
+fn tm_pool_slices_eq(pool: Handle, off1: i64, off2: i64, ln: i64) -> i64 {
+  if ln == 0i64 {
+    return 1i64
+  }
+  let mut eq: i64 = 1i64
+  tether pool as pp, pn {
+    let mut i: i64 = 0i64
+    while i < ln {
+      if ptr_get8(pp, u64(off1 + i), pn) != ptr_get8(pp, u64(off2 + i), pn) {
+        eq = 0i64
+        break
+      }
+      i = i + 1i64
+    }
+  }
+  return eq
+}
+
+fn tm_add_or_update_entry(doc: Handle, key_off: i64, key_len: i64, kind: i64, va: i64, vb: i64) -> i64 {
+  let pool: Handle = Handle(u64(r6_get64(doc, TM_HDR_POOL)))
+  let khash: u64 = tm_fnv64_slice(pool, key_off, key_len)
+  let cnt: i64 = r6_get64(doc, TM_HDR_CNT)
+  let mut entries: Handle = Handle(u64(r6_get64(doc, TM_HDR_ENTRIES)))
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let base: i64 = i * TM_ENT_WORDS
+    let eh: u64 = u64(r6_get64(entries, u64(base + 5i64)))
+    let elen: i64 = r6_get64(entries, u64(base + 1i64))
+    if eh == khash && elen == key_len {
+      let eoff: i64 = r6_get64(entries, u64(base))
+      if tm_pool_slices_eq(pool, eoff, key_off, key_len) != 0i64 {
+        r6_set64(entries, u64(base + 2i64), kind)
+        r6_set64(entries, u64(base + 3i64), va)
+        r6_set64(entries, u64(base + 4i64), vb)
+        return i
+      }
+    }
+    i = i + 1i64
+  }
+  let mut cap: i64 = r6_get64(doc, TM_HDR_CAP)
+  if cnt >= cap {
+    cap = cap * 2i64
+    entries = r6_realloc(entries, u64(cap) * TM_ENT_BYTES)
+    r6_set64(doc, TM_HDR_ENTRIES, i64(u64(entries)))
+    r6_set64(doc, TM_HDR_CAP, cap)
+  }
+  let base: i64 = cnt * TM_ENT_WORDS
+  r6_set64(entries, u64(base), key_off)
+  r6_set64(entries, u64(base + 1i64), key_len)
+  r6_set64(entries, u64(base + 2i64), kind)
+  r6_set64(entries, u64(base + 3i64), va)
+  r6_set64(entries, u64(base + 4i64), vb)
+  r6_set64(entries, u64(base + 5i64), i64(khash))
+  r6_set64(doc, TM_HDR_CNT, cnt + 1i64)
+  return cnt
+}
+
+// Parse "..." or '...' into doc's pool. Returns new cursor pos after closing quote, or -1 on error.
+fn tm_parse_string_into_pool(doc: Handle, src: Handle, pos0: i64, slen: i64) -> i64 {
+  let quote: i64 = r6_get8(src, u64(pos0))
+  let mut p: i64 = pos0 + 1i64
+  if quote == 39i64 {
+    // Literal string '...'
+    while p < slen {
+      let c: i64 = r6_get8(src, u64(p))
+      if c == 39i64 {
+        return p + 1i64
+      }
+      if c == 10i64 || c == 13i64 {
+        return -1i64
+      }
+      tm_pool_push_byte(doc, c)
+      p = p + 1i64
+    }
+    return -1i64
+  }
+  // Basic string "..." with escapes \", \\, \n, \t, \r
+  while p < slen {
+    let c: i64 = r6_get8(src, u64(p))
+    if c == 34i64 {
+      return p + 1i64
+    }
+    if c == 10i64 || c == 13i64 {
+      return -1i64
+    }
+    if c == 92i64 {
+      p = p + 1i64
+      if p >= slen {
+        return -1i64
+      }
+      let ec: i64 = r6_get8(src, u64(p))
+      if ec == 34i64 { tm_pool_push_byte(doc, 34i64) }
+      else if ec == 92i64 { tm_pool_push_byte(doc, 92i64) }
+      else if ec == 110i64 { tm_pool_push_byte(doc, 10i64) }
+      else if ec == 116i64 { tm_pool_push_byte(doc, 9i64) }
+      else if ec == 114i64 { tm_pool_push_byte(doc, 13i64) }
+      else { return -1i64 }
+      p = p + 1i64
+    } else {
+      tm_pool_push_byte(doc, c)
+      p = p + 1i64
+    }
+  }
+  return -1i64
+}
+
+fn tm_skip_ws_and_comments_multiline(src: Handle, pos0: i64, slen: i64) -> i64 {
+  let mut p: i64 = pos0
+  while p < slen {
+    let c: i64 = r6_get8(src, u64(p))
+    if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 {
+      p = p + 1i64
+    } else if c == 35i64 {
+      while p < slen && r6_get8(src, u64(p)) != 10i64 {
+        p = p + 1i64
+      }
+    } else {
+      break
+    }
+  }
+  return p
+}
+
+fn tm_skip_to_eol(src: Handle, pos0: i64, slen: i64) -> i64 {
+  let mut p: i64 = pos0
+  while p < slen && tm_is_hspace(r6_get8(src, u64(p))) != 0i64 {
+    p = p + 1i64
+  }
+  if p < slen && r6_get8(src, u64(p)) == 35i64 {
+    while p < slen && r6_get8(src, u64(p)) != 10i64 {
+      p = p + 1i64
+    }
+  }
+  if p >= slen {
+    return p
+  }
+  if r6_get8(src, u64(p)) == 13i64 {
+    p = p + 1i64
+  }
+  if p < slen && r6_get8(src, u64(p)) == 10i64 {
+    return p + 1i64
+  }
+  if p >= slen {
+    return p
+  }
+  return -1i64
+}
+
+export fn toml_parse(src: Handle) -> Handle {
+  if u64(src) == 0u64 {
+    return Handle(0u64)
+  }
+  let slen: i64 = i64(r6_len(src))
+  let doc: Handle = tm_doc_new()
+  let mut sec_cap: i64 = 128i64
+  let mut sec_buf: Handle = r6_alloc(u64(sec_cap))
+  let mut sec_len: i64 = 0i64
+
+  let mut p: i64 = 0i64
+  let mut ok: i64 = 1i64
+
+  while p < slen && ok != 0i64 {
+    // Skip horizontal spaces, blank lines, and comment lines
+    let c0: i64 = r6_get8(src, u64(p))
+    if c0 == 32i64 || c0 == 9i64 || c0 == 10i64 || c0 == 13i64 {
+      p = p + 1i64
+      continue
+    }
+    if c0 == 35i64 {
+      while p < slen && r6_get8(src, u64(p)) != 10i64 {
+        p = p + 1i64
+      }
+      continue
+    }
+
+    // Section header: [section] or [a.b]
+    if c0 == 91i64 {
+      p = p + 1i64
+      while p < slen && tm_is_hspace(r6_get8(src, u64(p))) != 0i64 {
+        p = p + 1i64
+      }
+      let sstart: i64 = p
+      while p < slen && tm_is_bare_key_ch(r6_get8(src, u64(p))) != 0i64 {
+        p = p + 1i64
+      }
+      let send: i64 = p
+      while p < slen && tm_is_hspace(r6_get8(src, u64(p))) != 0i64 {
+        p = p + 1i64
+      }
+      if send <= sstart || p >= slen || r6_get8(src, u64(p)) != 93i64 {
+        ok = 0i64
+        break
+      }
+      p = p + 1i64
+      let next_p: i64 = tm_skip_to_eol(src, p, slen)
+      if next_p < 0i64 {
+        ok = 0i64
+        break
+      }
+      p = next_p
+      let new_slen: i64 = send - sstart
+      if new_slen > sec_cap {
+        while new_slen > sec_cap { sec_cap = sec_cap * 2i64 }
+        sec_buf = r6_realloc(sec_buf, u64(sec_cap))
+      }
+      let mut si: i64 = 0i64
+      while si < new_slen {
+        r6_set8(sec_buf, u64(si), r6_get8(src, u64(sstart + si)))
+        si = si + 1i64
+      }
+      sec_len = new_slen
+      continue
+    }
+
+    // Key-value pair: key = value
+    let key_off: i64 = r6_get64(doc, TM_HDR_POOL_LEN)
+    if sec_len > 0i64 {
+      let mut si: i64 = 0i64
+      while si < sec_len {
+        tm_pool_push_byte(doc, r6_get8(sec_buf, u64(si)))
+        si = si + 1i64
+      }
+      tm_pool_push_byte(doc, 46i64)
+    }
+
+    if c0 == 34i64 || c0 == 39i64 {
+      let kp_end: i64 = tm_parse_string_into_pool(doc, src, p, slen)
+      if kp_end < 0i64 {
+        ok = 0i64
+        break
+      }
+      p = kp_end
+    } else {
+      let kstart: i64 = p
+      while p < slen && tm_is_bare_key_ch(r6_get8(src, u64(p))) != 0i64 {
+        tm_pool_push_byte(doc, r6_get8(src, u64(p)))
+        p = p + 1i64
+      }
+      if p == kstart {
+        ok = 0i64
+        break
+      }
+    }
+    let key_len: i64 = r6_get64(doc, TM_HDR_POOL_LEN) - key_off
+
+    while p < slen && tm_is_hspace(r6_get8(src, u64(p))) != 0i64 {
+      p = p + 1i64
+    }
+    if p >= slen || r6_get8(src, u64(p)) != 61i64 {
+      ok = 0i64
+      break
+    }
+    p = p + 1i64
+    while p < slen && tm_is_hspace(r6_get8(src, u64(p))) != 0i64 {
+      p = p + 1i64
+    }
+    if p >= slen {
+      ok = 0i64
+      break
+    }
+
+    let vc: i64 = r6_get8(src, u64(p))
+    if vc == 34i64 || vc == 39i64 {
+      // String value
+      let voff: i64 = r6_get64(doc, TM_HDR_POOL_LEN)
+      let np: i64 = tm_parse_string_into_pool(doc, src, p, slen)
+      if np < 0i64 {
+        ok = 0i64
+        break
+      }
+      let vlen: i64 = r6_get64(doc, TM_HDR_POOL_LEN) - voff
+      tm_add_or_update_entry(doc, key_off, key_len, TM_KIND_STR, voff, vlen)
+      p = np
+    } else if vc == 91i64 {
+      // Inline string array: ["a", "b"]
+      p = p + 1i64
+      let arr_start: i64 = r6_get64(doc, TM_HDR_ARR_LEN)
+      let mut arr_cnt: i64 = 0i64
+      p = tm_skip_ws_and_comments_multiline(src, p, slen)
+      while p < slen && r6_get8(src, u64(p)) != 93i64 {
+        let ic: i64 = r6_get8(src, u64(p))
+        if ic != 34i64 && ic != 39i64 {
+          ok = 0i64
+          break
+        }
+        let ioff: i64 = r6_get64(doc, TM_HDR_POOL_LEN)
+        let np: i64 = tm_parse_string_into_pool(doc, src, p, slen)
+        if np < 0i64 {
+          ok = 0i64
+          break
+        }
+        let ilen: i64 = r6_get64(doc, TM_HDR_POOL_LEN) - ioff
+        tm_arr_push_item(doc, ioff, ilen)
+        arr_cnt = arr_cnt + 1i64
+        p = tm_skip_ws_and_comments_multiline(src, np, slen)
+        if p < slen && r6_get8(src, u64(p)) == 44i64 {
+          p = tm_skip_ws_and_comments_multiline(src, p + 1i64, slen)
+        } else if p < slen && r6_get8(src, u64(p)) == 93i64 {
+          break
+        } else {
+          ok = 0i64
+          break
+        }
+      }
+      if ok == 0i64 || p >= slen || r6_get8(src, u64(p)) != 93i64 {
+        ok = 0i64
+        break
+      }
+      p = p + 1i64
+      tm_add_or_update_entry(doc, key_off, key_len, TM_KIND_ARR, arr_start, arr_cnt)
+    } else if vc == 116i64 {
+      // true
+      if p + 4i64 <= slen && r6_get8(src, u64(p + 1i64)) == 114i64 && r6_get8(src, u64(p + 2i64)) == 117i64 && r6_get8(src, u64(p + 3i64)) == 101i64 && tm_is_val_delim(src, p + 4i64, slen) != 0i64 {
+        tm_add_or_update_entry(doc, key_off, key_len, TM_KIND_BOOL, 1i64, 0i64)
+        p = p + 4i64
+      } else {
+        ok = 0i64
+        break
+      }
+    } else if vc == 102i64 {
+      // false
+      if p + 5i64 <= slen && r6_get8(src, u64(p + 1i64)) == 97i64 && r6_get8(src, u64(p + 2i64)) == 108i64 && r6_get8(src, u64(p + 3i64)) == 115i64 && r6_get8(src, u64(p + 4i64)) == 101i64 && tm_is_val_delim(src, p + 5i64, slen) != 0i64 {
+        tm_add_or_update_entry(doc, key_off, key_len, TM_KIND_BOOL, 0i64, 0i64)
+        p = p + 5i64
+      } else {
+        ok = 0i64
+        break
+      }
+    } else if vc == 45i64 || vc == 43i64 || tm_is_digit(vc) != 0i64 {
+      // Signed 64-bit integer
+      let mut neg: i64 = 0i64
+      if vc == 45i64 {
+        neg = 1i64
+        p = p + 1i64
+      } else if vc == 43i64 {
+        p = p + 1i64
+      }
+      let mut digits: i64 = 0i64
+      let mut acc: u64 = 0u64
+      while p < slen {
+        let dc: i64 = r6_get8(src, u64(p))
+        if tm_is_digit(dc) != 0i64 {
+          let d: u64 = u64(dc - 48i64)
+          if acc > 922337203685477580u64 {
+            ok = 0i64
+            break
+          }
+          acc = acc * 10u64 + d
+          digits = digits + 1i64
+          p = p + 1i64
+        } else if dc == 95i64 && digits > 0i64 {
+          p = p + 1i64
+        } else {
+          break
+        }
+      }
+      if ok == 0i64 || digits == 0i64 || tm_is_val_delim(src, p, slen) == 0i64 {
+        ok = 0i64
+        break
+      }
+      let mut ival: i64 = 0i64
+      if neg != 0i64 {
+        if acc > 9223372036854775808u64 {
+          ok = 0i64
+          break
+        }
+        ival = i64(0u64 - acc)
+      } else {
+        if acc > 9223372036854775807u64 {
+          ok = 0i64
+          break
+        }
+        ival = i64(acc)
+      }
+      tm_add_or_update_entry(doc, key_off, key_len, TM_KIND_I64, ival, 0i64)
+    } else {
+      ok = 0i64
+      break
+    }
+
+    let next_p: i64 = tm_skip_to_eol(src, p, slen)
+    if next_p < 0i64 {
+      ok = 0i64
+      break
+    }
+    p = next_p
+  }
+
+  r6_free(sec_buf)
+  if ok == 0i64 {
+    toml_free(doc)
+    return Handle(0u64)
+  }
+  return doc
+}
+
+export fn toml_count(doc: Handle) -> i64 {
+  if u64(doc) == 0u64 {
+    return 0i64
+  }
+  return r6_get64(doc, TM_HDR_CNT)
+}
+
+fn tm_find_entry(doc: Handle, key: Handle) -> i64 {
+  if u64(doc) == 0u64 || u64(key) == 0u64 {
+    return -1i64
+  }
+  let klen: i64 = i64(r6_len(key))
+  let khash: u64 = tm_fnv64_slice(key, 0i64, klen)
+  let cnt: i64 = r6_get64(doc, TM_HDR_CNT)
+  let entries: Handle = Handle(u64(r6_get64(doc, TM_HDR_ENTRIES)))
+  let pool: Handle = Handle(u64(r6_get64(doc, TM_HDR_POOL)))
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let base: i64 = i * TM_ENT_WORDS
+    let eh: u64 = u64(r6_get64(entries, u64(base + 5i64)))
+    let elen: i64 = r6_get64(entries, u64(base + 1i64))
+    if eh == khash && elen == klen {
+      let eoff: i64 = r6_get64(entries, u64(base))
+      if tm_slice_eq_handle(pool, eoff, elen, key) != 0i64 {
+        return i
+      }
+    }
+    i = i + 1i64
+  }
+  return -1i64
+}
+
+export fn toml_has(doc: Handle, key: Handle) -> i64 {
+  if tm_find_entry(doc, key) >= 0i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn tm_slice_to_handle(pool: Handle, off: i64, ln: i64) -> Handle {
+  let out: Handle = r6_alloc(u64(ln))
+  if ln <= 0i64 {
+    return out
+  }
+  tether pool as pp, pn {
+    tether out as op, on {
+      let mut i: i64 = 0i64
+      while i < ln {
+        ptr_set8(op, u64(i), on, ptr_get8(pp, u64(off + i), pn))
+        i = i + 1i64
+      }
+    }
+  }
+  return out
+}
+
+export fn toml_get_str(doc: Handle, key: Handle) -> Handle {
+  let idx: i64 = tm_find_entry(doc, key)
+  if idx < 0i64 {
+    return Handle(0u64)
+  }
+  let entries: Handle = Handle(u64(r6_get64(doc, TM_HDR_ENTRIES)))
+  let pool: Handle = Handle(u64(r6_get64(doc, TM_HDR_POOL)))
+  let base: i64 = idx * TM_ENT_WORDS
+  let kind: i64 = r6_get64(entries, u64(base + 2i64))
+  let va: i64 = r6_get64(entries, u64(base + 3i64))
+  let vb: i64 = r6_get64(entries, u64(base + 4i64))
+  if kind == TM_KIND_STR {
+    return tm_slice_to_handle(pool, va, vb)
+  }
+  if kind == TM_KIND_ARR {
+    // Join inline string array elements with ','
+    let arr: Handle = Handle(u64(r6_get64(doc, TM_HDR_ARR)))
+    let mut total: i64 = 0i64
+    let mut k: i64 = 0i64
+    while k < vb {
+      if k > 0i64 { total = total + 1i64 }
+      total = total + r6_get64(arr, u64((va + k) * 2i64 + 1i64))
+      k = k + 1i64
+    }
+    let out: Handle = r6_alloc(u64(total))
+    let mut wp: i64 = 0i64
+    k = 0i64
+    while k < vb {
+      if k > 0i64 {
+        r6_set8(out, u64(wp), 44i64)
+        wp = wp + 1i64
+      }
+      let ioff: i64 = r6_get64(arr, u64((va + k) * 2i64))
+      let ilen: i64 = r6_get64(arr, u64((va + k) * 2i64 + 1i64))
+      let mut j: i64 = 0i64
+      while j < ilen {
+        r6_set8(out, u64(wp), r6_get8(pool, u64(ioff + j)))
+        wp = wp + 1i64
+        j = j + 1i64
+      }
+      k = k + 1i64
+    }
+    return out
+  }
+  return Handle(0u64)
+}
+
+export fn toml_get_i64(doc: Handle, key: Handle, def: i64) -> i64 {
+  let idx: i64 = tm_find_entry(doc, key)
+  if idx < 0i64 {
+    return def
+  }
+  let entries: Handle = Handle(u64(r6_get64(doc, TM_HDR_ENTRIES)))
+  let base: i64 = idx * TM_ENT_WORDS
+  if r6_get64(entries, u64(base + 2i64)) != TM_KIND_I64 {
+    return def
+  }
+  return r6_get64(entries, u64(base + 3i64))
+}
+
+export fn toml_get_bool(doc: Handle, key: Handle, def: i64) -> i64 {
+  let idx: i64 = tm_find_entry(doc, key)
+  if idx < 0i64 {
+    return def
+  }
+  let entries: Handle = Handle(u64(r6_get64(doc, TM_HDR_ENTRIES)))
+  let base: i64 = idx * TM_ENT_WORDS
+  if r6_get64(entries, u64(base + 2i64)) != TM_KIND_BOOL {
+    return def
+  }
+  return r6_get64(entries, u64(base + 3i64))
+}
+
+export fn toml_get_array_len(doc: Handle, key: Handle) -> i64 {
+  let idx: i64 = tm_find_entry(doc, key)
+  if idx < 0i64 {
+    return -1i64
+  }
+  let entries: Handle = Handle(u64(r6_get64(doc, TM_HDR_ENTRIES)))
+  let base: i64 = idx * TM_ENT_WORDS
+  if r6_get64(entries, u64(base + 2i64)) != TM_KIND_ARR {
+    return -1i64
+  }
+  return r6_get64(entries, u64(base + 4i64))
+}
+
+export fn toml_get_array_str(doc: Handle, key: Handle, item_idx: i64) -> Handle {
+  let idx: i64 = tm_find_entry(doc, key)
+  if idx < 0i64 || item_idx < 0i64 {
+    return Handle(0u64)
+  }
+  let entries: Handle = Handle(u64(r6_get64(doc, TM_HDR_ENTRIES)))
+  let base: i64 = idx * TM_ENT_WORDS
+  if r6_get64(entries, u64(base + 2i64)) != TM_KIND_ARR {
+    return Handle(0u64)
+  }
+  let arr_start: i64 = r6_get64(entries, u64(base + 3i64))
+  let arr_cnt: i64 = r6_get64(entries, u64(base + 4i64))
+  if item_idx >= arr_cnt {
+    return Handle(0u64)
+  }
+  let arr: Handle = Handle(u64(r6_get64(doc, TM_HDR_ARR)))
+  let pool: Handle = Handle(u64(r6_get64(doc, TM_HDR_POOL)))
+  let ioff: i64 = r6_get64(arr, u64((arr_start + item_idx) * 2i64))
+  let ilen: i64 = r6_get64(arr, u64((arr_start + item_idx) * 2i64 + 1i64))
+  return tm_slice_to_handle(pool, ioff, ilen)
+}

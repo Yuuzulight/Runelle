@@ -1,0 +1,176 @@
+// Runelle Stage-6d Standard Library: RFC 9562 UUID v7 & UUID v4
+// Pure Stage-6c Runelle (timestamp-ordered UUID v7, canonical 36-char format/parse, zero leaks)
+module s6_uuid
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+
+fn s6uu_hex_char(v: u64) -> i64 {
+  if v < 10u64 { return 48i64 + i64(v) }
+  return 87i64 + i64(v)
+}
+
+fn s6uu_hex_val(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return c - 48i64 }
+  if c >= 65i64 && c <= 70i64 { return c - 55i64 }
+  if c >= 97i64 && c <= 102i64 { return c - 87i64 }
+  return -1i64
+}
+
+// Generates a 16-byte RFC 9562 UUID v7 handle:
+//   bits  0..47: big-endian 48-bit unix_ms timestamp
+//   bits 48..51: version 0x7
+//   bits 52..63: 12-bit rand_a
+//   bits 64..65: RFC variant 0b10
+//   bits 66..127: 62-bit rand_b
+export fn uuid_v7(unix_ms: u64, rand_a: u64, rand_b: u64) -> Handle {
+  let out: Handle = r6_alloc(16u64)
+  tether out as p, n {
+    ptr_set8(p, 0u64, n, i64(shr(unix_ms, 40u64) & 255u64))
+    ptr_set8(p, 1u64, n, i64(shr(unix_ms, 32u64) & 255u64))
+    ptr_set8(p, 2u64, n, i64(shr(unix_ms, 24u64) & 255u64))
+    ptr_set8(p, 3u64, n, i64(shr(unix_ms, 16u64) & 255u64))
+    ptr_set8(p, 4u64, n, i64(shr(unix_ms, 8u64) & 255u64))
+    ptr_set8(p, 5u64, n, i64(unix_ms & 255u64))
+
+    ptr_set8(p, 6u64, n, i64(0x70u64 | (shr(rand_a, 8u64) & 15u64)))
+    ptr_set8(p, 7u64, n, i64(rand_a & 255u64))
+
+    ptr_set8(p, 8u64, n, i64(0x80u64 | (shr(rand_b, 56u64) & 63u64)))
+    ptr_set8(p, 9u64, n, i64(shr(rand_b, 48u64) & 255u64))
+    ptr_set8(p, 10u64, n, i64(shr(rand_b, 40u64) & 255u64))
+    ptr_set8(p, 11u64, n, i64(shr(rand_b, 32u64) & 255u64))
+    ptr_set8(p, 12u64, n, i64(shr(rand_b, 24u64) & 255u64))
+    ptr_set8(p, 13u64, n, i64(shr(rand_b, 16u64) & 255u64))
+    ptr_set8(p, 14u64, n, i64(shr(rand_b, 8u64) & 255u64))
+    ptr_set8(p, 15u64, n, i64(rand_b & 255u64))
+  }
+  return out
+}
+
+// Generates a 16-byte RFC 9562 UUID v4 handle from two 64-bit random words,
+// setting version 0x4 and RFC variant 0b10.
+export fn uuid_v4(rand_hi: u64, rand_lo: u64) -> Handle {
+  let out: Handle = r6_alloc(16u64)
+  tether out as p, n {
+    ptr_set8(p, 0u64, n, i64(shr(rand_hi, 56u64) & 255u64))
+    ptr_set8(p, 1u64, n, i64(shr(rand_hi, 48u64) & 255u64))
+    ptr_set8(p, 2u64, n, i64(shr(rand_hi, 40u64) & 255u64))
+    ptr_set8(p, 3u64, n, i64(shr(rand_hi, 32u64) & 255u64))
+    ptr_set8(p, 4u64, n, i64(shr(rand_hi, 24u64) & 255u64))
+    ptr_set8(p, 5u64, n, i64(shr(rand_hi, 16u64) & 255u64))
+    ptr_set8(p, 6u64, n, i64(0x40u64 | (shr(rand_hi, 8u64) & 15u64)))
+    ptr_set8(p, 7u64, n, i64(rand_hi & 255u64))
+
+    ptr_set8(p, 8u64, n, i64(0x80u64 | (shr(rand_lo, 56u64) & 63u64)))
+    ptr_set8(p, 9u64, n, i64(shr(rand_lo, 48u64) & 255u64))
+    ptr_set8(p, 10u64, n, i64(shr(rand_lo, 40u64) & 255u64))
+    ptr_set8(p, 11u64, n, i64(shr(rand_lo, 32u64) & 255u64))
+    ptr_set8(p, 12u64, n, i64(shr(rand_lo, 24u64) & 255u64))
+    ptr_set8(p, 13u64, n, i64(shr(rand_lo, 16u64) & 255u64))
+    ptr_set8(p, 14u64, n, i64(shr(rand_lo, 8u64) & 255u64))
+    ptr_set8(p, 15u64, n, i64(rand_lo & 255u64))
+  }
+  return out
+}
+
+// Formats a 16-byte UUID handle into canonical 36-character lowercase `8-4-4-4-12` String.
+export fn uuid_format(h: Handle) -> String {
+  geis r6_len(h) == 16u64
+  let out: Handle = r6_alloc(36u64)
+  tether h as sp, sn {
+    tether out as dp, dn {
+      let mut wp: u64 = 0u64
+      let mut i: u64 = 0u64
+      while i < 16u64 {
+        if i == 4u64 || i == 6u64 || i == 8u64 || i == 10u64 {
+          ptr_set8(dp, wp, dn, 45i64)
+          wp = wp + 1u64
+        }
+        let b: u64 = u64(ptr_get8(sp, i, sn)) & 255u64
+        ptr_set8(dp, wp, dn, s6uu_hex_char(shr(b, 4u64) & 15u64))
+        ptr_set8(dp, wp + 1u64, dn, s6uu_hex_char(b & 15u64))
+        wp = wp + 2u64
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// Parses a canonical 36-character hyphenated UUID string (case-insensitive hex) into a 16-byte Handle.
+// Returns Handle(0u64) if malformed.
+export fn uuid_parse(s: str) -> Handle {
+  if r6_len(s) != 36u64 {
+    return Handle(0u64)
+  }
+  let mut valid: i64 = 1i64
+  tether s as sp, sn {
+    if ptr_get8(sp, 8u64, sn) != 45i64 || ptr_get8(sp, 13u64, sn) != 45i64 || ptr_get8(sp, 18u64, sn) != 45i64 || ptr_get8(sp, 23u64, sn) != 45i64 {
+      valid = 0i64
+    } else {
+      let mut idx: u64 = 0u64
+      while idx < 36u64 {
+        if idx != 8u64 && idx != 13u64 && idx != 18u64 && idx != 23u64 {
+          if s6uu_hex_val(ptr_get8(sp, idx, sn)) < 0i64 {
+            valid = 0i64
+            break
+          }
+        }
+        idx = idx + 1u64
+      }
+    }
+  }
+  if valid == 0i64 {
+    return Handle(0u64)
+  }
+  let out: Handle = r6_alloc(16u64)
+  tether s as sp, sn {
+    tether out as dp, dn {
+      let mut rp: u64 = 0u64
+      let mut bi: u64 = 0u64
+      while bi < 16u64 {
+        if rp == 8u64 || rp == 13u64 || rp == 18u64 || rp == 23u64 {
+          rp = rp + 1u64
+        }
+        let hi: u64 = u64(s6uu_hex_val(ptr_get8(sp, rp, sn)))
+        let lo: u64 = u64(s6uu_hex_val(ptr_get8(sp, rp + 1u64, sn)))
+        ptr_set8(dp, bi, dn, i64(shl(hi, 4u64) | lo))
+        rp = rp + 2u64
+        bi = bi + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// Returns the UUID version nibble (0..15, e.g. 7 for UUIDv7, 4 for UUIDv4), or -1 if len != 16.
+export fn uuid_version(h: Handle) -> i64 {
+  if r6_len(h) != 16u64 {
+    return -1i64
+  }
+  let mut ver: i64 = -1i64
+  tether h as p, n {
+    let b6: u64 = u64(ptr_get8(p, 6u64, n)) & 255u64
+    ver = i64(shr(b6, 4u64) & 15u64)
+  }
+  return ver
+}
+
+// Unsigned big-endian lexicographic comparison of two 16-byte UUID handles (-1, 0, 1).
+export fn uuid_cmp(a: Handle, b: Handle) -> i64 {
+  geis r6_len(a) == 16u64 && r6_len(b) == 16u64
+  tether a as ap, an {
+    tether b as bp, bn {
+      let mut i: u64 = 0u64
+      while i < 16u64 {
+        let va: i64 = ptr_get8(ap, i, an)
+        let vb: i64 = ptr_get8(bp, i, bn)
+        if va < vb { return -1i64 }
+        if va > vb { return 1i64 }
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}

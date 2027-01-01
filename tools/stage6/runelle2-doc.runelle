@@ -1,0 +1,780 @@
+program
+
+// ============================================================================
+// Runelle 2.0 Stage-6 Native API Markdown Doc Generator (`runelle2-doc`)
+//
+// Pure Stage-6c native executable compiled with `rc6_3` + `runtime-stage6-vheap.o`.
+// Zero Node.js dependency, zero Stage-4 runtime dependency, libc.so.6 only.
+//
+// Extracts `///` doc comments and `export` / `manifest` / Spell `grant`
+// declarations from `.runelle` sources and `RMI1` `.rmi` interface files.
+//
+// Commands:
+//   runelle2-doc --version
+//   runelle2-doc --help
+//   runelle2-doc [-o <out.md>] <file1> [file2...]
+// ============================================================================
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_file_read(path_h: Handle) -> Handle
+extern fn r6_file_write(path_h: Handle, data_h: Handle) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_write_handle(data_h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+// ----------------------------------------------------------------------------
+// 1. Ownership, String & Growable Byte-Buffer Helpers (zero leaked handles)
+// ----------------------------------------------------------------------------
+
+fn free_opt(h: Handle) -> i64 {
+  if u64(h) != 0u64 { r6_free(h) }
+  return 0i64
+}
+
+fn print_lit(s: str) -> i64 {
+  let rc: i64 = r6_print_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_lit(s: str) -> i64 {
+  let rc: i64 = r6_eprint_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_pair(prefix: str, detail: Handle) -> i64 {
+  if u64(detail) == 0u64 {
+    r6_eprint_str(prefix)
+    r6_free(prefix)
+    return 0i64
+  }
+  let full: Handle = r6_str_concat(prefix, detail)
+  r6_free(prefix)
+  r6_eprint_str(full)
+  r6_free(full)
+  return 0i64
+}
+
+fn eq_lit(a: Handle, lit: str) -> i64 {
+  if u64(a) == 0u64 {
+    r6_free(lit)
+    return 0i64
+  }
+  let r: i64 = r6_str_eq(a, lit)
+  r6_free(lit)
+  return r
+}
+
+fn str_slice(s: Handle, start: u64, end_pos: u64) -> Handle {
+  let n: u64 = r6_len(s)
+  let mut st: u64 = start
+  let mut en: u64 = end_pos
+  if st > n { st = n }
+  if en > n { en = n }
+  if en < st { en = st }
+  let out_len: u64 = en - st
+  let out: Handle = r6_alloc(out_len)
+  if out_len > 0u64 {
+    r6_copy(out, 0u64, s, st, out_len)
+  }
+  return out
+}
+
+fn str_starts_with_at(s: Handle, pos: u64, limit: u64, lit: str) -> i64 {
+  let flen: u64 = r6_len(lit)
+  if pos + flen > limit {
+    r6_free(lit)
+    return 0i64
+  }
+  let mut ok: i64 = 1i64
+  tether s as sp, sn {
+    tether lit as fp, fn_len {
+      let mut i: u64 = 0u64
+      while i < flen {
+        if ptr_get8(sp, pos + i, sn) != ptr_get8(fp, i, fn_len) {
+          ok = 0i64
+          break
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  r6_free(lit)
+  return ok
+}
+
+fn is_hws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 { return 1i64 }
+  return 0i64
+}
+
+fn is_ident_cont(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return 1i64 }
+  if c >= 97i64 && c <= 122i64 { return 1i64 }
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  if c == 95i64 { return 1i64 }
+  return 0i64
+}
+
+fn path_basename_no_ext(p: Handle) -> Handle {
+  let n: u64 = r6_len(p)
+  let mut start: u64 = 0u64
+  let mut i: u64 = n
+  while i > 0u64 {
+    i = i - 1u64
+    let ch: i64 = r6_get8(p, i)
+    if ch == 47i64 || ch == 92i64 {
+      start = i + 1u64
+      break
+    }
+  }
+  let mut end_pos: u64 = n
+  let mut j: u64 = n
+  while j > start {
+    j = j - 1u64
+    if r6_get8(p, j) == 46i64 {
+      end_pos = j
+      break
+    }
+  }
+  return str_slice(p, start, end_pos)
+}
+
+fn u64_to_dec(val: u64) -> Handle {
+  if val == 0u64 { return "0" }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut v: u64 = val
+  let mut cnt: u64 = 0u64
+  while v > 0u64 {
+    let d: u64 = v % 10u64
+    r6_set8(tmp, cnt, 48i64 + i64(d))
+    v = v / 10u64
+    cnt = cnt + 1u64
+  }
+  let out: Handle = r6_alloc(cnt)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    r6_set8(out, i, r6_get8(tmp, cnt - 1u64 - i))
+    i = i + 1u64
+  }
+  r6_free(tmp)
+  return out
+}
+
+// Growable byte buffer: [data_h, len, cap]
+fn buf_new(init_cap: u64) -> Handle {
+  let cap: u64 = if init_cap < 64u64 { 64u64 } else { init_cap }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(cap)
+  r6_set64(hdr, 0u64, i64(u64(data)))
+  r6_set64(hdr, 1u64, 0i64)
+  r6_set64(hdr, 2u64, i64(cap))
+  return hdr
+}
+
+fn buf_ensure(hdr: Handle, extra: u64) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  let mut cap: u64 = u64(r6_get64(hdr, 2u64))
+  let need: u64 = cur_len + extra
+  if need <= cap { return 0i64 }
+  while cap < need {
+    cap = cap * 2u64
+  }
+  r6_realloc(data, cap)
+  r6_set64(hdr, 2u64, i64(cap))
+  return 0i64
+}
+
+fn buf_len(hdr: Handle) -> u64 {
+  return u64(r6_get64(hdr, 1u64))
+}
+
+fn buf_clear(hdr: Handle) -> i64 {
+  r6_set64(hdr, 1u64, 0i64)
+  return 0i64
+}
+
+fn buf_push_byte(hdr: Handle, b: i64) -> i64 {
+  buf_ensure(hdr, 1u64)
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_set8(data, cur_len, b)
+  r6_set64(hdr, 1u64, i64(cur_len + 1u64))
+  return 0i64
+}
+
+fn buf_push_slice(hdr: Handle, src: Handle, off: u64, n: u64) -> i64 {
+  if n == 0u64 { return 0i64 }
+  buf_ensure(hdr, n)
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_copy(data, cur_len, src, off, n)
+  r6_set64(hdr, 1u64, i64(cur_len + n))
+  return 0i64
+}
+
+fn buf_push_handle(hdr: Handle, s: Handle) -> i64 {
+  return buf_push_slice(hdr, s, 0u64, r6_len(s))
+}
+
+fn buf_push_lit(hdr: Handle, lit: str) -> i64 {
+  buf_push_handle(hdr, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn buf_push_u64(hdr: Handle, v: u64) -> i64 {
+  let d: Handle = u64_to_dec(v)
+  buf_push_handle(hdr, d)
+  r6_free(d)
+  return 0i64
+}
+
+fn buf_push_buf(dst: Handle, src_hdr: Handle) -> i64 {
+  let slen: u64 = u64(r6_get64(src_hdr, 1u64))
+  if slen == 0u64 { return 0i64 }
+  let sdata: Handle = Handle(u64(r6_get64(src_hdr, 0u64)))
+  return buf_push_slice(dst, sdata, 0u64, slen)
+}
+
+fn buf_finish(hdr: Handle) -> Handle {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_realloc(data, cur_len)
+  r6_free(hdr)
+  return data
+}
+
+fn buf_free(hdr: Handle) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  r6_free(data)
+  r6_free(hdr)
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 2. RMI1 Interface -> Markdown Generator
+// ----------------------------------------------------------------------------
+
+fn next_word_end(s: Handle, start: u64, limit: u64) -> u64 {
+  let mut i: u64 = start
+  while i < limit && is_hws(r6_get8(s, i)) == 0i64 {
+    i = i + 1u64
+  }
+  return i
+}
+
+fn skip_hws(s: Handle, start: u64, limit: u64) -> u64 {
+  let mut i: u64 = start
+  while i < limit && is_hws(r6_get8(s, i)) != 0i64 {
+    i = i + 1u64
+  }
+  return i
+}
+
+fn generate_doc_rmi(src: Handle, file_path: Handle, out: Handle) -> i64 {
+  let n: u64 = r6_len(src)
+  let mut mod_name: Handle = Handle(0u64)
+  let mut hash_str: Handle = Handle(0u64)
+  let mut abi_str: Handle = Handle(0u64)
+
+  let sec_types: Handle = buf_new(256u64)
+  let sec_svcs: Handle = buf_new(128u64)
+  let sec_fns: Handle = buf_new(512u64)
+  let mut n_types: u64 = 0u64
+  let mut n_svcs: u64 = 0u64
+  let mut n_fns: u64 = 0u64
+
+  let mut pos: u64 = 0u64
+  while pos < n {
+    let ls: u64 = pos
+    let mut le: u64 = pos
+    while le < n && r6_get8(src, le) != 10i64 { le = le + 1u64 }
+    let next_p: u64 = if le < n { le + 1u64 } else { n }
+    let mut te: u64 = le
+    if te > ls && r6_get8(src, te - 1u64) == 13i64 { te = te - 1u64 }
+
+    if str_starts_with_at(src, ls, te, "MODULE ") != 0i64 {
+      free_opt(mod_name)
+      mod_name = str_slice(src, ls + 7u64, te)
+    } else if str_starts_with_at(src, ls, te, "HASH ") != 0i64 {
+      free_opt(hash_str)
+      hash_str = str_slice(src, ls + 5u64, te)
+    } else if str_starts_with_at(src, ls, te, "ABI ") != 0i64 {
+      free_opt(abi_str)
+      abi_str = str_slice(src, ls + 4u64, te)
+    } else if str_starts_with_at(src, ls, te, "STRUCT ") != 0i64 {
+      let ns: u64 = skip_hws(src, ls + 7u64, te)
+      let ne: u64 = next_word_end(src, ns, te)
+      buf_push_lit(sec_types, "### `struct ")
+      buf_push_slice(sec_types, src, ns, ne - ns)
+      buf_push_lit(sec_types, "`\n\n```rmi\n")
+      buf_push_slice(sec_types, src, ls, te - ls)
+      buf_push_lit(sec_types, "\n```\n\n")
+      n_types = n_types + 1u64
+    } else if str_starts_with_at(src, ls, te, "ENUM ") != 0i64 {
+      let ns: u64 = skip_hws(src, ls + 5u64, te)
+      let ne: u64 = next_word_end(src, ns, te)
+      buf_push_lit(sec_types, "### `enum ")
+      buf_push_slice(sec_types, src, ns, ne - ns)
+      buf_push_lit(sec_types, "`\n\n```rmi\n")
+      buf_push_slice(sec_types, src, ls, te - ls)
+      buf_push_lit(sec_types, "\n```\n\n")
+      n_types = n_types + 1u64
+    } else if str_starts_with_at(src, ls, te, "SERVICE ") != 0i64 {
+      let ns: u64 = skip_hws(src, ls + 8u64, te)
+      let ne: u64 = next_word_end(src, ns, te)
+      buf_push_lit(sec_svcs, "### `service ")
+      buf_push_slice(sec_svcs, src, ns, ne - ns)
+      buf_push_lit(sec_svcs, "`\n\n```rmi\n")
+      buf_push_slice(sec_svcs, src, ls, te - ls)
+      buf_push_lit(sec_svcs, "\n```\n\n")
+      n_svcs = n_svcs + 1u64
+    } else if str_starts_with_at(src, ls, te, "FN ") != 0i64 {
+      let ns: u64 = skip_hws(src, ls + 3u64, te)
+      let ne: u64 = next_word_end(src, ns, te)
+      buf_push_lit(sec_fns, "### `")
+      buf_push_slice(sec_fns, src, ns, ne - ns)
+      buf_push_lit(sec_fns, "`\n\n```rmi\n")
+      buf_push_slice(sec_fns, src, ls, te - ls)
+      buf_push_lit(sec_fns, "\n```\n\n")
+      n_fns = n_fns + 1u64
+    }
+    pos = next_p
+  }
+
+  if u64(mod_name) == 0u64 {
+    mod_name = path_basename_no_ext(file_path)
+  }
+
+  buf_push_lit(out, "# Module `")
+  buf_push_handle(out, mod_name)
+  buf_push_lit(out, "`\n\n> Source: `")
+  buf_push_handle(out, file_path)
+  buf_push_lit(out, "` | Format: `RMI1`")
+  if u64(abi_str) != 0u64 {
+    buf_push_lit(out, " | ABI: `")
+    buf_push_handle(out, abi_str)
+    buf_push_lit(out, "`")
+  }
+  if u64(hash_str) != 0u64 {
+    buf_push_lit(out, " | Hash: `")
+    buf_push_handle(out, hash_str)
+    buf_push_lit(out, "`")
+  }
+  buf_push_lit(out, " | Exports: ")
+  buf_push_u64(out, n_fns)
+  buf_push_lit(out, " functions, ")
+  buf_push_u64(out, n_types)
+  buf_push_lit(out, " types, ")
+  buf_push_u64(out, n_svcs)
+  buf_push_lit(out, " services\n\n")
+
+  if n_types > 0u64 {
+    buf_push_lit(out, "## Types\n\n")
+    buf_push_buf(out, sec_types)
+  }
+  if n_svcs > 0u64 {
+    buf_push_lit(out, "## Services\n\n")
+    buf_push_buf(out, sec_svcs)
+  }
+  if n_fns > 0u64 {
+    buf_push_lit(out, "## Functions\n\n")
+    buf_push_buf(out, sec_fns)
+  }
+
+  free_opt(mod_name)
+  free_opt(hash_str)
+  free_opt(abi_str)
+  buf_free(sec_types)
+  buf_free(sec_svcs)
+  buf_free(sec_fns)
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 3. Stage-6 `.runelle` Source -> Markdown Generator
+// ----------------------------------------------------------------------------
+
+// Strip leading `export `, `manifest `, or Spell `grant ` (when followed by decl kw).
+// Returns offset of declaration keyword (fn/art/struct/form/enum/element/const/rune/service/foundation/trait),
+// or 0 if line is not an exported declaration.
+fn exported_decl_kw_offset(src: Handle, ts: u64, te: u64) -> u64 {
+  let mut after_vis: u64 = 0u64
+  if str_starts_with_at(src, ts, te, "export ") != 0i64 {
+    after_vis = skip_hws(src, ts + 7u64, te)
+  } else if str_starts_with_at(src, ts, te, "manifest ") != 0i64 {
+    after_vis = skip_hws(src, ts + 9u64, te)
+  } else if str_starts_with_at(src, ts, te, "grant ") != 0i64 {
+    after_vis = skip_hws(src, ts + 6u64, te)
+  } else {
+    return 0u64
+  }
+  if str_starts_with_at(src, after_vis, te, "fn ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "art ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "struct ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "form ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "enum ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "element ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "service ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "foundation ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "const ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "rune ") != 0i64 { return after_vis }
+  if str_starts_with_at(src, after_vis, te, "trait ") != 0i64 { return after_vis }
+  return 0u64
+}
+
+fn find_brace_on_line(src: Handle, start: u64, end_pos: u64, target_ch: i64) -> u64 {
+  let mut i: u64 = start
+  while i < end_pos {
+    let c: i64 = r6_get8(src, i)
+    if c == 47i64 && i + 1u64 < end_pos && r6_get8(src, i + 1u64) == 47i64 {
+      return end_pos
+    }
+    if c == target_ch { return i }
+    i = i + 1u64
+  }
+  return end_pos
+}
+
+fn extract_ident_end(src: Handle, start: u64, limit: u64) -> u64 {
+  let mut i: u64 = start
+  while i < limit && is_ident_cont(r6_get8(src, i)) != 0i64 {
+    i = i + 1u64
+  }
+  return i
+}
+
+fn generate_doc_runelle(src: Handle, file_path: Handle, out: Handle) -> i64 {
+  let n: u64 = r6_len(src)
+  let mut mod_name: Handle = Handle(0u64)
+  let mod_doc: Handle = buf_new(256u64)
+  let pending_doc: Handle = buf_new(256u64)
+
+  let sec_consts: Handle = buf_new(128u64)
+  let sec_types: Handle = buf_new(512u64)
+  let sec_svcs: Handle = buf_new(256u64)
+  let sec_fns: Handle = buf_new(1024u64)
+
+  let mut n_consts: u64 = 0u64
+  let mut n_types: u64 = 0u64
+  let mut n_svcs: u64 = 0u64
+  let mut n_fns: u64 = 0u64
+
+  let mut pos: u64 = 0u64
+  while pos < n {
+    let ls: u64 = pos
+    let mut le: u64 = pos
+    while le < n && r6_get8(src, le) != 10i64 { le = le + 1u64 }
+    let mut next_p: u64 = if le < n { le + 1u64 } else { n }
+
+    let mut te: u64 = le
+    if te > ls && r6_get8(src, te - 1u64) == 13i64 { te = te - 1u64 }
+    while te > ls && is_hws(r6_get8(src, te - 1u64)) != 0i64 { te = te - 1u64 }
+    let ts: u64 = skip_hws(src, ls, te)
+
+    if ts == te {
+      buf_clear(pending_doc)
+    } else if str_starts_with_at(src, ts, te, "///") != 0i64 {
+      let mut ds: u64 = ts + 3u64
+      if ds < te && r6_get8(src, ds) == 32i64 { ds = ds + 1u64 }
+      buf_push_slice(pending_doc, src, ds, te - ds)
+      buf_push_byte(pending_doc, 10i64)
+    } else if str_starts_with_at(src, ts, te, "//!") != 0i64 {
+      let mut ds: u64 = ts + 3u64
+      if ds < te && r6_get8(src, ds) == 32i64 { ds = ds + 1u64 }
+      buf_push_slice(mod_doc, src, ds, te - ds)
+      buf_push_byte(mod_doc, 10i64)
+    } else if str_starts_with_at(src, ts, te, "//") != 0i64 {
+      // Non-doc regular comment: keep any preceding /// intact only if none yet
+      let mut noop: i64 = 0i64
+      noop = noop + 1i64
+    } else if str_starts_with_at(src, ts, te, "module ") != 0i64 || str_starts_with_at(src, ts, te, "domain ") != 0i64 {
+      let ns: u64 = skip_hws(src, ts + 7u64, te)
+      let ne: u64 = extract_ident_end(src, ns, te)
+      free_opt(mod_name)
+      mod_name = str_slice(src, ns, ne)
+      if buf_len(pending_doc) > 0u64 && buf_len(mod_doc) == 0u64 {
+        buf_push_buf(mod_doc, pending_doc)
+      }
+      buf_clear(pending_doc)
+    } else {
+      let kw_off: u64 = exported_decl_kw_offset(src, ts, te)
+      if kw_off > 0u64 {
+        let is_fn: i64 = if str_starts_with_at(src, kw_off, te, "fn ") != 0i64 || str_starts_with_at(src, kw_off, te, "art ") != 0i64 { 1i64 } else { 0i64 }
+        let is_const: i64 = if str_starts_with_at(src, kw_off, te, "const ") != 0i64 || str_starts_with_at(src, kw_off, te, "rune ") != 0i64 { 1i64 } else { 0i64 }
+        let is_svc: i64 = if str_starts_with_at(src, kw_off, te, "service ") != 0i64 || str_starts_with_at(src, kw_off, te, "foundation ") != 0i64 { 1i64 } else { 0i64 }
+
+        let kw_end: u64 = next_word_end(src, kw_off, te)
+        let name_s: u64 = skip_hws(src, kw_end, te)
+        let name_e: u64 = extract_ident_end(src, name_s, te)
+
+        if is_fn != 0i64 {
+          let mut sig_e: u64 = find_brace_on_line(src, ts, te, 123i64)
+          while sig_e > ts && is_hws(r6_get8(src, sig_e - 1u64)) != 0i64 {
+            sig_e = sig_e - 1u64
+          }
+          buf_push_lit(sec_fns, "### `")
+          buf_push_slice(sec_fns, src, name_s, name_e - name_s)
+          buf_push_lit(sec_fns, "`\n\n```runelle\n")
+          buf_push_slice(sec_fns, src, ts, sig_e - ts)
+          buf_push_lit(sec_fns, "\n```\n\n")
+          if buf_len(pending_doc) > 0u64 {
+            buf_push_buf(sec_fns, pending_doc)
+            buf_push_byte(sec_fns, 10i64)
+          }
+          n_fns = n_fns + 1u64
+        } else if is_const != 0i64 {
+          buf_push_lit(sec_consts, "### `")
+          buf_push_slice(sec_consts, src, name_s, name_e - name_s)
+          buf_push_lit(sec_consts, "`\n\n```runelle\n")
+          buf_push_slice(sec_consts, src, ts, te - ts)
+          buf_push_lit(sec_consts, "\n```\n\n")
+          if buf_len(pending_doc) > 0u64 {
+            buf_push_buf(sec_consts, pending_doc)
+            buf_push_byte(sec_consts, 10i64)
+          }
+          n_consts = n_consts + 1u64
+        } else {
+          // Struct / form / enum / element / service / foundation / trait (may span multiple lines until '}')
+          let target_sec: Handle = if is_svc != 0i64 { sec_svcs } else { sec_types }
+          buf_push_lit(target_sec, "### `")
+          buf_push_slice(target_sec, src, name_s, name_e - name_s)
+          buf_push_lit(target_sec, "`\n\n```runelle\n")
+          buf_push_slice(target_sec, src, ts, te - ts)
+          buf_push_byte(target_sec, 10i64)
+
+          let has_open: i64 = if find_brace_on_line(src, ts, te, 123i64) < te { 1i64 } else { 0i64 }
+          let has_close: i64 = if find_brace_on_line(src, ts, te, 125i64) < te { 1i64 } else { 0i64 }
+          if has_open != 0i64 && has_close == 0i64 {
+            while next_p < n {
+              let bls: u64 = next_p
+              let mut ble: u64 = next_p
+              while ble < n && r6_get8(src, ble) != 10i64 { ble = ble + 1u64 }
+              let bnext: u64 = if ble < n { ble + 1u64 } else { n }
+              let mut bte: u64 = ble
+              if bte > bls && r6_get8(src, bte - 1u64) == 13i64 { bte = bte - 1u64 }
+              while bte > bls && is_hws(r6_get8(src, bte - 1u64)) != 0i64 { bte = bte - 1u64 }
+              buf_push_slice(target_sec, src, bls, bte - bls)
+              buf_push_byte(target_sec, 10i64)
+              next_p = bnext
+              if find_brace_on_line(src, bls, bte, 125i64) < bte {
+                break
+              }
+            }
+          }
+
+          buf_push_lit(target_sec, "```\n\n")
+          if buf_len(pending_doc) > 0u64 {
+            buf_push_buf(target_sec, pending_doc)
+            buf_push_byte(target_sec, 10i64)
+          }
+          if is_svc != 0i64 {
+            n_svcs = n_svcs + 1u64
+          } else {
+            n_types = n_types + 1u64
+          }
+        }
+      }
+      buf_clear(pending_doc)
+    }
+
+    pos = next_p
+  }
+
+  if u64(mod_name) == 0u64 {
+    mod_name = path_basename_no_ext(file_path)
+  }
+
+  buf_push_lit(out, "# Module `")
+  buf_push_handle(out, mod_name)
+  buf_push_lit(out, "`\n\n> Source: `")
+  buf_push_handle(out, file_path)
+  buf_push_lit(out, "` | Exports: ")
+  buf_push_u64(out, n_fns)
+  buf_push_lit(out, " functions, ")
+  buf_push_u64(out, n_types)
+  buf_push_lit(out, " types, ")
+  buf_push_u64(out, n_svcs)
+  buf_push_lit(out, " services, ")
+  buf_push_u64(out, n_consts)
+  buf_push_lit(out, " constants\n\n")
+
+  if buf_len(mod_doc) > 0u64 {
+    buf_push_buf(out, mod_doc)
+    buf_push_byte(out, 10i64)
+  }
+  if n_consts > 0u64 {
+    buf_push_lit(out, "## Constants\n\n")
+    buf_push_buf(out, sec_consts)
+  }
+  if n_types > 0u64 {
+    buf_push_lit(out, "## Types\n\n")
+    buf_push_buf(out, sec_types)
+  }
+  if n_svcs > 0u64 {
+    buf_push_lit(out, "## Services\n\n")
+    buf_push_buf(out, sec_svcs)
+  }
+  if n_fns > 0u64 {
+    buf_push_lit(out, "## Functions\n\n")
+    buf_push_buf(out, sec_fns)
+  }
+
+  free_opt(mod_name)
+  buf_free(mod_doc)
+  buf_free(pending_doc)
+  buf_free(sec_consts)
+  buf_free(sec_types)
+  buf_free(sec_svcs)
+  buf_free(sec_fns)
+  return 0i64
+}
+
+fn is_rmi_source(src: Handle) -> i64 {
+  let n: u64 = r6_len(src)
+  if n < 5u64 { return 0i64 }
+  if str_starts_with_at(src, 0u64, n, "RMI1\n") != 0i64 { return 1i64 }
+  if str_starts_with_at(src, 0u64, n, "RMI1\r\n") != 0i64 { return 1i64 }
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 4. CLI Dispatch
+// ----------------------------------------------------------------------------
+
+fn print_help() -> i64 {
+  print_lit("Usage:")
+  print_lit("  runelle2-doc --version")
+  print_lit("  runelle2-doc --help")
+  print_lit("  runelle2-doc [-o <out.md>] <file1.runelle|.rmi> [file2...]")
+  return 0i64
+}
+
+fn run_cli() -> i64 {
+  let argc: i64 = r6_argc()
+  if argc < 2i64 {
+    return print_help()
+  }
+  let arg1: Handle = r6_argv(1i64)
+  if eq_lit(arg1, "--version") != 0i64 || eq_lit(arg1, "-V") != 0i64 {
+    r6_free(arg1)
+    print_lit("runelle2-doc 2.0.0-stage6")
+    return 0i64
+  }
+  if eq_lit(arg1, "--help") != 0i64 || eq_lit(arg1, "-h") != 0i64 || eq_lit(arg1, "help") != 0i64 {
+    r6_free(arg1)
+    return print_help()
+  }
+  r6_free(arg1)
+
+  let mut out_path: Handle = Handle(0u64)
+  let files: Handle = r6_alloc(u64(argc) * 8u64)
+  let mut n_files: u64 = 0u64
+  let mut i: i64 = 1i64
+  while i < argc {
+    let a: Handle = r6_argv(i)
+    if eq_lit(a, "-o") != 0i64 {
+      r6_free(a)
+      if i + 1i64 >= argc {
+        eprint_lit("runelle2-doc: -o requires an output path")
+        free_opt(out_path)
+        let mut k: u64 = 0u64
+        while k < n_files {
+          r6_free(Handle(u64(r6_get64(files, k))))
+          k = k + 1u64
+        }
+        r6_free(files)
+        return 1i64
+      }
+      free_opt(out_path)
+      out_path = r6_argv(i + 1i64)
+      i = i + 2i64
+    } else {
+      r6_set64(files, n_files, i64(u64(a)))
+      n_files = n_files + 1u64
+      i = i + 1i64
+    }
+  }
+
+  if n_files == 0u64 {
+    eprint_lit("runelle2-doc: at least one input file is required")
+    free_opt(out_path)
+    r6_free(files)
+    return 1i64
+  }
+
+  let out: Handle = buf_new(1024u64)
+  let mut fi: u64 = 0u64
+  while fi < n_files {
+    let fp: Handle = Handle(u64(r6_get64(files, fi)))
+    let src: Handle = r6_file_read(fp)
+    if u64(src) == 0u64 {
+      eprint_pair("runelle2-doc: failed to read file: ", fp)
+      buf_free(out)
+      free_opt(out_path)
+      let mut k: u64 = 0u64
+      while k < n_files {
+        r6_free(Handle(u64(r6_get64(files, k))))
+        k = k + 1u64
+      }
+      r6_free(files)
+      return 1i64
+    }
+    if fi > 0u64 {
+      buf_push_lit(out, "---\n\n")
+    }
+    if is_rmi_source(src) != 0i64 {
+      generate_doc_rmi(src, fp, out)
+    } else {
+      generate_doc_runelle(src, fp, out)
+    }
+    r6_free(src)
+    fi = fi + 1u64
+  }
+
+  let mut k2: u64 = 0u64
+  while k2 < n_files {
+    r6_free(Handle(u64(r6_get64(files, k2))))
+    k2 = k2 + 1u64
+  }
+  r6_free(files)
+
+  let md: Handle = buf_finish(out)
+  if u64(out_path) != 0u64 {
+    let rc: i64 = r6_file_write(out_path, md)
+    r6_free(md)
+    if rc != 0i64 {
+      eprint_pair("runelle2-doc: failed to write output: ", out_path)
+      r6_free(out_path)
+      return 1i64
+    }
+    r6_free(out_path)
+    return 0i64
+  }
+
+  r6_write_handle(md)
+  r6_free(md)
+  return 0i64
+}
+
+fn main() -> i64 {
+  let rc: i64 = run_cli()
+  geis r6_vheap_live_handles() == 0u64
+  return rc
+}

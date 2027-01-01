@@ -1,0 +1,125 @@
+// Runelle 2.0 (Stage-6) Showcase 03: Generics, Traits, Spell `grant` & Closures
+//
+// Demonstrates:
+//   1. Monomorphized generic structs (`struct Box<T>`) and generic functions (`fn<T>`).
+//   2. Static trait dispatch via `trait` / `impl Trait for Type` / Spell `grant Trait for Type`
+//      with zero vtables and zero indirect calls on bounded generics.
+//   3. Function pointers (`fn(i64) -> i64`) and closures (`Fn(...) -> R`), including
+//      0-capture, 1-capture inline (0 heap allocs), and returned multi-capture closures.
+
+program
+
+struct Box<T> {
+  val: T,
+}
+
+struct Circuit {
+  power: i64,
+}
+
+struct Crest {
+  rank: i64,
+}
+
+trait Evaluable {
+  fn score(self) -> i64
+}
+
+impl Circuit {
+  fn make(power: i64) -> Circuit {
+    return Circuit { power: power }
+  }
+
+  fn boost(self, factor: i64) -> Circuit {
+    return Circuit { power: self.power * factor }
+  }
+}
+
+impl Evaluable for Circuit {
+  fn score(self) -> i64 {
+    return self.power + 10i64
+  }
+}
+
+grant Evaluable for Crest {
+  fn score(self) -> i64 {
+    return self.rank * 12i64
+  }
+}
+
+fn identity<T>(x: T) -> T {
+  return x
+}
+
+export fn evaluate<T: Evaluable>(item: T) -> i64 {
+  return item.score()
+}
+
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_print_u64(v: u64) -> i64
+extern fn r6_f64_to_bits(v: f64) -> u64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+fn double_i64(x: i64) -> i64 {
+  return x * 2i64
+}
+
+fn apply_fp(f: fn(i64) -> i64, x: i64) -> i64 {
+  return f(x)
+}
+
+fn apply_cl(f: Fn(i64) -> i64, x: i64) -> i64 {
+  return f(x)
+}
+
+fn make_linear(slope: i64, intercept: i64) -> Fn(i64) -> i64 {
+  return |x: i64| -> i64 { x * slope + intercept }
+}
+
+fn make_f64_affine(gain: f64, bias: f64) -> Fn(f64) -> f64 {
+  return |x: f64| -> f64 { x * gain + bias }
+}
+
+fn main() -> i64 {
+  let title: str = "Runelle 2.0 Stage-6: Generics, Traits & Closures"
+  r6_print_str(title)
+  r6_free(title)
+
+  // 1. Monomorphized Box<T> and identity<T>
+  let bi: Box<i64> = Box<i64> { val: 42i64 }
+  let bf: Box<f64> = Box<f64> { val: 3.5 }
+  r6_print_i64(identity(bi.val))
+  r6_print_u64(r6_f64_to_bits(identity<f64>(bf.val)))
+
+  // 2. Inherent impl + Standard impl Trait + Spell grant Trait (static dispatch)
+  let c: Circuit = Circuit::make(8i64).boost(3i64)
+  let r: Crest = Crest { rank: 5i64 }
+  r6_print_i64(evaluate(c))
+  r6_print_i64(evaluate(r))
+
+  // 3. Function pointer + 0-cap & 1-cap inline closures (0 heap allocs)
+  r6_print_i64(apply_fp(double_i64, 21i64))
+  let zero_cap: Fn() -> i64 = || -> i64 { 99i64 }
+  r6_print_i64(zero_cap())
+
+  let offset: i64 = 100i64
+  let one_cap: Fn(i64) -> i64 = |x: i64| -> i64 { x + offset }
+  r6_print_i64(apply_cl(one_cap, 23i64))
+
+  // 4. Returned multi-capture closures (env handle freed cleanly after use)
+  let linear: Fn(i64) -> i64 = make_linear(4i64, 7i64)
+  r6_print_i64(linear(9i64))
+  r6_print_i64(apply_cl(linear, 5i64))
+  r6_free(Handle(linear.__env))
+
+  let f_aff: Fn(f64) -> f64 = make_f64_affine(2.5, 1.25)
+  r6_print_u64(r6_f64_to_bits(f_aff(4.0)))
+  r6_free(Handle(f_aff.__env))
+
+  let live: u64 = r6_vheap_live_handles()
+  geis live == 0u64
+  r6_print_u64(live)
+  return 0i64
+}

@@ -67,7 +67,7 @@ function providePrepareRename(uri, analysis, position, workspaceAnalyses, stdlib
 function checkNameCollision(target, newName, ownerAnalysis) {
   if (!ownerAnalysis || newName === target.name) return;
 
-  if (target.kind === 'parameter' || target.kind === 'local' || target.kind === 'matchBinding') {
+  if (target.kind === 'parameter' || target.kind === 'local' || target.kind === 'matchBinding' || target.kind === 'tetherBinding') {
     const scope = target.scope;
     if (scope?.paramsByName?.has(newName)) {
       throw new LspResponseError(INVALID_PARAMS, `Name collision: parameter '${newName}' already exists in '${scope.name}'`);
@@ -76,7 +76,8 @@ function checkNameCollision(target, newName, ownerAnalysis) {
       throw new LspResponseError(INVALID_PARAMS, `Name collision: binding '${newName}' already exists in '${scope.name}'`);
     }
     if (ownerAnalysis.constantsByName.has(newName) || ownerAnalysis.structsByName.has(newName) ||
-        ownerAnalysis.enumsByName.has(newName) || ownerAnalysis.collectionsByName.has(newName)) {
+        ownerAnalysis.enumsByName.has(newName) || ownerAnalysis.servicesByName?.has(newName) ||
+        ownerAnalysis.collectionsByName.has(newName)) {
       throw new LspResponseError(INVALID_PARAMS, `Name collision: '${newName}' shadows a top-level declaration`);
     }
     return;
@@ -103,6 +104,7 @@ function checkNameCollision(target, newName, ownerAnalysis) {
     ownerAnalysis.functionsByName.has(newName) ||
     ownerAnalysis.structsByName.has(newName) ||
     ownerAnalysis.enumsByName.has(newName) ||
+    ownerAnalysis.servicesByName?.has(newName) ||
     ownerAnalysis.collectionsByName.has(newName) ||
     ownerAnalysis.traitsByName.has(newName) ||
     ownerAnalysis.constantsByName.has(newName) ||

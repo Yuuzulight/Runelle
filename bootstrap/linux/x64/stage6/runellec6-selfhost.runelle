@@ -4770,12 +4770,38 @@ fn opt_copy_prop_and_fold() -> i64 {
 
 fn opt_local_cse() -> i64 {
   let n = get(F_IR_CNT)
+  let vc = get(F_VR_CNT)
+  let mut ci = 0
+  while ci < vc { put(VR_COPY_BASE + ci, -1) ci = ci + 1 }
   let mut cse_n = 0
   let mut i = 0
   while i < n {
     let base = IR_BASE + i * 6
     let op = get(base)
-    if op == IR_LABEL || op == IR_JMP || op == IR_BR_IF || op == IR_BR_IF_NOT || op == IR_CALL || op == IR_LOOP_BEGIN || op == IR_LOOP_END {
+    if op == IR_NOP { i = i + 1 continue }
+    let mut a = get(base + 3)
+    let mut b = get(base + 4)
+    // Propagate CSE aliases to all subsequent operand reads
+    if op == IR_MOV || op == IR_NEG || op == IR_BNOT || op == IR_LNOT || op == IR_FNEG || op == IR_FSQRT ||
+       op == IR_I2F || op == IR_F2I || op == IR_F32_TO_F64 || op == IR_F64_TO_F32 ||
+       op == IR_IEXT || op == IR_ITRUNC || op == IR_BR_IF || op == IR_BR_IF_NOT ||
+       op == IR_CALL_ARG || op == IR_RET || op == IR_WRITE_BYTE ||
+       op == IR_VSPLAT || op == IR_VEXT0 || op == IR_VEXT1 || op == IR_VHSUM ||
+       op == IR_CALL_IND || op == IR_MEM_VAL {
+      a = vr_resolve_copy(a)
+      put(base + 3, a)
+    } else if op == IR_RET2 || op == IR_VMAKE2 || op == IR_VPACK2_F32 || op == IR_VMOVLH ||
+              op == IR_MEM_BOUNDS || op == IR_MEM_LOAD || op == IR_MEM_STORE ||
+              (op >= IR_ADD && op <= IR_CMP_GE) {
+      a = vr_resolve_copy(a)
+      b = vr_resolve_copy(b)
+      put(base + 3, a)
+      put(base + 4, b)
+    }
+    if op == IR_LABEL || op == IR_JMP || op == IR_BR_IF || op == IR_BR_IF_NOT ||
+       op == IR_CALL || op == IR_CALL_IND || op == IR_SVC_CALL ||
+       op == IR_SVC_PUSH || op == IR_SVC_POP || op == IR_WRITE_BYTE ||
+       op == IR_LOOP_BEGIN || op == IR_LOOP_END {
       cse_n = 0
       i = i + 1
       continue
@@ -4785,8 +4811,6 @@ fn opt_local_cse() -> i64 {
     if pure != 0 {
       let ty = get(base + 1)
       let dst = get(base + 2)
-      let a = get(base + 3)
-      let b = get(base + 4)
       if dst >= 0 && get(VR_MUT_BASE + dst) == 0 && get(VR_MUT_BASE + a) == 0 && (op == IR_FSQRT || get(VR_MUT_BASE + b) == 0) {
         let mut k = 0
         let mut found = -1
@@ -5604,10 +5628,10 @@ fn run_regalloc() -> i64 {
     put(VR_REG_BASE + i, -999999)
     i = i + 1
   }
-  // Params start live at 0
+  // Params start live in prologue (at -1, strictly before IR 0)
   let pc = get(F_PARAM_CNT)
   i = 0
-  while i < pc { vr_touch(get(PAR_VR_BASE + i), 0, 1) i = i + 1 }
+  while i < pc { vr_touch(get(PAR_VR_BASE + i), -1, 1) i = i + 1 }
 
   let mut call_cnt = 0
   i = 0
@@ -6534,7 +6558,7 @@ fn emit_fn_code(fid: i64) -> i64 {
       let dr = get(VR_REG_BASE + dst)
       let target = if dr >= 0 { dr } else { 14 }
       if aux == TY_V2F64 {
-        let ra = load_vr_to_xmm(a, 2, 15)
+        let ra = load_vr_to_xmm(a, 2, 14)
         emit_mov_xmm_xmm(2, 15, ra)
         eb(0x66) emit_rex(0, 15, 0, 15) eb2(0x0F, 0x15) modrm_rr(15, 15) // unpckhpd xmm15, xmm15
         emit_mov_xmm_xmm(0, target, ra)
@@ -7811,7 +7835,7 @@ fn run_regalloc_arm64() -> i64 {
   }
   let pc = get(F_PARAM_CNT)
   i = 0
-  while i < pc { vr_touch(get(PAR_VR_BASE + i), 0, 1) i = i + 1 }
+  while i < pc { vr_touch(get(PAR_VR_BASE + i), -1, 1) i = i + 1 }
   let mut call_cnt = 0
   i = 0
   while i < n {

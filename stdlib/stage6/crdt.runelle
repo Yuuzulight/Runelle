@@ -1,0 +1,968 @@
+// Runelle Stage-6 Standard Library: State-Based CRDTs (CvRDTs)
+// Pure Stage-6c implementation of G-Counter, PN-Counter, LWW-Register, and OR-Set
+// (Add-Wins Observed-Remove Set) satisfying Join-Semilattice ACI laws:
+//   Associativity:  (a U b) U c == a U (b U c)
+//   Commutativity:  a U b == b U a
+//   Idempotency:    a U a == a
+module s6_crdt
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+// ============================================================================
+// 1. G-Counter (Grow-Only Replica-Vector Counter)
+// Layout (single Handle): (1 + num_nodes) qwords: [0]=num_nodes, [1+i]=count_i
+// ============================================================================
+
+export fn gcounter_new(num_nodes: u64) -> Handle {
+  geis num_nodes > 0u64
+  let h: Handle = r6_alloc((1u64 + num_nodes) * 8u64)
+  tether h as p, n {
+    let qw: u64 = n / 8u64
+    ptr_set64(p, 0u64, qw, i64(num_nodes))
+    let mut i: u64 = 0u64
+    while i < num_nodes {
+      ptr_set64(p, 1u64 + i, qw, 0i64)
+      i = i + 1u64
+    }
+  }
+  return h
+}
+
+export fn gcounter_free(gc: Handle) -> i64 {
+  return r6_free(gc)
+}
+
+export fn gcounter_nodes(gc: Handle) -> u64 {
+  let mut out: u64 = 0u64
+  tether gc as p, n {
+    out = u64(ptr_get64(p, 0u64, n / 8u64))
+  }
+  return out
+}
+
+export fn gcounter_clone(gc: Handle) -> Handle {
+  let nn: u64 = gcounter_nodes(gc)
+  let out: Handle = r6_alloc((1u64 + nn) * 8u64)
+  tether out as dp, dn {
+    let dqw: u64 = dn / 8u64
+    tether gc as sp, sn {
+      let sqw: u64 = sn / 8u64
+      let mut i: u64 = 0u64
+      while i <= nn {
+        ptr_set64(dp, i, dqw, ptr_get64(sp, i, sqw))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+export fn gcounter_inc(gc: Handle, node_id: u64, delta: u64) -> i64 {
+  tether gc as p, n {
+    let qw: u64 = n / 8u64
+    let nn: u64 = u64(ptr_get64(p, 0u64, qw))
+    geis node_id < nn
+    let cur: u64 = u64(ptr_get64(p, 1u64 + node_id, qw))
+    ptr_set64(p, 1u64 + node_id, qw, i64(cur + delta))
+  }
+  return 0i64
+}
+
+export fn gcounter_slot(gc: Handle, node_id: u64) -> u64 {
+  let mut out: u64 = 0u64
+  tether gc as p, n {
+    let qw: u64 = n / 8u64
+    let nn: u64 = u64(ptr_get64(p, 0u64, qw))
+    geis node_id < nn
+    out = u64(ptr_get64(p, 1u64 + node_id, qw))
+  }
+  return out
+}
+
+export fn gcounter_value(gc: Handle) -> u64 {
+  let mut sum: u64 = 0u64
+  tether gc as p, n {
+    let qw: u64 = n / 8u64
+    let nn: u64 = u64(ptr_get64(p, 0u64, qw))
+    let mut i: u64 = 0u64
+    while i < nn {
+      sum = sum + u64(ptr_get64(p, 1u64 + i, qw))
+      i = i + 1u64
+    }
+  }
+  return sum
+}
+
+export fn gcounter_merge(dst: Handle, other: Handle) -> i64 {
+  if u64(dst) == u64(other) {
+    return 0i64
+  }
+  tether dst as dp, dn {
+    let dqw: u64 = dn / 8u64
+    let nn_d: u64 = u64(ptr_get64(dp, 0u64, dqw))
+    tether other as sp, sn {
+      let sqw: u64 = sn / 8u64
+      let nn_s: u64 = u64(ptr_get64(sp, 0u64, sqw))
+      geis nn_d == nn_s
+      let mut i: u64 = 0u64
+      while i < nn_d {
+        let a: u64 = u64(ptr_get64(dp, 1u64 + i, dqw))
+        let b: u64 = u64(ptr_get64(sp, 1u64 + i, sqw))
+        if b > a {
+          ptr_set64(dp, 1u64 + i, dqw, i64(b))
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+export fn gcounter_join(a: Handle, b: Handle) -> Handle {
+  let out: Handle = gcounter_clone(a)
+  gcounter_merge(out, b)
+  return out
+}
+
+export fn gcounter_eq(a: Handle, b: Handle) -> Bool {
+  if u64(a) == u64(b) { return true }
+  let mut eq: Bool = true
+  tether a as ap, an {
+    let aqw: u64 = an / 8u64
+    let nn_a: u64 = u64(ptr_get64(ap, 0u64, aqw))
+    tether b as bp, bn {
+      let bqw: u64 = bn / 8u64
+      let nn_b: u64 = u64(ptr_get64(bp, 0u64, bqw))
+      if nn_a != nn_b {
+        eq = false
+      } else {
+        let mut i: u64 = 0u64
+        while i < nn_a {
+          if ptr_get64(ap, 1u64 + i, aqw) != ptr_get64(bp, 1u64 + i, bqw) {
+            eq = false
+            break
+          }
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return eq
+}
+
+export fn gcounter_leq(a: Handle, b: Handle) -> Bool {
+  if u64(a) == u64(b) { return true }
+  let mut ok: Bool = true
+  tether a as ap, an {
+    let aqw: u64 = an / 8u64
+    let nn_a: u64 = u64(ptr_get64(ap, 0u64, aqw))
+    tether b as bp, bn {
+      let bqw: u64 = bn / 8u64
+      let nn_b: u64 = u64(ptr_get64(bp, 0u64, bqw))
+      if nn_a != nn_b {
+        ok = false
+      } else {
+        let mut i: u64 = 0u64
+        while i < nn_a {
+          if u64(ptr_get64(ap, 1u64 + i, aqw)) > u64(ptr_get64(bp, 1u64 + i, bqw)) {
+            ok = false
+            break
+          }
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return ok
+}
+
+// ============================================================================
+// 2. PN-Counter (Positive-Negative Increment/Decrement Counter)
+// Layout (single Handle): (1 + 2 * num_nodes) qwords:
+//   [0]=num_nodes, [1..1+n)=P[i], [1+n..1+2n)=N[i]
+// ============================================================================
+
+export fn pncounter_new(num_nodes: u64) -> Handle {
+  geis num_nodes > 0u64
+  let total: u64 = 1u64 + 2u64 * num_nodes
+  let h: Handle = r6_alloc(total * 8u64)
+  tether h as p, n {
+    let qw: u64 = n / 8u64
+    ptr_set64(p, 0u64, qw, i64(num_nodes))
+    let mut i: u64 = 1u64
+    while i < total {
+      ptr_set64(p, i, qw, 0i64)
+      i = i + 1u64
+    }
+  }
+  return h
+}
+
+export fn pncounter_free(pn: Handle) -> i64 {
+  return r6_free(pn)
+}
+
+export fn pncounter_clone(pn: Handle) -> Handle {
+  let mut nn: u64 = 0u64
+  tether pn as p, n {
+    nn = u64(ptr_get64(p, 0u64, n / 8u64))
+  }
+  let total: u64 = 1u64 + 2u64 * nn
+  let out: Handle = r6_alloc(total * 8u64)
+  tether out as dp, dn {
+    let dqw: u64 = dn / 8u64
+    tether pn as sp, sn {
+      let sqw: u64 = sn / 8u64
+      let mut i: u64 = 0u64
+      while i < total {
+        ptr_set64(dp, i, dqw, ptr_get64(sp, i, sqw))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+export fn pncounter_inc(pn: Handle, node_id: u64, delta: u64) -> i64 {
+  tether pn as p, n {
+    let qw: u64 = n / 8u64
+    let nn: u64 = u64(ptr_get64(p, 0u64, qw))
+    geis node_id < nn
+    let cur: u64 = u64(ptr_get64(p, 1u64 + node_id, qw))
+    ptr_set64(p, 1u64 + node_id, qw, i64(cur + delta))
+  }
+  return 0i64
+}
+
+export fn pncounter_dec(pn: Handle, node_id: u64, delta: u64) -> i64 {
+  tether pn as p, n {
+    let qw: u64 = n / 8u64
+    let nn: u64 = u64(ptr_get64(p, 0u64, qw))
+    geis node_id < nn
+    let idx: u64 = 1u64 + nn + node_id
+    let cur: u64 = u64(ptr_get64(p, idx, qw))
+    ptr_set64(p, idx, qw, i64(cur + delta))
+  }
+  return 0i64
+}
+
+export fn pncounter_value(pn: Handle) -> i64 {
+  let mut pos: i64 = 0i64
+  let mut neg: i64 = 0i64
+  tether pn as p, n {
+    let qw: u64 = n / 8u64
+    let nn: u64 = u64(ptr_get64(p, 0u64, qw))
+    let mut i: u64 = 0u64
+    while i < nn {
+      pos = pos + ptr_get64(p, 1u64 + i, qw)
+      neg = neg + ptr_get64(p, 1u64 + nn + i, qw)
+      i = i + 1u64
+    }
+  }
+  return pos - neg
+}
+
+export fn pncounter_merge(dst: Handle, other: Handle) -> i64 {
+  if u64(dst) == u64(other) {
+    return 0i64
+  }
+  tether dst as dp, dn {
+    let dqw: u64 = dn / 8u64
+    let nn_d: u64 = u64(ptr_get64(dp, 0u64, dqw))
+    tether other as sp, sn {
+      let sqw: u64 = sn / 8u64
+      let nn_s: u64 = u64(ptr_get64(sp, 0u64, sqw))
+      geis nn_d == nn_s
+      let total: u64 = 1u64 + 2u64 * nn_d
+      let mut i: u64 = 1u64
+      while i < total {
+        let a: u64 = u64(ptr_get64(dp, i, dqw))
+        let b: u64 = u64(ptr_get64(sp, i, sqw))
+        if b > a {
+          ptr_set64(dp, i, dqw, i64(b))
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+export fn pncounter_join(a: Handle, b: Handle) -> Handle {
+  let out: Handle = pncounter_clone(a)
+  pncounter_merge(out, b)
+  return out
+}
+
+export fn pncounter_eq(a: Handle, b: Handle) -> Bool {
+  if u64(a) == u64(b) { return true }
+  let mut eq: Bool = true
+  tether a as ap, an {
+    let aqw: u64 = an / 8u64
+    let nn_a: u64 = u64(ptr_get64(ap, 0u64, aqw))
+    tether b as bp, bn {
+      let bqw: u64 = bn / 8u64
+      let nn_b: u64 = u64(ptr_get64(bp, 0u64, bqw))
+      if nn_a != nn_b {
+        eq = false
+      } else {
+        let total: u64 = 1u64 + 2u64 * nn_a
+        let mut i: u64 = 1u64
+        while i < total {
+          if ptr_get64(ap, i, aqw) != ptr_get64(bp, i, bqw) {
+            eq = false
+            break
+          }
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return eq
+}
+
+// ============================================================================
+// 3. LWW-Register (Last-Writer-Wins Register, 4-field sret value struct)
+// Deterministic total order on (ts_phys, ts_logical, node_id, value) ensures
+// strict Associativity, Commutativity, and Idempotency across all inputs.
+// ============================================================================
+
+export struct LwwReg {
+  value: i64,
+  ts_phys: u64,
+  ts_logical: u64,
+  node_id: u64,
+}
+
+export fn lww_new(value: i64, ts_phys: u64, ts_logical: u64, node_id: u64) -> LwwReg {
+  return LwwReg {
+    value: value,
+    ts_phys: ts_phys,
+    ts_logical: ts_logical,
+    node_id: node_id,
+  }
+}
+
+fn lww_cmp(a: LwwReg, b: LwwReg) -> i64 {
+  if a.ts_phys < b.ts_phys { return -1i64 }
+  if a.ts_phys > b.ts_phys { return 1i64 }
+  if a.ts_logical < b.ts_logical { return -1i64 }
+  if a.ts_logical > b.ts_logical { return 1i64 }
+  if a.node_id < b.node_id { return -1i64 }
+  if a.node_id > b.node_id { return 1i64 }
+  if a.value < b.value { return -1i64 }
+  if a.value > b.value { return 1i64 }
+  return 0i64
+}
+
+export fn lww_merge(a: LwwReg, b: LwwReg) -> LwwReg {
+  if lww_cmp(a, b) >= 0i64 {
+    return a
+  }
+  return b
+}
+
+export fn lww_set(reg: LwwReg, value: i64, ts_phys: u64, ts_logical: u64, node_id: u64) -> LwwReg {
+  let incoming: LwwReg = lww_new(value, ts_phys, ts_logical, node_id)
+  return lww_merge(reg, incoming)
+}
+
+export fn lww_value(reg: LwwReg) -> i64 {
+  return reg.value
+}
+
+export fn lww_eq(a: LwwReg, b: LwwReg) -> Bool {
+  return a.value == b.value && a.ts_phys == b.ts_phys && a.ts_logical == b.ts_logical && a.node_id == b.node_id
+}
+
+// ============================================================================
+// 4. OR-Set (Add-Wins Observed-Remove Set, State-Based CvRDT)
+// State = (A, R) where A and R are canonically sorted unique sets of triples:
+//   triple = (elem: i64, tag_node: u64, tag_seq: u64) [24 bytes = 3 qwords]
+// Merge = (A1 U A2, R1 U R2, max(next_seq1, next_seq2)) -> O(N) sorted union!
+// Header Handle (56 bytes = 7 qwords):
+//   [0]=a_h, [1]=a_len, [2]=a_cap, [3]=r_h, [4]=r_len, [5]=r_cap, [6]=next_seq
+// ============================================================================
+
+fn or_triple_cmp(e1: i64, n1: u64, s1: u64, e2: i64, n2: u64, s2: u64) -> i64 {
+  if e1 < e2 { return -1i64 }
+  if e1 > e2 { return 1i64 }
+  if n1 < n2 { return -1i64 }
+  if n1 > n2 { return 1i64 }
+  if s1 < s2 { return -1i64 }
+  if s1 > s2 { return 1i64 }
+  return 0i64
+}
+
+fn or_vec_lower_bound(vh: Handle, vlen: u64, elem: i64, tnode: u64, tseq: u64) -> u64 {
+  let mut lo: u64 = 0u64
+  let mut hi: u64 = vlen
+  tether vh as p, n {
+    let qw: u64 = n / 8u64
+    while lo < hi {
+      let mid: u64 = lo + ((hi - lo) >> 1u64)
+      let me: i64 = ptr_get64(p, mid * 3u64, qw)
+      let mn: u64 = u64(ptr_get64(p, mid * 3u64 + 1u64, qw))
+      let ms: u64 = u64(ptr_get64(p, mid * 3u64 + 2u64, qw))
+      if or_triple_cmp(me, mn, ms, elem, tnode, tseq) < 0i64 {
+        lo = mid + 1u64
+      } else {
+        hi = mid
+      }
+    }
+  }
+  return lo
+}
+
+fn or_vec_contains_triple(vh: Handle, vlen: u64, elem: i64, tnode: u64, tseq: u64) -> Bool {
+  if vlen == 0u64 { return false }
+  let pos: u64 = or_vec_lower_bound(vh, vlen, elem, tnode, tseq)
+  if pos >= vlen { return false }
+  let mut hit: Bool = false
+  tether vh as p, n {
+    let qw: u64 = n / 8u64
+    let me: i64 = ptr_get64(p, pos * 3u64, qw)
+    let mn: u64 = u64(ptr_get64(p, pos * 3u64 + 1u64, qw))
+    let ms: u64 = u64(ptr_get64(p, pos * 3u64 + 2u64, qw))
+    hit = (me == elem && mn == tnode && ms == tseq)
+  }
+  return hit
+}
+
+// Lower bound by elem only (first triple with triple.elem >= elem).
+fn or_vec_lower_elem(vh: Handle, vlen: u64, elem: i64) -> u64 {
+  let mut lo: u64 = 0u64
+  let mut hi: u64 = vlen
+  tether vh as p, n {
+    let qw: u64 = n / 8u64
+    while lo < hi {
+      let mid: u64 = lo + ((hi - lo) >> 1u64)
+      let me: i64 = ptr_get64(p, mid * 3u64, qw)
+      if me < elem {
+        lo = mid + 1u64
+      } else {
+        hi = mid
+      }
+    }
+  }
+  return lo
+}
+
+fn or_set_insert_triple(s: Handle, slot_base: u64, elem: i64, tnode: u64, tseq: u64) -> i64 {
+  let mut vh_u: u64 = 0u64
+  let mut vlen: u64 = 0u64
+  let mut vcap: u64 = 0u64
+  tether s as sp, sn {
+    let qw: u64 = sn / 8u64
+    vh_u = u64(ptr_get64(sp, slot_base, qw))
+    vlen = u64(ptr_get64(sp, slot_base + 1u64, qw))
+    vcap = u64(ptr_get64(sp, slot_base + 2u64, qw))
+  }
+  let pos: u64 = or_vec_lower_bound(Handle(vh_u), vlen, elem, tnode, tseq)
+  if pos < vlen {
+    let mut dup: Bool = false
+    tether Handle(vh_u) as vp, vn {
+      let qw: u64 = vn / 8u64
+      let me: i64 = ptr_get64(vp, pos * 3u64, qw)
+      let mn: u64 = u64(ptr_get64(vp, pos * 3u64 + 1u64, qw))
+      let ms: u64 = u64(ptr_get64(vp, pos * 3u64 + 2u64, qw))
+      dup = (me == elem && mn == tnode && ms == tseq)
+    }
+    if dup { return 0i64 }
+  }
+  if vlen == vcap {
+    let ncap: u64 = vcap * 2u64
+    let nvh: Handle = r6_realloc(Handle(vh_u), ncap * 24u64)
+    vh_u = u64(nvh)
+    tether s as sp, sn {
+      let qw: u64 = sn / 8u64
+      ptr_set64(sp, slot_base, qw, i64(vh_u))
+      ptr_set64(sp, slot_base + 2u64, qw, i64(ncap))
+    }
+  }
+  tether Handle(vh_u) as vp, vn {
+    let qw: u64 = vn / 8u64
+    let mut i: u64 = vlen
+    while i > pos {
+      let sq: u64 = (i - 1u64) * 3u64
+      let dq: u64 = i * 3u64
+      ptr_set64(vp, dq, qw, ptr_get64(vp, sq, qw))
+      ptr_set64(vp, dq + 1u64, qw, ptr_get64(vp, sq + 1u64, qw))
+      ptr_set64(vp, dq + 2u64, qw, ptr_get64(vp, sq + 2u64, qw))
+      i = i - 1u64
+    }
+    let dq: u64 = pos * 3u64
+    ptr_set64(vp, dq, qw, elem)
+    ptr_set64(vp, dq + 1u64, qw, i64(tnode))
+    ptr_set64(vp, dq + 2u64, qw, i64(tseq))
+  }
+  tether s as sp, sn {
+    ptr_set64(sp, slot_base + 1u64, sn / 8u64, i64(vlen + 1u64))
+  }
+  return 1i64
+}
+
+// Sorted union of two triple vectors: replaces dst[slot_base..+3] with union(dst, other).
+fn or_merge_vec_slot(dst: Handle, other: Handle, slot_base: u64) -> i64 {
+  let mut ah_u: u64 = 0u64
+  let mut alen: u64 = 0u64
+  let mut bh_u: u64 = 0u64
+  let mut blen: u64 = 0u64
+  tether dst as dp, dn {
+    let qw: u64 = dn / 8u64
+    ah_u = u64(ptr_get64(dp, slot_base, qw))
+    alen = u64(ptr_get64(dp, slot_base + 1u64, qw))
+  }
+  tether other as op, on {
+    let qw: u64 = on / 8u64
+    bh_u = u64(ptr_get64(op, slot_base, qw))
+    blen = u64(ptr_get64(op, slot_base + 1u64, qw))
+  }
+  if blen == 0u64 { return 0i64 }
+  let max_len: u64 = alen + blen
+  let ncap: u64 = if max_len < 16u64 { 16u64 } else { max_len }
+  let out: Handle = r6_alloc(ncap * 24u64)
+  let mut olen: u64 = 0u64
+  let mut ia: u64 = 0u64
+  let mut ib: u64 = 0u64
+
+  tether out as wp, wn {
+    let wqw: u64 = wn / 8u64
+    tether Handle(ah_u) as ap, an {
+      let aqw: u64 = an / 8u64
+      tether Handle(bh_u) as bp, bn {
+        let bqw: u64 = bn / 8u64
+        while ia < alen && ib < blen {
+          let ae: i64 = ptr_get64(ap, ia * 3u64, aqw)
+          let an_id: u64 = u64(ptr_get64(ap, ia * 3u64 + 1u64, aqw))
+          let asq: u64 = u64(ptr_get64(ap, ia * 3u64 + 2u64, aqw))
+          let be: i64 = ptr_get64(bp, ib * 3u64, bqw)
+          let bn_id: u64 = u64(ptr_get64(bp, ib * 3u64 + 1u64, bqw))
+          let bsq: u64 = u64(ptr_get64(bp, ib * 3u64 + 2u64, bqw))
+          let cmp: i64 = or_triple_cmp(ae, an_id, asq, be, bn_id, bsq)
+          if cmp < 0i64 {
+            ptr_set64(wp, olen * 3u64, wqw, ae)
+            ptr_set64(wp, olen * 3u64 + 1u64, wqw, i64(an_id))
+            ptr_set64(wp, olen * 3u64 + 2u64, wqw, i64(asq))
+            olen = olen + 1u64
+            ia = ia + 1u64
+          } else if cmp > 0i64 {
+            ptr_set64(wp, olen * 3u64, wqw, be)
+            ptr_set64(wp, olen * 3u64 + 1u64, wqw, i64(bn_id))
+            ptr_set64(wp, olen * 3u64 + 2u64, wqw, i64(bsq))
+            olen = olen + 1u64
+            ib = ib + 1u64
+          } else {
+            ptr_set64(wp, olen * 3u64, wqw, ae)
+            ptr_set64(wp, olen * 3u64 + 1u64, wqw, i64(an_id))
+            ptr_set64(wp, olen * 3u64 + 2u64, wqw, i64(asq))
+            olen = olen + 1u64
+            ia = ia + 1u64
+            ib = ib + 1u64
+          }
+        }
+        while ia < alen {
+          ptr_set64(wp, olen * 3u64, wqw, ptr_get64(ap, ia * 3u64, aqw))
+          ptr_set64(wp, olen * 3u64 + 1u64, wqw, ptr_get64(ap, ia * 3u64 + 1u64, aqw))
+          ptr_set64(wp, olen * 3u64 + 2u64, wqw, ptr_get64(ap, ia * 3u64 + 2u64, aqw))
+          olen = olen + 1u64
+          ia = ia + 1u64
+        }
+        while ib < blen {
+          ptr_set64(wp, olen * 3u64, wqw, ptr_get64(bp, ib * 3u64, bqw))
+          ptr_set64(wp, olen * 3u64 + 1u64, wqw, ptr_get64(bp, ib * 3u64 + 1u64, bqw))
+          ptr_set64(wp, olen * 3u64 + 2u64, wqw, ptr_get64(bp, ib * 3u64 + 2u64, bqw))
+          olen = olen + 1u64
+          ib = ib + 1u64
+        }
+      }
+    }
+  }
+
+  r6_free(Handle(ah_u))
+  tether dst as dp, dn {
+    let qw: u64 = dn / 8u64
+    ptr_set64(dp, slot_base, qw, i64(u64(out)))
+    ptr_set64(dp, slot_base + 1u64, qw, i64(olen))
+    ptr_set64(dp, slot_base + 2u64, qw, i64(ncap))
+  }
+  return 0i64
+}
+
+export fn orset_new() -> Handle {
+  let a_h: Handle = r6_alloc(16u64 * 24u64)
+  let r_h: Handle = r6_alloc(16u64 * 24u64)
+  let hdr: Handle = r6_alloc(56u64)
+  tether hdr as p, n {
+    let qw: u64 = n / 8u64
+    ptr_set64(p, 0u64, qw, i64(u64(a_h)))
+    ptr_set64(p, 1u64, qw, 0i64)
+    ptr_set64(p, 2u64, qw, 16i64)
+    ptr_set64(p, 3u64, qw, i64(u64(r_h)))
+    ptr_set64(p, 4u64, qw, 0i64)
+    ptr_set64(p, 5u64, qw, 16i64)
+    ptr_set64(p, 6u64, qw, 1i64)
+  }
+  return hdr
+}
+
+export fn orset_free(s: Handle) -> i64 {
+  let mut a_u: u64 = 0u64
+  let mut r_u: u64 = 0u64
+  tether s as p, n {
+    let qw: u64 = n / 8u64
+    a_u = u64(ptr_get64(p, 0u64, qw))
+    r_u = u64(ptr_get64(p, 3u64, qw))
+  }
+  r6_free(Handle(a_u))
+  r6_free(Handle(r_u))
+  return r6_free(s)
+}
+
+export fn orset_clone(s: Handle) -> Handle {
+  let mut a_u: u64 = 0u64
+  let mut a_len: u64 = 0u64
+  let mut a_cap: u64 = 0u64
+  let mut r_u: u64 = 0u64
+  let mut r_len: u64 = 0u64
+  let mut r_cap: u64 = 0u64
+  let mut nseq: u64 = 1u64
+  tether s as p, n {
+    let qw: u64 = n / 8u64
+    a_u = u64(ptr_get64(p, 0u64, qw))
+    a_len = u64(ptr_get64(p, 1u64, qw))
+    a_cap = u64(ptr_get64(p, 2u64, qw))
+    r_u = u64(ptr_get64(p, 3u64, qw))
+    r_len = u64(ptr_get64(p, 4u64, qw))
+    r_cap = u64(ptr_get64(p, 5u64, qw))
+    nseq = u64(ptr_get64(p, 6u64, qw))
+  }
+  let na_cap: u64 = if a_cap < 16u64 { 16u64 } else { a_cap }
+  let nr_cap: u64 = if r_cap < 16u64 { 16u64 } else { r_cap }
+  let na: Handle = r6_alloc(na_cap * 24u64)
+  let nr: Handle = r6_alloc(nr_cap * 24u64)
+  if a_len > 0u64 {
+    tether na as dp, dn {
+      let dqw: u64 = dn / 8u64
+      tether Handle(a_u) as sp, sn {
+        let sqw: u64 = sn / 8u64
+        let mut i: u64 = 0u64
+        while i < a_len * 3u64 {
+          ptr_set64(dp, i, dqw, ptr_get64(sp, i, sqw))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  if r_len > 0u64 {
+    tether nr as dp, dn {
+      let dqw: u64 = dn / 8u64
+      tether Handle(r_u) as sp, sn {
+        let sqw: u64 = sn / 8u64
+        let mut i: u64 = 0u64
+        while i < r_len * 3u64 {
+          ptr_set64(dp, i, dqw, ptr_get64(sp, i, sqw))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  let hdr: Handle = r6_alloc(56u64)
+  tether hdr as p, n {
+    let qw: u64 = n / 8u64
+    ptr_set64(p, 0u64, qw, i64(u64(na)))
+    ptr_set64(p, 1u64, qw, i64(a_len))
+    ptr_set64(p, 2u64, qw, i64(na_cap))
+    ptr_set64(p, 3u64, qw, i64(u64(nr)))
+    ptr_set64(p, 4u64, qw, i64(r_len))
+    ptr_set64(p, 5u64, qw, i64(nr_cap))
+    ptr_set64(p, 6u64, qw, i64(nseq))
+  }
+  return hdr
+}
+
+// Add element with explicit globally-unique tag (tag_node, tag_seq).
+export fn orset_add_tagged(s: Handle, elem: i64, tag_node: u64, tag_seq: u64) -> i64 {
+  or_set_insert_triple(s, 0u64, elem, tag_node, tag_seq)
+  tether s as p, n {
+    let qw: u64 = n / 8u64
+    let cur_seq: u64 = u64(ptr_get64(p, 6u64, qw))
+    if tag_seq >= cur_seq {
+      ptr_set64(p, 6u64, qw, i64(tag_seq + 1u64))
+    }
+  }
+  return 0i64
+}
+
+// Add element allocating a fresh local sequence tag for node_id. Returns allocated tag_seq.
+export fn orset_add(s: Handle, elem: i64, node_id: u64) -> u64 {
+  let mut seq: u64 = 1u64
+  tether s as p, n {
+    let qw: u64 = n / 8u64
+    seq = u64(ptr_get64(p, 6u64, qw))
+    ptr_set64(p, 6u64, qw, i64(seq + 1u64))
+  }
+  or_set_insert_triple(s, 0u64, elem, node_id, seq)
+  return seq
+}
+
+// Remove element by tombstoning ALL currently observed tags for elem in A.
+// Concurrent adds on other replicas use unseen tags and therefore survive merge (Add-Wins).
+export fn orset_remove(s: Handle, elem: i64) -> u64 {
+  let mut a_u: u64 = 0u64
+  let mut a_len: u64 = 0u64
+  tether s as p, n {
+    let qw: u64 = n / 8u64
+    a_u = u64(ptr_get64(p, 0u64, qw))
+    a_len = u64(ptr_get64(p, 1u64, qw))
+  }
+  if a_len == 0u64 { return 0u64 }
+  let start: u64 = or_vec_lower_elem(Handle(a_u), a_len, elem)
+  let mut idx: u64 = start
+  let mut removed: u64 = 0u64
+  while idx < a_len {
+    let mut ce: i64 = 0i64
+    let mut cn: u64 = 0u64
+    let mut cs: u64 = 0u64
+    tether Handle(a_u) as ap, an {
+      let qw: u64 = an / 8u64
+      ce = ptr_get64(ap, idx * 3u64, qw)
+      cn = u64(ptr_get64(ap, idx * 3u64 + 1u64, qw))
+      cs = u64(ptr_get64(ap, idx * 3u64 + 2u64, qw))
+    }
+    if ce != elem { break }
+    let inserted: i64 = or_set_insert_triple(s, 3u64, ce, cn, cs)
+    if inserted != 0i64 {
+      removed = removed + 1u64
+    }
+    idx = idx + 1u64
+  }
+  return removed
+}
+
+export fn orset_contains(s: Handle, elem: i64) -> Bool {
+  let mut a_u: u64 = 0u64
+  let mut a_len: u64 = 0u64
+  let mut r_u: u64 = 0u64
+  let mut r_len: u64 = 0u64
+  tether s as p, n {
+    let qw: u64 = n / 8u64
+    a_u = u64(ptr_get64(p, 0u64, qw))
+    a_len = u64(ptr_get64(p, 1u64, qw))
+    r_u = u64(ptr_get64(p, 3u64, qw))
+    r_len = u64(ptr_get64(p, 4u64, qw))
+  }
+  if a_len == 0u64 { return false }
+  let start: u64 = or_vec_lower_elem(Handle(a_u), a_len, elem)
+  let mut idx: u64 = start
+  while idx < a_len {
+    let mut ce: i64 = 0i64
+    let mut cn: u64 = 0u64
+    let mut cs: u64 = 0u64
+    tether Handle(a_u) as ap, an {
+      let qw: u64 = an / 8u64
+      ce = ptr_get64(ap, idx * 3u64, qw)
+      cn = u64(ptr_get64(ap, idx * 3u64 + 1u64, qw))
+      cs = u64(ptr_get64(ap, idx * 3u64 + 2u64, qw))
+    }
+    if ce != elem { break }
+    if !or_vec_contains_triple(Handle(r_u), r_len, ce, cn, cs) {
+      return true
+    }
+    idx = idx + 1u64
+  }
+  return false
+}
+
+// Count distinct live elements (elem in A with at least one tag not in R).
+export fn orset_len(s: Handle) -> u64 {
+  let mut a_u: u64 = 0u64
+  let mut a_len: u64 = 0u64
+  let mut r_u: u64 = 0u64
+  let mut r_len: u64 = 0u64
+  tether s as p, n {
+    let qw: u64 = n / 8u64
+    a_u = u64(ptr_get64(p, 0u64, qw))
+    a_len = u64(ptr_get64(p, 1u64, qw))
+    r_u = u64(ptr_get64(p, 3u64, qw))
+    r_len = u64(ptr_get64(p, 4u64, qw))
+  }
+  let mut cnt: u64 = 0u64
+  let mut has_prev: Bool = false
+  let mut prev_elem: i64 = 0i64
+  let mut idx: u64 = 0u64
+  while idx < a_len {
+    let mut ce: i64 = 0i64
+    let mut cn: u64 = 0u64
+    let mut cs: u64 = 0u64
+    tether Handle(a_u) as ap, an {
+      let qw: u64 = an / 8u64
+      ce = ptr_get64(ap, idx * 3u64, qw)
+      cn = u64(ptr_get64(ap, idx * 3u64 + 1u64, qw))
+      cs = u64(ptr_get64(ap, idx * 3u64 + 2u64, qw))
+    }
+    if !has_prev || ce != prev_elem {
+      if !or_vec_contains_triple(Handle(r_u), r_len, ce, cn, cs) {
+        cnt = cnt + 1u64
+        has_prev = true
+        prev_elem = ce
+      }
+    }
+    idx = idx + 1u64
+  }
+  return cnt
+}
+
+// Materialize sorted distinct live elements into a freshly allocated i64 Handle.
+export fn orset_elements(s: Handle) -> Handle {
+  let live_cnt: u64 = orset_len(s)
+  let out: Handle = r6_alloc(live_cnt * 8u64)
+  if live_cnt == 0u64 { return out }
+  let mut a_u: u64 = 0u64
+  let mut a_len: u64 = 0u64
+  let mut r_u: u64 = 0u64
+  let mut r_len: u64 = 0u64
+  tether s as p, n {
+    let qw: u64 = n / 8u64
+    a_u = u64(ptr_get64(p, 0u64, qw))
+    a_len = u64(ptr_get64(p, 1u64, qw))
+    r_u = u64(ptr_get64(p, 3u64, qw))
+    r_len = u64(ptr_get64(p, 4u64, qw))
+  }
+  let mut out_i: u64 = 0u64
+  let mut has_prev: Bool = false
+  let mut prev_elem: i64 = 0i64
+  let mut idx: u64 = 0u64
+  while idx < a_len {
+    let mut ce: i64 = 0i64
+    let mut cn: u64 = 0u64
+    let mut cs: u64 = 0u64
+    tether Handle(a_u) as ap, an {
+      let qw: u64 = an / 8u64
+      ce = ptr_get64(ap, idx * 3u64, qw)
+      cn = u64(ptr_get64(ap, idx * 3u64 + 1u64, qw))
+      cs = u64(ptr_get64(ap, idx * 3u64 + 2u64, qw))
+    }
+    if !has_prev || ce != prev_elem {
+      if !or_vec_contains_triple(Handle(r_u), r_len, ce, cn, cs) {
+        tether out as op, on {
+          ptr_set64(op, out_i, on / 8u64, ce)
+        }
+        out_i = out_i + 1u64
+        has_prev = true
+        prev_elem = ce
+      }
+    }
+    idx = idx + 1u64
+  }
+  return out
+}
+
+export fn orset_merge(dst: Handle, other: Handle) -> i64 {
+  if u64(dst) == u64(other) {
+    return 0i64
+  }
+  or_merge_vec_slot(dst, other, 0u64)
+  or_merge_vec_slot(dst, other, 3u64)
+  let mut other_seq: u64 = 1u64
+  tether other as op, on {
+    other_seq = u64(ptr_get64(op, 6u64, on / 8u64))
+  }
+  tether dst as dp, dn {
+    let qw: u64 = dn / 8u64
+    let dst_seq: u64 = u64(ptr_get64(dp, 6u64, qw))
+    if other_seq > dst_seq {
+      ptr_set64(dp, 6u64, qw, i64(other_seq))
+    }
+  }
+  return 0i64
+}
+
+export fn orset_join(a: Handle, b: Handle) -> Handle {
+  let out: Handle = orset_clone(a)
+  orset_merge(out, b)
+  return out
+}
+
+fn or_vec_eq(ah: Handle, alen: u64, bh: Handle, blen: u64) -> Bool {
+  if alen != blen { return false }
+  if alen == 0u64 { return true }
+  let mut eq: Bool = true
+  tether ah as ap, an {
+    let aqw: u64 = an / 8u64
+    tether bh as bp, bn {
+      let bqw: u64 = bn / 8u64
+      let mut i: u64 = 0u64
+      while i < alen * 3u64 {
+        if ptr_get64(ap, i, aqw) != ptr_get64(bp, i, bqw) {
+          eq = false
+          break
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return eq
+}
+
+// Canonical CvRDT state equality (A1 == A2 && R1 == R2).
+export fn orset_eq(a: Handle, b: Handle) -> Bool {
+  if u64(a) == u64(b) { return true }
+  let mut aa_u: u64 = 0u64
+  let mut aa_l: u64 = 0u64
+  let mut ar_u: u64 = 0u64
+  let mut ar_l: u64 = 0u64
+  let mut ba_u: u64 = 0u64
+  let mut ba_l: u64 = 0u64
+  let mut br_u: u64 = 0u64
+  let mut br_l: u64 = 0u64
+  tether a as p, n {
+    let qw: u64 = n / 8u64
+    aa_u = u64(ptr_get64(p, 0u64, qw))
+    aa_l = u64(ptr_get64(p, 1u64, qw))
+    ar_u = u64(ptr_get64(p, 3u64, qw))
+    ar_l = u64(ptr_get64(p, 4u64, qw))
+  }
+  tether b as p, n {
+    let qw: u64 = n / 8u64
+    ba_u = u64(ptr_get64(p, 0u64, qw))
+    ba_l = u64(ptr_get64(p, 1u64, qw))
+    br_u = u64(ptr_get64(p, 3u64, qw))
+    br_l = u64(ptr_get64(p, 4u64, qw))
+  }
+  if !or_vec_eq(Handle(aa_u), aa_l, Handle(ba_u), ba_l) {
+    return false
+  }
+  return or_vec_eq(Handle(ar_u), ar_l, Handle(br_u), br_l)
+}
+
+// Observable live-set equality (same sorted set of present elements).
+export fn orset_live_eq(a: Handle, b: Handle) -> Bool {
+  let ea: Handle = orset_elements(a)
+  let eb: Handle = orset_elements(b)
+  let na: u64 = r6_len(ea) / 8u64
+  let nb: u64 = r6_len(eb) / 8u64
+  let mut eq: Bool = (na == nb)
+  if eq && na > 0u64 {
+    tether ea as ap, an {
+      let aqw: u64 = an / 8u64
+      tether eb as bp, bn {
+        let bqw: u64 = bn / 8u64
+        let mut i: u64 = 0u64
+        while i < na {
+          if ptr_get64(ap, i, aqw) != ptr_get64(bp, i, bqw) {
+            eq = false
+            break
+          }
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  r6_free(ea)
+  r6_free(eb)
+  return eq
+}

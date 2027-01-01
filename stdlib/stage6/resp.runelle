@@ -1,0 +1,678 @@
+// Runelle Stage-6 Standard Library: Redis RESP2/RESP3 Frame Encoder & Streaming Parser
+// Supports Simple String (+), Simple Error (-), Integer (:), Bulk String ($),
+// Null ($-1 / _), Array (*), RESP3 Boolean (#t/#f), Double (,), and Map (%).
+module s6_resp
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+
+// Frame kind constants:
+//   1 = SimpleString (+...)
+//   2 = SimpleError  (-...)
+//   3 = Integer      (:...)
+//   4 = BulkString   ($n\r\n...\r\n)
+//   5 = Null         ($-1\r\n or _\r\n)
+//   6 = Array        (*n\r\n...)
+//   7 = Bool         (#t\r\n or #f\r\n)
+//   8 = Double       (,...\r\n)
+//   9 = Map          (%n\r\n k0 v0 ...)
+//
+// Frame Handle layout (40 bytes = 5 x i64):
+//   [0] kind
+//   [1] int_val (Integer value, Bool 0|1, Array len, or Map pair count)
+//   [2] str_h   (owned byte buffer for Simple/Error/Bulk/Double, else 0)
+//   [3] items_h (owned Handle[] of child frames for Array/Map, else 0)
+//   [4] items_cap (capacity in Handles)
+
+// Streaming parse result:
+//   status: 1=OK, 0=INCOMPLETE (need more bytes), -1=PROTOCOL_ERROR
+export struct RespParse {
+  status: i64,
+  consumed: u64,
+  frame: Handle,
+}
+
+// ============================================================================
+// 1. Frame Constructors, Accessors & Recursive Free
+// ============================================================================
+
+fn resp_priv_clone_bytes(src: Handle) -> Handle {
+  let n: u64 = r6_len(src)
+  let out: Handle = r6_alloc(n)
+  if n > 0u64 {
+    r6_copy(out, 0u64, src, 0u64, n)
+  }
+  return out
+}
+
+fn resp_priv_alloc_frame(kind: i64, iv: i64, sh: Handle, ih: Handle, icap: i64) -> Handle {
+  let f: Handle = r6_alloc(40u64)
+  r6_set64(f, 0u64, kind)
+  r6_set64(f, 1u64, iv)
+  r6_set64(f, 2u64, i64(u64(sh)))
+  r6_set64(f, 3u64, i64(u64(ih)))
+  r6_set64(f, 4u64, icap)
+  return f
+}
+
+export fn resp_frame_simple(s: str) -> Handle {
+  return resp_priv_alloc_frame(1i64, 0i64, resp_priv_clone_bytes(s), Handle(0u64), 0i64)
+}
+
+export fn resp_frame_error(s: str) -> Handle {
+  return resp_priv_alloc_frame(2i64, 0i64, resp_priv_clone_bytes(s), Handle(0u64), 0i64)
+}
+
+export fn resp_frame_int(v: i64) -> Handle {
+  return resp_priv_alloc_frame(3i64, v, Handle(0u64), Handle(0u64), 0i64)
+}
+
+export fn resp_frame_bulk(data: Handle) -> Handle {
+  return resp_priv_alloc_frame(4i64, 0i64, resp_priv_clone_bytes(data), Handle(0u64), 0i64)
+}
+
+export fn resp_frame_null() -> Handle {
+  return resp_priv_alloc_frame(5i64, 0i64, Handle(0u64), Handle(0u64), 0i64)
+}
+
+export fn resp_frame_bool(b: i64) -> Handle {
+  let v: i64 = if b != 0i64 { 1i64 } else { 0i64 }
+  return resp_priv_alloc_frame(7i64, v, Handle(0u64), Handle(0u64), 0i64)
+}
+
+export fn resp_frame_double_str(s: str) -> Handle {
+  return resp_priv_alloc_frame(8i64, 0i64, resp_priv_clone_bytes(s), Handle(0u64), 0i64)
+}
+
+export fn resp_frame_array(cap: i64) -> Handle {
+  let mut c: i64 = cap
+  if c < 4i64 { c = 4i64 }
+  let ih: Handle = r6_alloc(u64(c) * 8u64)
+  return resp_priv_alloc_frame(6i64, 0i64, Handle(0u64), ih, c)
+}
+
+export fn resp_frame_map(cap: i64) -> Handle {
+  let mut c: i64 = cap
+  if c < 4i64 { c = 4i64 }
+  let slots: i64 = c * 2i64
+  let ih: Handle = r6_alloc(u64(slots) * 8u64)
+  return resp_priv_alloc_frame(9i64, 0i64, Handle(0u64), ih, slots)
+}
+
+export fn resp_array_push(arr: Handle, child: Handle) -> i64 {
+  geis r6_get64(arr, 0u64) == 6i64
+  let cnt: i64 = r6_get64(arr, 1u64)
+  let mut cap: i64 = r6_get64(arr, 4u64)
+  let mut ih: Handle = Handle(u64(r6_get64(arr, 3u64)))
+  if cnt >= cap {
+    cap = cap * 2i64
+    ih = r6_realloc(ih, u64(cap) * 8u64)
+    r6_set64(arr, 3u64, i64(u64(ih)))
+    r6_set64(arr, 4u64, cap)
+  }
+  r6_set64(ih, u64(cnt), i64(u64(child)))
+  r6_set64(arr, 1u64, cnt + 1i64)
+  return cnt + 1i64
+}
+
+export fn resp_map_put(mp: Handle, key_f: Handle, val_f: Handle) -> i64 {
+  geis r6_get64(mp, 0u64) == 9i64
+  let pairs: i64 = r6_get64(mp, 1u64)
+  let need: i64 = (pairs + 1i64) * 2i64
+  let mut cap: i64 = r6_get64(mp, 4u64)
+  let mut ih: Handle = Handle(u64(r6_get64(mp, 3u64)))
+  if need > cap {
+    while cap < need { cap = cap * 2i64 }
+    ih = r6_realloc(ih, u64(cap) * 8u64)
+    r6_set64(mp, 3u64, i64(u64(ih)))
+    r6_set64(mp, 4u64, cap)
+  }
+  r6_set64(ih, u64(pairs * 2i64), i64(u64(key_f)))
+  r6_set64(ih, u64(pairs * 2i64 + 1i64), i64(u64(val_f)))
+  r6_set64(mp, 1u64, pairs + 1i64)
+  return pairs + 1i64
+}
+
+export fn resp_kind(f: Handle) -> i64 {
+  return r6_get64(f, 0u64)
+}
+
+export fn resp_int(f: Handle) -> i64 {
+  return r6_get64(f, 1u64)
+}
+
+export fn resp_str(f: Handle) -> Handle {
+  return Handle(u64(r6_get64(f, 2u64)))
+}
+
+export fn resp_len(f: Handle) -> i64 {
+  return r6_get64(f, 1u64)
+}
+
+export fn resp_array_get(f: Handle, idx: i64) -> Handle {
+  geis r6_get64(f, 0u64) == 6i64
+  let cnt: i64 = r6_get64(f, 1u64)
+  geis idx >= 0i64 && idx < cnt
+  let ih: Handle = Handle(u64(r6_get64(f, 3u64)))
+  return Handle(u64(r6_get64(ih, u64(idx))))
+}
+
+export fn resp_map_key(f: Handle, idx: i64) -> Handle {
+  geis r6_get64(f, 0u64) == 9i64
+  let pairs: i64 = r6_get64(f, 1u64)
+  geis idx >= 0i64 && idx < pairs
+  let ih: Handle = Handle(u64(r6_get64(f, 3u64)))
+  return Handle(u64(r6_get64(ih, u64(idx * 2i64))))
+}
+
+export fn resp_map_val(f: Handle, idx: i64) -> Handle {
+  geis r6_get64(f, 0u64) == 9i64
+  let pairs: i64 = r6_get64(f, 1u64)
+  geis idx >= 0i64 && idx < pairs
+  let ih: Handle = Handle(u64(r6_get64(f, 3u64)))
+  return Handle(u64(r6_get64(ih, u64(idx * 2i64 + 1i64))))
+}
+
+export fn resp_free(f: Handle) -> i64 {
+  if u64(f) == 0u64 { return 0i64 }
+  let kind: i64 = r6_get64(f, 0u64)
+  let sh_raw: u64 = u64(r6_get64(f, 2u64))
+  if sh_raw != 0u64 {
+    r6_free(Handle(sh_raw))
+  }
+  let ih_raw: u64 = u64(r6_get64(f, 3u64))
+  if ih_raw != 0u64 {
+    let ih: Handle = Handle(ih_raw)
+    let cnt: i64 = r6_get64(f, 1u64)
+    let nchild: i64 = if kind == 9i64 { cnt * 2i64 } else { cnt }
+    let mut i: i64 = 0i64
+    while i < nchild {
+      let ch_raw: u64 = u64(r6_get64(ih, u64(i)))
+      if ch_raw != 0u64 {
+        resp_free(Handle(ch_raw))
+      }
+      i = i + 1i64
+    }
+    r6_free(ih)
+  }
+  r6_free(f)
+  return 0i64
+}
+
+// ============================================================================
+// 2. Wire Encoders (Dynamic Byte Writer)
+// ============================================================================
+// Writer header (24 bytes): [0]=buf_h, [1]=len, [2]=cap
+
+fn resp_priv_w_new(cap: i64) -> Handle {
+  let w: Handle = r6_alloc(24u64)
+  let b: Handle = r6_alloc(u64(cap))
+  r6_set64(w, 0u64, i64(u64(b)))
+  r6_set64(w, 1u64, 0i64)
+  r6_set64(w, 2u64, cap)
+  return w
+}
+
+fn resp_priv_w_reserve(w: Handle, extra: i64) -> i64 {
+  let len: i64 = r6_get64(w, 1u64)
+  let mut cap: i64 = r6_get64(w, 2u64)
+  let need: i64 = len + extra
+  if need <= cap { return 0i64 }
+  while cap < need { cap = cap * 2i64 }
+  let nb: Handle = r6_realloc(Handle(u64(r6_get64(w, 0u64))), u64(cap))
+  r6_set64(w, 0u64, i64(u64(nb)))
+  r6_set64(w, 2u64, cap)
+  return 0i64
+}
+
+fn resp_priv_w_byte(w: Handle, b: i64) -> i64 {
+  resp_priv_w_reserve(w, 1i64)
+  let len: i64 = r6_get64(w, 1u64)
+  let buf: Handle = Handle(u64(r6_get64(w, 0u64)))
+  tether buf as bp, bn {
+    ptr_set8(bp, u64(len), bn, b)
+  }
+  r6_set64(w, 1u64, len + 1i64)
+  return 0i64
+}
+
+fn resp_priv_w_crlf(w: Handle) -> i64 {
+  resp_priv_w_byte(w, 13i64)
+  resp_priv_w_byte(w, 10i64)
+  return 0i64
+}
+
+fn resp_priv_w_bytes(w: Handle, src: Handle) -> i64 {
+  let n: u64 = r6_len(src)
+  if n == 0u64 { return 0i64 }
+  resp_priv_w_reserve(w, i64(n))
+  let len: i64 = r6_get64(w, 1u64)
+  let buf: Handle = Handle(u64(r6_get64(w, 0u64)))
+  r6_copy(buf, u64(len), src, 0u64, n)
+  r6_set64(w, 1u64, len + i64(n))
+  return 0i64
+}
+
+fn resp_priv_w_i64(w: Handle, v: i64) -> i64 {
+  if v == 0i64 {
+    resp_priv_w_byte(w, 48i64)
+    return 0i64
+  }
+  let mut mag: u64 = 0u64
+  if v < 0i64 {
+    resp_priv_w_byte(w, 45i64)
+    // Unsigned negation handles INT64_MIN cleanly without signed overflow
+    mag = 0u64 - u64(v)
+  } else {
+    mag = u64(v)
+  }
+  let tmp: Handle = r6_alloc(24u64)
+  let mut nd: u64 = 0u64
+  tether tmp as tp, tn {
+    while mag > 0u64 {
+      let d: u64 = mag % 10u64
+      ptr_set8(tp, nd, tn, 48i64 + i64(d))
+      nd = nd + 1u64
+      mag = mag / 10u64
+    }
+    let mut k: u64 = nd
+    while k > 0u64 {
+      k = k - 1u64
+      resp_priv_w_byte(w, ptr_get8(tp, k, tn))
+    }
+  }
+  r6_free(tmp)
+  return 0i64
+}
+
+fn resp_priv_w_finish(w: Handle) -> Handle {
+  let len: u64 = u64(r6_get64(w, 1u64))
+  let buf: Handle = Handle(u64(r6_get64(w, 0u64)))
+  let out: Handle = r6_alloc(len)
+  if len > 0u64 {
+    r6_copy(out, 0u64, buf, 0u64, len)
+  }
+  r6_free(buf)
+  r6_free(w)
+  return out
+}
+
+fn resp_priv_encode_into(w: Handle, f: Handle) -> i64 {
+  let kind: i64 = r6_get64(f, 0u64)
+  if kind == 1i64 {
+    resp_priv_w_byte(w, 43i64) // '+'
+    resp_priv_w_bytes(w, Handle(u64(r6_get64(f, 2u64))))
+    resp_priv_w_crlf(w)
+    return 0i64
+  }
+  if kind == 2i64 {
+    resp_priv_w_byte(w, 45i64) // '-'
+    resp_priv_w_bytes(w, Handle(u64(r6_get64(f, 2u64))))
+    resp_priv_w_crlf(w)
+    return 0i64
+  }
+  if kind == 3i64 {
+    resp_priv_w_byte(w, 58i64) // ':'
+    resp_priv_w_i64(w, r6_get64(f, 1u64))
+    resp_priv_w_crlf(w)
+    return 0i64
+  }
+  if kind == 4i64 {
+    let sh: Handle = Handle(u64(r6_get64(f, 2u64)))
+    resp_priv_w_byte(w, 36i64) // '$'
+    resp_priv_w_i64(w, i64(r6_len(sh)))
+    resp_priv_w_crlf(w)
+    resp_priv_w_bytes(w, sh)
+    resp_priv_w_crlf(w)
+    return 0i64
+  }
+  if kind == 5i64 {
+    // RESP2 null bulk string "$-1\r\n"
+    resp_priv_w_byte(w, 36i64)
+    resp_priv_w_byte(w, 45i64)
+    resp_priv_w_byte(w, 49i64)
+    resp_priv_w_crlf(w)
+    return 0i64
+  }
+  if kind == 6i64 {
+    let cnt: i64 = r6_get64(f, 1u64)
+    let ih: Handle = Handle(u64(r6_get64(f, 3u64)))
+    resp_priv_w_byte(w, 42i64) // '*'
+    resp_priv_w_i64(w, cnt)
+    resp_priv_w_crlf(w)
+    let mut i: i64 = 0i64
+    while i < cnt {
+      resp_priv_encode_into(w, Handle(u64(r6_get64(ih, u64(i)))))
+      i = i + 1i64
+    }
+    return 0i64
+  }
+  if kind == 7i64 {
+    resp_priv_w_byte(w, 35i64) // '#'
+    resp_priv_w_byte(w, if r6_get64(f, 1u64) != 0i64 { 116i64 } else { 102i64 })
+    resp_priv_w_crlf(w)
+    return 0i64
+  }
+  if kind == 8i64 {
+    resp_priv_w_byte(w, 44i64) // ','
+    resp_priv_w_bytes(w, Handle(u64(r6_get64(f, 2u64))))
+    resp_priv_w_crlf(w)
+    return 0i64
+  }
+  if kind == 9i64 {
+    let pairs: i64 = r6_get64(f, 1u64)
+    let ih: Handle = Handle(u64(r6_get64(f, 3u64)))
+    resp_priv_w_byte(w, 37i64) // '%'
+    resp_priv_w_i64(w, pairs)
+    resp_priv_w_crlf(w)
+    let mut i: i64 = 0i64
+    while i < pairs * 2i64 {
+      resp_priv_encode_into(w, Handle(u64(r6_get64(ih, u64(i)))))
+      i = i + 1i64
+    }
+    return 0i64
+  }
+  return 0i64
+}
+
+export fn resp_encode_frame(f: Handle) -> Handle {
+  let w: Handle = resp_priv_w_new(64i64)
+  resp_priv_encode_into(w, f)
+  return resp_priv_w_finish(w)
+}
+
+export fn resp_encode_simple(s: str) -> Handle {
+  let w: Handle = resp_priv_w_new(i64(r6_len(s)) + 8i64)
+  resp_priv_w_byte(w, 43i64)
+  resp_priv_w_bytes(w, s)
+  resp_priv_w_crlf(w)
+  return resp_priv_w_finish(w)
+}
+
+export fn resp_encode_error(s: str) -> Handle {
+  let w: Handle = resp_priv_w_new(i64(r6_len(s)) + 8i64)
+  resp_priv_w_byte(w, 45i64)
+  resp_priv_w_bytes(w, s)
+  resp_priv_w_crlf(w)
+  return resp_priv_w_finish(w)
+}
+
+export fn resp_encode_int(v: i64) -> Handle {
+  let w: Handle = resp_priv_w_new(32i64)
+  resp_priv_w_byte(w, 58i64)
+  resp_priv_w_i64(w, v)
+  resp_priv_w_crlf(w)
+  return resp_priv_w_finish(w)
+}
+
+export fn resp_encode_bulk(data: Handle) -> Handle {
+  let w: Handle = resp_priv_w_new(i64(r6_len(data)) + 24i64)
+  resp_priv_w_byte(w, 36i64)
+  resp_priv_w_i64(w, i64(r6_len(data)))
+  resp_priv_w_crlf(w)
+  resp_priv_w_bytes(w, data)
+  resp_priv_w_crlf(w)
+  return resp_priv_w_finish(w)
+}
+
+export fn resp_encode_null() -> Handle {
+  let w: Handle = resp_priv_w_new(8i64)
+  resp_priv_w_byte(w, 36i64)
+  resp_priv_w_byte(w, 45i64)
+  resp_priv_w_byte(w, 49i64)
+  resp_priv_w_crlf(w)
+  return resp_priv_w_finish(w)
+}
+
+export fn resp_encode_null3() -> Handle {
+  let w: Handle = resp_priv_w_new(8i64)
+  resp_priv_w_byte(w, 95i64) // '_'
+  resp_priv_w_crlf(w)
+  return resp_priv_w_finish(w)
+}
+
+export fn resp_encode_bool(b: i64) -> Handle {
+  let w: Handle = resp_priv_w_new(8i64)
+  resp_priv_w_byte(w, 35i64) // '#'
+  resp_priv_w_byte(w, if b != 0i64 { 116i64 } else { 102i64 })
+  resp_priv_w_crlf(w)
+  return resp_priv_w_finish(w)
+}
+
+export fn resp_encode_double_str(s: str) -> Handle {
+  let w: Handle = resp_priv_w_new(i64(r6_len(s)) + 8i64)
+  resp_priv_w_byte(w, 44i64) // ','
+  resp_priv_w_bytes(w, s)
+  resp_priv_w_crlf(w)
+  return resp_priv_w_finish(w)
+}
+
+// ============================================================================
+// 3. Streaming RESP2/RESP3 Parser
+// ============================================================================
+
+struct RespIntParse {
+  ok: i64,
+  val: i64,
+}
+
+// Finds index of "\r\n" starting at `start` in tethered (p, n); returns -1 if incomplete.
+fn resp_priv_find_crlf(p: u64, n: u64, start: u64) -> i64 {
+  let mut i: u64 = start
+  while i + 1u64 < n {
+    if ptr_get8(p, i, n) == 13i64 && ptr_get8(p, i + 1u64, n) == 10i64 {
+      return i64(i)
+    }
+    i = i + 1u64
+  }
+  return -1i64
+}
+
+fn resp_priv_parse_i64(p: u64, n: u64, start: u64, end: u64) -> RespIntParse {
+  if start >= end {
+    return RespIntParse { ok: 0i64, val: 0i64 }
+  }
+  let mut pos: u64 = start
+  let mut neg: i64 = 0i64
+  if ptr_get8(p, pos, n) == 45i64 {
+    neg = 1i64
+    pos = pos + 1u64
+  } else if ptr_get8(p, pos, n) == 43i64 {
+    pos = pos + 1u64
+  }
+  if pos >= end {
+    return RespIntParse { ok: 0i64, val: 0i64 }
+  }
+  let mut acc: u64 = 0u64
+  let limit: u64 = if neg != 0i64 { 9223372036854775808u64 } else { 9223372036854775807u64 }
+  while pos < end {
+    let ch: i64 = ptr_get8(p, pos, n)
+    if ch < 48i64 || ch > 57i64 {
+      return RespIntParse { ok: 0i64, val: 0i64 }
+    }
+    let d: u64 = u64(ch - 48i64)
+    if acc > (limit - d) / 10u64 {
+      return RespIntParse { ok: 0i64, val: 0i64 }
+    }
+    acc = acc * 10u64 + d
+    pos = pos + 1u64
+  }
+  let out: i64 = if neg != 0i64 { i64(0u64 - acc) } else { i64(acc) }
+  return RespIntParse { ok: 1i64, val: out }
+}
+
+fn resp_priv_slice_copy(buf: Handle, off: u64, len: u64) -> Handle {
+  let out: Handle = r6_alloc(len)
+  if len > 0u64 {
+    r6_copy(out, 0u64, buf, off, len)
+  }
+  return out
+}
+
+fn resp_priv_parse(buf: Handle, off: u64, depth: i64) -> RespParse {
+  if depth > 32i64 {
+    return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+  }
+  let total_len: u64 = r6_len(buf)
+  if off >= total_len {
+    return RespParse { status: 0i64, consumed: 0u64, frame: Handle(0u64) }
+  }
+
+  let mut prefix: i64 = 0i64
+  let mut line_end: i64 = -1i64
+  let mut parsed_int_ok: i64 = 0i64
+  let mut parsed_int_val: i64 = 0i64
+  let mut b1: i64 = 0i64
+
+  tether buf as p, n {
+    prefix = ptr_get8(p, off, n)
+    line_end = resp_priv_find_crlf(p, n, off + 1u64)
+    if line_end >= 0i64 {
+      if prefix == 58i64 || prefix == 36i64 || prefix == 42i64 || prefix == 37i64 {
+        let ir: RespIntParse = resp_priv_parse_i64(p, n, off + 1u64, u64(line_end))
+        parsed_int_ok = ir.ok
+        parsed_int_val = ir.val
+      } else if prefix == 35i64 && u64(line_end) == off + 2u64 {
+        b1 = ptr_get8(p, off + 1u64, n)
+      }
+    }
+  }
+
+  if line_end < 0i64 {
+    // Incomplete header line
+    return RespParse { status: 0i64, consumed: 0u64, frame: Handle(0u64) }
+  }
+  let next_off: u64 = u64(line_end) + 2u64
+  let line_len: u64 = u64(line_end) - (off + 1u64)
+
+  // '+' SimpleString
+  if prefix == 43i64 {
+    let sh: Handle = resp_priv_slice_copy(buf, off + 1u64, line_len)
+    return RespParse { status: 1i64, consumed: next_off - off, frame: resp_priv_alloc_frame(1i64, 0i64, sh, Handle(0u64), 0i64) }
+  }
+  // '-' SimpleError
+  if prefix == 45i64 {
+    let sh: Handle = resp_priv_slice_copy(buf, off + 1u64, line_len)
+    return RespParse { status: 1i64, consumed: next_off - off, frame: resp_priv_alloc_frame(2i64, 0i64, sh, Handle(0u64), 0i64) }
+  }
+  // ':' Integer
+  if prefix == 58i64 {
+    if parsed_int_ok == 0i64 {
+      return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+    }
+    return RespParse { status: 1i64, consumed: next_off - off, frame: resp_frame_int(parsed_int_val) }
+  }
+  // '_' RESP3 Null
+  if prefix == 95i64 {
+    if line_len != 0u64 {
+      return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+    }
+    return RespParse { status: 1i64, consumed: next_off - off, frame: resp_frame_null() }
+  }
+  // '#' RESP3 Boolean
+  if prefix == 35i64 {
+    if line_len != 1u64 || (b1 != 116i64 && b1 != 102i64) {
+      return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+    }
+    let bv: i64 = if b1 == 116i64 { 1i64 } else { 0i64 }
+    return RespParse { status: 1i64, consumed: next_off - off, frame: resp_frame_bool(bv) }
+  }
+  // ',' RESP3 Double
+  if prefix == 44i64 {
+    if line_len == 0u64 {
+      return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+    }
+    let sh: Handle = resp_priv_slice_copy(buf, off + 1u64, line_len)
+    return RespParse { status: 1i64, consumed: next_off - off, frame: resp_priv_alloc_frame(8i64, 0i64, sh, Handle(0u64), 0i64) }
+  }
+  // '$' BulkString (or Null if len == -1)
+  if prefix == 36i64 {
+    if parsed_int_ok == 0i64 || parsed_int_val < -1i64 || parsed_int_val > 67108864i64 {
+      return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+    }
+    if parsed_int_val == -1i64 {
+      return RespParse { status: 1i64, consumed: next_off - off, frame: resp_frame_null() }
+    }
+    let blen: u64 = u64(parsed_int_val)
+    if next_off + blen + 2u64 > total_len {
+      return RespParse { status: 0i64, consumed: 0u64, frame: Handle(0u64) }
+    }
+    let mut bad_term: i64 = 0i64
+    tether buf as p, n {
+      if ptr_get8(p, next_off + blen, n) != 13i64 || ptr_get8(p, next_off + blen + 1u64, n) != 10i64 {
+        bad_term = 1i64
+      }
+    }
+    if bad_term != 0i64 {
+      return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+    }
+    let sh: Handle = resp_priv_slice_copy(buf, next_off, blen)
+    return RespParse { status: 1i64, consumed: (next_off + blen + 2u64) - off, frame: resp_priv_alloc_frame(4i64, 0i64, sh, Handle(0u64), 0i64) }
+  }
+  // '*' Array (or Null if count == -1)
+  if prefix == 42i64 {
+    if parsed_int_ok == 0i64 || parsed_int_val < -1i64 || parsed_int_val > 1048576i64 {
+      return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+    }
+    if parsed_int_val == -1i64 {
+      return RespParse { status: 1i64, consumed: next_off - off, frame: resp_frame_null() }
+    }
+    let arr: Handle = resp_frame_array(parsed_int_val)
+    let mut cur: u64 = next_off
+    let mut i: i64 = 0i64
+    while i < parsed_int_val {
+      let sub: RespParse = resp_priv_parse(buf, cur, depth + 1i64)
+      if sub.status != 1i64 {
+        resp_free(arr)
+        return RespParse { status: sub.status, consumed: 0u64, frame: Handle(0u64) }
+      }
+      resp_array_push(arr, sub.frame)
+      cur = cur + sub.consumed
+      i = i + 1i64
+    }
+    return RespParse { status: 1i64, consumed: cur - off, frame: arr }
+  }
+  // '%' RESP3 Map
+  if prefix == 37i64 {
+    if parsed_int_ok == 0i64 || parsed_int_val < 0i64 || parsed_int_val > 524288i64 {
+      return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+    }
+    let mp: Handle = resp_frame_map(parsed_int_val)
+    let mut cur: u64 = next_off
+    let mut i: i64 = 0i64
+    while i < parsed_int_val {
+      let kp: RespParse = resp_priv_parse(buf, cur, depth + 1i64)
+      if kp.status != 1i64 {
+        resp_free(mp)
+        return RespParse { status: kp.status, consumed: 0u64, frame: Handle(0u64) }
+      }
+      cur = cur + kp.consumed
+      let vp: RespParse = resp_priv_parse(buf, cur, depth + 1i64)
+      if vp.status != 1i64 {
+        resp_free(kp.frame)
+        resp_free(mp)
+        return RespParse { status: vp.status, consumed: 0u64, frame: Handle(0u64) }
+      }
+      cur = cur + vp.consumed
+      resp_map_put(mp, kp.frame, vp.frame)
+      i = i + 1i64
+    }
+    return RespParse { status: 1i64, consumed: cur - off, frame: mp }
+  }
+  return RespParse { status: -1i64, consumed: 0u64, frame: Handle(0u64) }
+}
+
+// Parses one RESP2/RESP3 frame starting at byte offset `off` in `buf`.
+export fn resp_parse_at(buf: Handle, off: u64) -> RespParse {
+  return resp_priv_parse(buf, off, 0i64)
+}
+
+// Parses one RESP2/RESP3 frame starting at offset 0 in `buf`.
+export fn resp_parse(buf: Handle) -> RespParse {
+  return resp_priv_parse(buf, 0u64, 0i64)
+}

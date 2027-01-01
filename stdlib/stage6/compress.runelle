@@ -1,0 +1,444 @@
+// Runelle Stage-6 Standard Library: Checksums & Fast LZ Block Compression
+// Pure Stage-6c implementation: IEEE 802.3 CRC32, RFC 1950 Adler32,
+// and LZ4-style hash-table block compressor/decompressor with CRC32 integrity.
+module s6_compress
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+
+const CMP_CRC32_POLY: u64 = 0xEDB88320u64
+const CMP_ADLER_MOD: u64 = 65521u64
+const CMP_HT_SIZE: u64 = 4096u64
+const CMP_HT_MASK: u64 = 4095u64
+const CMP_MAX_DECOMP: u64 = 268435456u64
+
+// ============================================================================
+// 1. IEEE 802.3 CRC-32
+// ============================================================================
+
+export fn crc32(data: Handle) -> u64 {
+  let n: u64 = r6_len(data)
+  let mut crc: u64 = 0xFFFFFFFFu64
+  if n < 64u64 {
+    tether data as dp, dn {
+      let mut i: u64 = 0u64
+      while i < dn {
+        let mut c: u64 = crc ^ u64(ptr_get8(dp, i, dn))
+        let mut b: u64 = 0u64
+        while b < 8u64 {
+          if (c & 1u64) != 0u64 {
+            c = (c >> 1u64) ^ CMP_CRC32_POLY
+          } else {
+            c = c >> 1u64
+          }
+          b = b + 1u64
+        }
+        crc = c
+        i = i + 1u64
+      }
+    }
+    return (crc ^ 0xFFFFFFFFu64) & 0xFFFFFFFFu64
+  }
+
+  let mark: u64 = r6_region_enter()
+  let tbl: u64 = r6_region_alloc_u64(2048u64)
+  let mut t: u64 = 0u64
+  while t < 256u64 {
+    let mut c: u64 = t
+    let mut b: u64 = 0u64
+    while b < 8u64 {
+      if (c & 1u64) != 0u64 {
+        c = (c >> 1u64) ^ CMP_CRC32_POLY
+      } else {
+        c = c >> 1u64
+      }
+      b = b + 1u64
+    }
+    ptr_set64(tbl, t, 256u64, i64(c))
+    t = t + 1u64
+  }
+
+  tether data as dp, dn {
+    let mut i: u64 = 0u64
+    while i < dn {
+      let idx: u64 = (crc ^ u64(ptr_get8(dp, i, dn))) & 0xFFu64
+      crc = (crc >> 8u64) ^ u64(ptr_get64(tbl, idx, 256u64))
+      i = i + 1u64
+    }
+  }
+  r6_region_exit(mark)
+  return (crc ^ 0xFFFFFFFFu64) & 0xFFFFFFFFu64
+}
+
+// ============================================================================
+// 2. RFC 1950 Adler-32
+// ============================================================================
+
+export fn adler32(data: Handle) -> u64 {
+  let mut s1: u64 = 1u64
+  let mut s2: u64 = 0u64
+  tether data as dp, dn {
+    let mut i: u64 = 0u64
+    while i < dn {
+      let mut end: u64 = i + 5552u64
+      if end > dn {
+        end = dn
+      }
+      while i < end {
+        s1 = s1 + u64(ptr_get8(dp, i, dn))
+        s2 = s2 + s1
+        i = i + 1u64
+      }
+      s1 = s1 % CMP_ADLER_MOD
+      s2 = s2 % CMP_ADLER_MOD
+    }
+  }
+  return ((s2 << 16u64) | s1) & 0xFFFFFFFFu64
+}
+
+// ============================================================================
+// 3. Fast LZ77 / LZ4-Style Block Compressor & Decompressor
+//    Header (16 bytes):
+//      [0..3]   Magic "RLZ1" (0x52, 0x4C, 0x5A, 0x31)
+//      [4..11]  Little-endian u64 uncompressed byte length
+//      [12..15] Little-endian u32 IEEE CRC32 of uncompressed payload
+// ============================================================================
+
+fn cmp_load_u32_le(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap))
+  return b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+}
+
+fn cmp_store_u32_le(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64(v & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64((v >> 24u64) & 0xFFu64))
+  return 0i64
+}
+
+fn cmp_load_u64_le(p: u64, off: u64, cap: u64) -> u64 {
+  let lo: u64 = cmp_load_u32_le(p, off, cap)
+  let hi: u64 = cmp_load_u32_le(p, off + 4u64, cap)
+  return lo | (hi << 32u64)
+}
+
+fn cmp_store_u64_le(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  cmp_store_u32_le(p, off, cap, v & 0xFFFFFFFFu64)
+  cmp_store_u32_le(p, off + 4u64, cap, (v >> 32u64) & 0xFFFFFFFFu64)
+  return 0i64
+}
+
+fn cmp_hash4(v: u64) -> u64 {
+  return (((v * 2654435761u64) & 0xFFFFFFFFu64) >> 20u64) & CMP_HT_MASK
+}
+
+export fn lz_compress(src: Handle) -> Handle {
+  let n: u64 = r6_len(src)
+  let sum: u64 = crc32(src)
+
+  if n == 0u64 {
+    let empty_out: Handle = r6_alloc(16u64)
+    tether empty_out as op, on {
+      ptr_set8(op, 0u64, on, 82i64)
+      ptr_set8(op, 1u64, on, 76i64)
+      ptr_set8(op, 2u64, on, 90i64)
+      ptr_set8(op, 3u64, on, 49i64)
+      cmp_store_u64_le(op, 4u64, on, 0u64)
+      cmp_store_u32_le(op, 12u64, on, sum)
+    }
+    return empty_out
+  }
+
+  let max_out: u64 = 16u64 + n + (n / 128u64) + 64u64
+  let out: Handle = r6_alloc(max_out)
+  let mark: u64 = r6_region_enter()
+  let ht: u64 = r6_region_alloc_u64(CMP_HT_SIZE * 8u64)
+
+  let mut hi: u64 = 0u64
+  while hi < CMP_HT_SIZE {
+    ptr_set64(ht, hi, CMP_HT_SIZE, -1i64)
+    hi = hi + 1u64
+  }
+
+  let mut opos: u64 = 16u64
+  tether src as sp, sn {
+    tether out as op, on {
+      // Write 16-byte header
+      ptr_set8(op, 0u64, on, 82i64)
+      ptr_set8(op, 1u64, on, 76i64)
+      ptr_set8(op, 2u64, on, 90i64)
+      ptr_set8(op, 3u64, on, 49i64)
+      cmp_store_u64_le(op, 4u64, on, sn)
+      cmp_store_u32_le(op, 12u64, on, sum)
+
+      let mut lit_start: u64 = 0u64
+      let mut pos: u64 = 0u64
+
+      while pos + 4u64 <= sn {
+        let cur4: u64 = cmp_load_u32_le(sp, pos, sn)
+        let h: u64 = cmp_hash4(cur4)
+        let cand: i64 = ptr_get64(ht, h, CMP_HT_SIZE)
+        ptr_set64(ht, h, CMP_HT_SIZE, i64(pos))
+
+        let mut matched: i64 = 0i64
+        let mut cpos: u64 = 0u64
+        let mut off: u64 = 0u64
+        if cand >= 0i64 {
+          cpos = u64(cand)
+          if pos > cpos {
+            off = pos - cpos
+            if off <= 65535u64 && cmp_load_u32_le(sp, cpos, sn) == cur4 {
+              matched = 1i64
+            }
+          }
+        }
+
+        if matched != 0i64 {
+          // Extend match greedily (supports overlapping RLE matches)
+          let mut mlen: u64 = 4u64
+          while pos + mlen < sn && ptr_get8(sp, cpos + mlen, sn) == ptr_get8(sp, pos + mlen, sn) {
+            mlen = mlen + 1u64
+          }
+
+          let lit_len: u64 = pos - lit_start
+          let ml_code: u64 = mlen - 4u64
+          let tok_hi: u64 = if lit_len < 15u64 { lit_len } else { 15u64 }
+          let tok_lo: u64 = if ml_code < 15u64 { ml_code } else { 15u64 }
+          ptr_set8(op, opos, on, i64((tok_hi << 4u64) | tok_lo))
+          opos = opos + 1u64
+
+          if lit_len >= 15u64 {
+            let mut rem: u64 = lit_len - 15u64
+            while rem >= 255u64 {
+              ptr_set8(op, opos, on, 255i64)
+              opos = opos + 1u64
+              rem = rem - 255u64
+            }
+            ptr_set8(op, opos, on, i64(rem))
+            opos = opos + 1u64
+          }
+
+          let mut li: u64 = 0u64
+          while li < lit_len {
+            ptr_set8(op, opos, on, ptr_get8(sp, lit_start + li, sn))
+            opos = opos + 1u64
+            li = li + 1u64
+          }
+
+          // 2-byte little-endian match offset
+          ptr_set8(op, opos, on, i64(off & 0xFFu64))
+          ptr_set8(op, opos + 1u64, on, i64((off >> 8u64) & 0xFFu64))
+          opos = opos + 2u64
+
+          if ml_code >= 15u64 {
+            let mut rem: u64 = ml_code - 15u64
+            while rem >= 255u64 {
+              ptr_set8(op, opos, on, 255i64)
+              opos = opos + 1u64
+              rem = rem - 255u64
+            }
+            ptr_set8(op, opos, on, i64(rem))
+            opos = opos + 1u64
+          }
+
+          pos = pos + mlen
+          lit_start = pos
+          if pos >= 2u64 && pos + 2u64 <= sn {
+            let prev4: u64 = cmp_load_u32_le(sp, pos - 2u64, sn)
+            ptr_set64(ht, cmp_hash4(prev4), CMP_HT_SIZE, i64(pos - 2u64))
+          }
+        } else {
+          pos = pos + 1u64
+        }
+      }
+
+      // Emit trailing literals if any
+      if lit_start < sn {
+        let lit_len: u64 = sn - lit_start
+        let tok_hi: u64 = if lit_len < 15u64 { lit_len } else { 15u64 }
+        ptr_set8(op, opos, on, i64(tok_hi << 4u64))
+        opos = opos + 1u64
+        if lit_len >= 15u64 {
+          let mut rem: u64 = lit_len - 15u64
+          while rem >= 255u64 {
+            ptr_set8(op, opos, on, 255i64)
+            opos = opos + 1u64
+            rem = rem - 255u64
+          }
+          ptr_set8(op, opos, on, i64(rem))
+          opos = opos + 1u64
+        }
+        let mut li: u64 = 0u64
+        while li < lit_len {
+          ptr_set8(op, opos, on, ptr_get8(sp, lit_start + li, sn))
+          opos = opos + 1u64
+          li = li + 1u64
+        }
+      }
+    }
+  }
+
+  r6_region_exit(mark)
+  let shrunk: Handle = r6_realloc(out, opos)
+  return shrunk
+}
+
+export fn lz_decompress(src: Handle) -> Handle {
+  let in_len: u64 = r6_len(src)
+  if in_len < 16u64 {
+    return Handle(0u64)
+  }
+
+  let mut hdr_ok: i64 = 1i64
+  let mut orig_len: u64 = 0u64
+  let mut exp_crc: u64 = 0u64
+  tether src as ip, ilen {
+    if ptr_get8(ip, 0u64, ilen) != 82i64 || ptr_get8(ip, 1u64, ilen) != 76i64 || ptr_get8(ip, 2u64, ilen) != 90i64 || ptr_get8(ip, 3u64, ilen) != 49i64 {
+      hdr_ok = 0i64
+    } else {
+      orig_len = cmp_load_u64_le(ip, 4u64, ilen)
+      exp_crc = cmp_load_u32_le(ip, 12u64, ilen)
+    }
+  }
+  if hdr_ok == 0i64 {
+    return Handle(0u64)
+  }
+
+  let plen: u64 = in_len - 16u64
+  if orig_len == 0u64 {
+    if plen != 0u64 || exp_crc != 0u64 {
+      return Handle(0u64)
+    }
+    return r6_alloc(0u64)
+  }
+  if plen == 0u64 || orig_len > CMP_MAX_DECOMP || orig_len > plen * 256u64 + 64u64 {
+    return Handle(0u64)
+  }
+
+  let out: Handle = r6_alloc(orig_len)
+  let mut corrupt: i64 = 0i64
+  let mut ipos: u64 = 16u64
+  let mut opos: u64 = 0u64
+
+  tether src as ip, ilen {
+    tether out as op, olen {
+      while ipos < ilen {
+        let tok: u64 = u64(ptr_get8(ip, ipos, ilen))
+        ipos = ipos + 1u64
+
+        let mut lit_len: u64 = tok >> 4u64
+        if lit_len == 15u64 {
+          let mut cont: i64 = 1i64
+          while cont != 0i64 {
+            if ipos >= ilen {
+              corrupt = 1i64
+              break
+            }
+            let eb: u64 = u64(ptr_get8(ip, ipos, ilen))
+            ipos = ipos + 1u64
+            if eb > olen - opos || lit_len > olen - opos - eb {
+              corrupt = 1i64
+              break
+            }
+            lit_len = lit_len + eb
+            if eb < 255u64 {
+              cont = 0i64
+            }
+          }
+          if corrupt != 0i64 {
+            break
+          }
+        }
+
+        if lit_len > ilen - ipos || lit_len > olen - opos {
+          corrupt = 1i64
+          break
+        }
+        let mut li: u64 = 0u64
+        while li < lit_len {
+          ptr_set8(op, opos, olen, ptr_get8(ip, ipos, ilen))
+          opos = opos + 1u64
+          ipos = ipos + 1u64
+          li = li + 1u64
+        }
+
+        if ipos == ilen {
+          if (tok & 15u64) != 0u64 {
+            corrupt = 1i64
+          }
+          break
+        }
+
+        if ipos + 2u64 > ilen {
+          corrupt = 1i64
+          break
+        }
+        let off_lo: u64 = u64(ptr_get8(ip, ipos, ilen))
+        let off_hi: u64 = u64(ptr_get8(ip, ipos + 1u64, ilen))
+        ipos = ipos + 2u64
+        let off: u64 = off_lo | (off_hi << 8u64)
+        if off == 0u64 || off > opos {
+          corrupt = 1i64
+          break
+        }
+
+        let mut mlen: u64 = (tok & 15u64) + 4u64
+        if (tok & 15u64) == 15u64 {
+          let mut cont: i64 = 1i64
+          while cont != 0i64 {
+            if ipos >= ilen {
+              corrupt = 1i64
+              break
+            }
+            let eb: u64 = u64(ptr_get8(ip, ipos, ilen))
+            ipos = ipos + 1u64
+            if eb > olen - opos || mlen > olen - opos - eb {
+              corrupt = 1i64
+              break
+            }
+            mlen = mlen + eb
+            if eb < 255u64 {
+              cont = 0i64
+            }
+          }
+          if corrupt != 0i64 {
+            break
+          }
+        }
+
+        if mlen > olen - opos {
+          corrupt = 1i64
+          break
+        }
+        let mut mi: u64 = 0u64
+        while mi < mlen {
+          let b: i64 = ptr_get8(op, opos - off, olen)
+          ptr_set8(op, opos, olen, b)
+          opos = opos + 1u64
+          mi = mi + 1u64
+        }
+      }
+    }
+  }
+
+  if corrupt != 0i64 || opos != orig_len || ipos != in_len {
+    r6_free(out)
+    return Handle(0u64)
+  }
+
+  let got_crc: u64 = crc32(out)
+  if got_crc != exp_crc {
+    r6_free(out)
+    return Handle(0u64)
+  }
+  return out
+}

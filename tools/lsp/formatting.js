@@ -1,6 +1,6 @@
 'use strict';
 
-const { format } = require('../format/index');
+const { format, formatStage6, isStage6Source } = require('../format/index');
 const { extractModuleName } = require('./check-module');
 const { analyzeDocument } = require('./analyzer');
 
@@ -119,6 +119,14 @@ function formatCodeCore(uri, code, getDependencies, documents) {
 
 function formatText(uri, text, getDependencies, documents) {
   if (typeof text !== 'string' || !text.length) return null;
+  const analysis = analyzeDocument(uri, text);
+  if (analysis.isStage6 || analysis.isStage4 || isStage6Source(text)) {
+    try {
+      return formatStage6(text);
+    } catch {
+      return null;
+    }
+  }
   const { stripped, comments, foundAny } = stripLineComments(text);
   let formatted;
   try {

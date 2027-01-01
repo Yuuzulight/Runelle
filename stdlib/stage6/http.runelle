@@ -1,0 +1,653 @@
+module s6_http
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// ---------------------------------------------------------------------------
+// Internal Byte Buffer & Slice Helpers (zero handle leaks)
+// ---------------------------------------------------------------------------
+
+fn http_priv_buf_new(init_cap: i64) -> Handle {
+  let cap: i64 = if init_cap < 16i64 { 16i64 } else { init_cap }
+  let b: Handle = r6_alloc(24u64)
+  let d: Handle = r6_alloc(u64(cap))
+  r6_set64(b, 0u64, i64(u64(d)))
+  r6_set64(b, 1u64, 0i64)
+  r6_set64(b, 2u64, cap)
+  return b
+}
+
+fn http_priv_buf_ensure(b: Handle, extra: i64) -> i64 {
+  let cur: i64 = r6_get64(b, 1u64)
+  let mut cap: i64 = r6_get64(b, 2u64)
+  let need: i64 = cur + extra
+  if need <= cap { return 0i64 }
+  while cap < need {
+    cap = cap * 2i64
+  }
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let nd: Handle = r6_realloc(d, u64(cap))
+  r6_set64(b, 0u64, i64(u64(nd)))
+  r6_set64(b, 2u64, cap)
+  return 0i64
+}
+
+fn http_priv_buf_push(b: Handle, ch: i64) -> i64 {
+  http_priv_buf_ensure(b, 1i64)
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_set8(d, u64(cur), ch & 255i64)
+  r6_set64(b, 1u64, cur + 1i64)
+  return 0i64
+}
+
+fn http_priv_buf_append_slice(b: Handle, src: Handle, start: i64, count: i64) -> i64 {
+  if count <= 0i64 { return 0i64 }
+  http_priv_buf_ensure(b, count)
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  tether src as sp, sn {
+    tether d as dp, dn {
+      let mut i: i64 = 0i64
+      while i < count {
+        let bv: i64 = ptr_get8(sp, u64(start + i), sn)
+        ptr_set8(dp, u64(cur + i), dn, bv)
+        i = i + 1i64
+      }
+    }
+  }
+  r6_set64(b, 1u64, cur + count)
+  return 0i64
+}
+
+fn http_priv_buf_append_h(b: Handle, src: Handle) -> i64 {
+  if u64(src) == 0u64 { return 0i64 }
+  let n: i64 = i64(r6_len(src))
+  return http_priv_buf_append_slice(b, src, 0i64, n)
+}
+
+// Appends a temporary literal handle and frees it immediately.
+fn http_priv_buf_append_lit(b: Handle, lit: Handle) -> i64 {
+  http_priv_buf_append_h(b, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn http_priv_buf_append_i64(b: Handle, val: i64) -> i64 {
+  if val == 0i64 {
+    return http_priv_buf_push(b, 48i64)
+  }
+  let mut uv: u64 = 0u64
+  if val < 0i64 {
+    http_priv_buf_push(b, 45i64)
+    uv = 0u64 - u64(val)
+  } else {
+    uv = u64(val)
+  }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut cnt: i64 = 0i64
+  while uv > 0u64 {
+    let dig: i64 = i64(uv % 10u64)
+    r6_set8(tmp, u64(cnt), 48i64 + dig)
+    cnt = cnt + 1i64
+    uv = uv / 10u64
+  }
+  let mut i: i64 = cnt - 1i64
+  while i >= 0i64 {
+    http_priv_buf_push(b, r6_get8(tmp, u64(i)))
+    i = i - 1i64
+  }
+  r6_free(tmp)
+  return 0i64
+}
+
+fn http_priv_buf_finish(b: Handle) -> Handle {
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let out: Handle = r6_realloc(d, u64(cur))
+  r6_free(b)
+  return out
+}
+
+fn http_priv_buf_abort(b: Handle) -> Handle {
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_free(d)
+  r6_free(b)
+  return Handle(0u64)
+}
+
+fn http_priv_slice(src: Handle, start: i64, end_pos: i64) -> Handle {
+  let count: i64 = if end_pos > start { end_pos - start } else { 0i64 }
+  let out: Handle = r6_alloc(u64(count))
+  if count == 0i64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: i64 = 0i64
+      while i < count {
+        ptr_set8(dp, u64(i), dn, ptr_get8(sp, u64(start + i), sn))
+        i = i + 1i64
+      }
+    }
+  }
+  return out
+}
+
+fn http_priv_ascii_lower(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c + 32i64 }
+  return c
+}
+
+fn http_priv_eq_ci(a: Handle, b: Handle) -> i64 {
+  if u64(a) == 0u64 || u64(b) == 0u64 { return 0i64 }
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  if la != lb { return 0i64 }
+  if la == 0u64 { return 1i64 }
+  let mut eq: i64 = 1i64
+  tether a as ap, an {
+    tether b as bp, bn {
+      let mut i: u64 = 0u64
+      while i < an {
+        let ca: i64 = http_priv_ascii_lower(ptr_get8(ap, i, an))
+        let cb: i64 = http_priv_ascii_lower(ptr_get8(bp, i, bn))
+        if ca != cb {
+          eq = 0i64
+          break
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return eq
+}
+
+fn http_priv_hex_val(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return c - 48i64 }
+  if c >= 65i64 && c <= 70i64 { return c - 55i64 }
+  if c >= 97i64 && c <= 102i64 { return c - 87i64 }
+  return -1i64
+}
+
+fn http_priv_find_eol(raw: Handle, pos: i64, n: i64) -> i64 {
+  let mut i: i64 = pos
+  while i < n {
+    let c: i64 = r6_get8(raw, u64(i))
+    if c == 10i64 { return i }
+    if c == 13i64 && i + 1i64 < n && r6_get8(raw, u64(i + 1i64)) == 10i64 { return i }
+    i = i + 1i64
+  }
+  return -1i64
+}
+
+fn http_priv_skip_eol(raw: Handle, eol: i64, n: i64) -> i64 {
+  if eol < 0i64 || eol >= n { return n }
+  if r6_get8(raw, u64(eol)) == 13i64 && eol + 1i64 < n && r6_get8(raw, u64(eol + 1i64)) == 10i64 {
+    return eol + 2i64
+  }
+  return eol + 1i64
+}
+
+fn http_priv_free_hdr_arrays(keys_h: Handle, vals_h: Handle, cnt: i64) -> i64 {
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let kh: Handle = Handle(u64(r6_get64(keys_h, u64(i))))
+    let vh: Handle = Handle(u64(r6_get64(vals_h, u64(i))))
+    if u64(kh) != 0u64 { r6_free(kh) }
+    if u64(vh) != 0u64 { r6_free(vh) }
+    i = i + 1i64
+  }
+  r6_free(keys_h)
+  r6_free(vals_h)
+  return 0i64
+}
+
+// ---------------------------------------------------------------------------
+// 1. HTTP/1.1 Request Parser
+// Layout (48 bytes = 6 x i64):
+//   [0] method_h
+//   [1] path_h
+//   [2] hdr_keys_h
+//   [3] hdr_vals_h
+//   [4] body_h
+//   [5] hdr_cnt
+// ---------------------------------------------------------------------------
+
+export fn http_parse_req(raw: Handle) -> Handle {
+  if u64(raw) == 0u64 { return Handle(0u64) }
+  let n: i64 = i64(r6_len(raw))
+  if n < 14i64 { return Handle(0u64) }
+
+  let line0_end: i64 = http_priv_find_eol(raw, 0i64, n)
+  if line0_end <= 0i64 { return Handle(0u64) }
+
+  // Find SP1 (after method) and SP2 (after path)
+  let mut sp1: i64 = -1i64
+  let mut sp2: i64 = -1i64
+  let mut i: i64 = 0i64
+  while i < line0_end {
+    if r6_get8(raw, u64(i)) == 32i64 {
+      if sp1 < 0i64 {
+        sp1 = i
+      } else {
+        sp2 = i
+        break
+      }
+    }
+    i = i + 1i64
+  }
+  if sp1 <= 0i64 || sp2 <= sp1 + 1i64 { return Handle(0u64) }
+
+  // Validate "HTTP/" version prefix after SP2
+  if sp2 + 6i64 > line0_end { return Handle(0u64) }
+  if r6_get8(raw, u64(sp2 + 1i64)) != 72i64 ||
+     r6_get8(raw, u64(sp2 + 2i64)) != 84i64 ||
+     r6_get8(raw, u64(sp2 + 3i64)) != 84i64 ||
+     r6_get8(raw, u64(sp2 + 4i64)) != 80i64 ||
+     r6_get8(raw, u64(sp2 + 5i64)) != 47i64 {
+    return Handle(0u64)
+  }
+
+  let method_h: Handle = http_priv_slice(raw, 0i64, sp1)
+  let path_h: Handle = http_priv_slice(raw, sp1 + 1i64, sp2)
+
+  let mut hdr_cap: i64 = 8i64
+  let mut hdr_cnt: i64 = 0i64
+  let mut keys_h: Handle = r6_alloc(u64(hdr_cap * 8i64))
+  let mut vals_h: Handle = r6_alloc(u64(hdr_cap * 8i64))
+
+  let mut pos: i64 = http_priv_skip_eol(raw, line0_end, n)
+  let mut found_end: i64 = 0i64
+
+  while pos < n {
+    let eol: i64 = http_priv_find_eol(raw, pos, n)
+    if eol < 0i64 { break }
+    if eol == pos {
+      pos = http_priv_skip_eol(raw, eol, n)
+      found_end = 1i64
+      break
+    }
+    // Parse header "Name: Value"
+    let mut colon: i64 = -1i64
+    let mut k: i64 = pos
+    while k < eol {
+      if r6_get8(raw, u64(k)) == 58i64 {
+        colon = k
+        break
+      }
+      k = k + 1i64
+    }
+    if colon > pos {
+      let mut name_end: i64 = colon
+      while name_end > pos && (r6_get8(raw, u64(name_end - 1i64)) == 32i64 || r6_get8(raw, u64(name_end - 1i64)) == 9i64) {
+        name_end = name_end - 1i64
+      }
+      let mut val_start: i64 = colon + 1i64
+      while val_start < eol && (r6_get8(raw, u64(val_start)) == 32i64 || r6_get8(raw, u64(val_start)) == 9i64) {
+        val_start = val_start + 1i64
+      }
+      let mut val_end: i64 = eol
+      while val_end > val_start && (r6_get8(raw, u64(val_end - 1i64)) == 32i64 || r6_get8(raw, u64(val_end - 1i64)) == 9i64) {
+        val_end = val_end - 1i64
+      }
+      if hdr_cnt == hdr_cap {
+        hdr_cap = hdr_cap * 2i64
+        keys_h = r6_realloc(keys_h, u64(hdr_cap * 8i64))
+        vals_h = r6_realloc(vals_h, u64(hdr_cap * 8i64))
+      }
+      let kh: Handle = http_priv_slice(raw, pos, name_end)
+      let vh: Handle = http_priv_slice(raw, val_start, val_end)
+      r6_set64(keys_h, u64(hdr_cnt), i64(u64(kh)))
+      r6_set64(vals_h, u64(hdr_cnt), i64(u64(vh)))
+      hdr_cnt = hdr_cnt + 1i64
+    }
+    pos = http_priv_skip_eol(raw, eol, n)
+  }
+
+  if found_end == 0i64 {
+    r6_free(method_h)
+    r6_free(path_h)
+    http_priv_free_hdr_arrays(keys_h, vals_h, hdr_cnt)
+    return Handle(0u64)
+  }
+
+  let body_h: Handle = http_priv_slice(raw, pos, n)
+  let req: Handle = r6_alloc(48u64)
+  r6_set64(req, 0u64, i64(u64(method_h)))
+  r6_set64(req, 1u64, i64(u64(path_h)))
+  r6_set64(req, 2u64, i64(u64(keys_h)))
+  r6_set64(req, 3u64, i64(u64(vals_h)))
+  r6_set64(req, 4u64, i64(u64(body_h)))
+  r6_set64(req, 5u64, hdr_cnt)
+  return req
+}
+
+export fn http_req_method(req: Handle) -> Handle {
+  if u64(req) == 0u64 { return Handle(0u64) }
+  return Handle(u64(r6_get64(req, 0u64)))
+}
+
+export fn http_req_path(req: Handle) -> Handle {
+  if u64(req) == 0u64 { return Handle(0u64) }
+  return Handle(u64(r6_get64(req, 1u64)))
+}
+
+export fn http_req_header(req: Handle, name: Handle) -> Handle {
+  if u64(req) == 0u64 || u64(name) == 0u64 { return Handle(0u64) }
+  let keys_h: Handle = Handle(u64(r6_get64(req, 2u64)))
+  let vals_h: Handle = Handle(u64(r6_get64(req, 3u64)))
+  let cnt: i64 = r6_get64(req, 5u64)
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let kh: Handle = Handle(u64(r6_get64(keys_h, u64(i))))
+    if http_priv_eq_ci(kh, name) != 0i64 {
+      return Handle(u64(r6_get64(vals_h, u64(i))))
+    }
+    i = i + 1i64
+  }
+  return Handle(0u64)
+}
+
+export fn http_req_body(req: Handle) -> Handle {
+  if u64(req) == 0u64 { return Handle(0u64) }
+  return Handle(u64(r6_get64(req, 4u64)))
+}
+
+export fn http_req_free(req: Handle) -> i64 {
+  if u64(req) == 0u64 { return 0i64 }
+  let method_h: Handle = Handle(u64(r6_get64(req, 0u64)))
+  let path_h: Handle = Handle(u64(r6_get64(req, 1u64)))
+  let keys_h: Handle = Handle(u64(r6_get64(req, 2u64)))
+  let vals_h: Handle = Handle(u64(r6_get64(req, 3u64)))
+  let body_h: Handle = Handle(u64(r6_get64(req, 4u64)))
+  let cnt: i64 = r6_get64(req, 5u64)
+  if u64(method_h) != 0u64 { r6_free(method_h) }
+  if u64(path_h) != 0u64 { r6_free(path_h) }
+  if u64(keys_h) != 0u64 && u64(vals_h) != 0u64 {
+    http_priv_free_hdr_arrays(keys_h, vals_h, cnt)
+  }
+  if u64(body_h) != 0u64 { r6_free(body_h) }
+  r6_free(req)
+  return 0i64
+}
+
+// ---------------------------------------------------------------------------
+// 2. HTTP/1.1 Response Builder & Status Parser
+// ---------------------------------------------------------------------------
+
+fn http_priv_append_reason(b: Handle, status: i64) -> i64 {
+  if status == 200i64 { return http_priv_buf_append_lit(b, "OK") }
+  if status == 201i64 { return http_priv_buf_append_lit(b, "Created") }
+  if status == 204i64 { return http_priv_buf_append_lit(b, "No Content") }
+  if status == 301i64 { return http_priv_buf_append_lit(b, "Moved Permanently") }
+  if status == 302i64 { return http_priv_buf_append_lit(b, "Found") }
+  if status == 304i64 { return http_priv_buf_append_lit(b, "Not Modified") }
+  if status == 400i64 { return http_priv_buf_append_lit(b, "Bad Request") }
+  if status == 401i64 { return http_priv_buf_append_lit(b, "Unauthorized") }
+  if status == 403i64 { return http_priv_buf_append_lit(b, "Forbidden") }
+  if status == 404i64 { return http_priv_buf_append_lit(b, "Not Found") }
+  if status == 405i64 { return http_priv_buf_append_lit(b, "Method Not Allowed") }
+  if status == 429i64 { return http_priv_buf_append_lit(b, "Too Many Requests") }
+  if status == 500i64 { return http_priv_buf_append_lit(b, "Internal Server Error") }
+  if status == 502i64 { return http_priv_buf_append_lit(b, "Bad Gateway") }
+  if status == 503i64 { return http_priv_buf_append_lit(b, "Service Unavailable") }
+  if status >= 200i64 && status < 300i64 { return http_priv_buf_append_lit(b, "OK") }
+  return http_priv_buf_append_lit(b, "Error")
+}
+
+export fn http_build_resp(status: i64, content_type: Handle, body: Handle) -> Handle {
+  let body_len: i64 = if u64(body) != 0u64 { i64(r6_len(body)) } else { 0i64 }
+  let b: Handle = http_priv_buf_new(128i64 + body_len)
+  http_priv_buf_append_lit(b, "HTTP/1.1 ")
+  http_priv_buf_append_i64(b, status)
+  http_priv_buf_push(b, 32i64)
+  http_priv_append_reason(b, status)
+  http_priv_buf_append_lit(b, "\r\n")
+  if u64(content_type) != 0u64 && r6_len(content_type) > 0u64 {
+    http_priv_buf_append_lit(b, "Content-Type: ")
+    http_priv_buf_append_h(b, content_type)
+    http_priv_buf_append_lit(b, "\r\n")
+  }
+  http_priv_buf_append_lit(b, "Content-Length: ")
+  http_priv_buf_append_i64(b, body_len)
+  http_priv_buf_append_lit(b, "\r\nConnection: close\r\n\r\n")
+  if body_len > 0i64 {
+    http_priv_buf_append_h(b, body)
+  }
+  return http_priv_buf_finish(b)
+}
+
+export fn http_parse_status(raw: Handle) -> i64 {
+  if u64(raw) == 0u64 { return -1i64 }
+  let n: i64 = i64(r6_len(raw))
+  if n < 12i64 { return -1i64 }
+  if r6_get8(raw, 0u64) != 72i64 ||
+     r6_get8(raw, 1u64) != 84i64 ||
+     r6_get8(raw, 2u64) != 84i64 ||
+     r6_get8(raw, 3u64) != 80i64 ||
+     r6_get8(raw, 4u64) != 47i64 {
+    return -1i64
+  }
+  let mut p: i64 = 5i64
+  while p < n && r6_get8(raw, u64(p)) != 32i64 && r6_get8(raw, u64(p)) != 13i64 && r6_get8(raw, u64(p)) != 10i64 {
+    p = p + 1i64
+  }
+  if p >= n || r6_get8(raw, u64(p)) != 32i64 { return -1i64 }
+  while p < n && r6_get8(raw, u64(p)) == 32i64 { p = p + 1i64 }
+  if p + 3i64 > n { return -1i64 }
+  let d0: i64 = r6_get8(raw, u64(p)) - 48i64
+  let d1: i64 = r6_get8(raw, u64(p + 1i64)) - 48i64
+  let d2: i64 = r6_get8(raw, u64(p + 2i64)) - 48i64
+  if d0 < 0i64 || d0 > 9i64 || d1 < 0i64 || d1 > 9i64 || d2 < 0i64 || d2 > 9i64 {
+    return -1i64
+  }
+  if p + 3i64 < n {
+    let sep: i64 = r6_get8(raw, u64(p + 3i64))
+    if sep != 32i64 && sep != 13i64 && sep != 10i64 {
+      return -1i64
+    }
+  }
+  return d0 * 100i64 + d1 * 10i64 + d2
+}
+
+// ---------------------------------------------------------------------------
+// 3. Chunked Transfer-Encoding Decoder (RFC 9112 Section 7.1)
+// ---------------------------------------------------------------------------
+
+export fn http_decode_chunked(raw: Handle) -> Handle {
+  if u64(raw) == 0u64 { return Handle(0u64) }
+  let n: i64 = i64(r6_len(raw))
+  if n == 0i64 { return Handle(0u64) }
+
+  let b: Handle = http_priv_buf_new(if n < 64i64 { 64i64 } else { n })
+  let mut pos: i64 = 0i64
+  let mut done: i64 = 0i64
+
+  while pos < n {
+    // Parse hex chunk-size
+    let mut size: i64 = 0i64
+    let mut digits: i64 = 0i64
+    while pos < n {
+      let c: i64 = r6_get8(raw, u64(pos))
+      let hv: i64 = http_priv_hex_val(c)
+      if hv < 0i64 { break }
+      if size > 67108864i64 {
+        return http_priv_buf_abort(b)
+      }
+      size = size * 16i64 + hv
+      digits = digits + 1i64
+      pos = pos + 1i64
+    }
+    if digits == 0i64 {
+      return http_priv_buf_abort(b)
+    }
+
+    // Optional whitespace or ;chunk-ext until EOL
+    let eol: i64 = http_priv_find_eol(raw, pos, n)
+    if eol < 0i64 {
+      return http_priv_buf_abort(b)
+    }
+    // Validate characters between hex size and EOL (spaces/tabs or ';' extension)
+    let mut chk_p: i64 = pos
+    while chk_p < eol {
+      let ch: i64 = r6_get8(raw, u64(chk_p))
+      if ch == 59i64 { break }
+      if ch != 32i64 && ch != 9i64 {
+        return http_priv_buf_abort(b)
+      }
+      chk_p = chk_p + 1i64
+    }
+    pos = http_priv_skip_eol(raw, eol, n)
+
+    if size == 0i64 {
+      done = 1i64
+      break
+    }
+
+    if size > n - pos {
+      return http_priv_buf_abort(b)
+    }
+    http_priv_buf_append_slice(b, raw, pos, size)
+    pos = pos + size
+
+    // Expect CRLF (or LF) after chunk data
+    if pos >= n {
+      return http_priv_buf_abort(b)
+    }
+    let tc: i64 = r6_get8(raw, u64(pos))
+    if tc == 13i64 && pos + 1i64 < n && r6_get8(raw, u64(pos + 1i64)) == 10i64 {
+      pos = pos + 2i64
+    } else if tc == 10i64 {
+      pos = pos + 1i64
+    } else {
+      return http_priv_buf_abort(b)
+    }
+  }
+
+  if done == 0i64 {
+    return http_priv_buf_abort(b)
+  }
+  return http_priv_buf_finish(b)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Path Route Matcher with :param Capture
+// ---------------------------------------------------------------------------
+
+fn http_priv_path_end_no_query(path: Handle) -> i64 {
+  let n: i64 = i64(r6_len(path))
+  let mut i: i64 = 0i64
+  while i < n {
+    let c: i64 = r6_get8(path, u64(i))
+    if c == 63i64 || c == 35i64 { return i }
+    i = i + 1i64
+  }
+  return n
+}
+
+fn http_priv_seg_end(h: Handle, pos: i64, limit: i64) -> i64 {
+  let mut i: i64 = pos
+  while i < limit && r6_get8(h, u64(i)) != 47i64 {
+    i = i + 1i64
+  }
+  return i
+}
+
+fn http_priv_slice_eq(a: Handle, a0: i64, a1: i64, b: Handle, b0: i64, b1: i64) -> i64 {
+  let la: i64 = a1 - a0
+  let lb: i64 = b1 - b0
+  if la != lb { return 0i64 }
+  let mut i: i64 = 0i64
+  while i < la {
+    if r6_get8(a, u64(a0 + i)) != r6_get8(b, u64(b0 + i)) {
+      return 0i64
+    }
+    i = i + 1i64
+  }
+  return 1i64
+}
+
+export fn http_route_match(pattern: Handle, path: Handle) -> i64 {
+  if u64(pattern) == 0u64 || u64(path) == 0u64 { return 0i64 }
+  let pat_len: i64 = i64(r6_len(pattern))
+  let path_len: i64 = http_priv_path_end_no_query(path)
+  if pat_len == 0i64 || path_len == 0i64 { return 0i64 }
+
+  let mut pi: i64 = 0i64
+  let mut si: i64 = 0i64
+
+  // Leading slash consistency
+  let p_slash: i64 = if r6_get8(pattern, 0u64) == 47i64 { 1i64 } else { 0i64 }
+  let s_slash: i64 = if r6_get8(path, 0u64) == 47i64 { 1i64 } else { 0i64 }
+  if p_slash != s_slash { return 0i64 }
+  if p_slash != 0i64 {
+    pi = 1i64
+    si = 1i64
+  }
+
+  // Exact root "/" match
+  if pi == pat_len && si == path_len { return 1i64 }
+  if pi == pat_len || si == path_len { return 0i64 }
+
+  while pi < pat_len && si < path_len {
+    let pe: i64 = http_priv_seg_end(pattern, pi, pat_len)
+    let se: i64 = http_priv_seg_end(path, si, path_len)
+    let plen_seg: i64 = pe - pi
+    let slen_seg: i64 = se - si
+
+    if plen_seg >= 2i64 && r6_get8(pattern, u64(pi)) == 58i64 {
+      // :param matches any non-empty segment
+      if slen_seg == 0i64 { return 0i64 }
+    } else if plen_seg == 1i64 && r6_get8(pattern, u64(pi)) == 42i64 {
+      // '*' wildcard matches any non-empty segment
+      if slen_seg == 0i64 { return 0i64 }
+    } else {
+      if http_priv_slice_eq(pattern, pi, pe, path, si, se) == 0i64 {
+        return 0i64
+      }
+    }
+
+    let p_more: i64 = if pe < pat_len { 1i64 } else { 0i64 }
+    let s_more: i64 = if se < path_len { 1i64 } else { 0i64 }
+    if p_more != s_more { return 0i64 }
+    if p_more == 0i64 { return 1i64 }
+    pi = pe + 1i64
+    si = se + 1i64
+  }
+
+  if pi == pat_len && si == path_len { return 1i64 }
+  return 0i64
+}
+
+export fn http_route_param(pattern: Handle, path: Handle, param_name: Handle) -> Handle {
+  if u64(param_name) == 0u64 { return Handle(0u64) }
+  if http_route_match(pattern, path) == 0i64 { return Handle(0u64) }
+  let pat_len: i64 = i64(r6_len(pattern))
+  let path_len: i64 = http_priv_path_end_no_query(path)
+  let name_len: i64 = i64(r6_len(param_name))
+  if name_len == 0i64 { return Handle(0u64) }
+  let name_off: i64 = if r6_get8(param_name, 0u64) == 58i64 { 1i64 } else { 0i64 }
+  if name_off >= name_len { return Handle(0u64) }
+
+  let mut pi: i64 = if r6_get8(pattern, 0u64) == 47i64 { 1i64 } else { 0i64 }
+  let mut si: i64 = if r6_get8(path, 0u64) == 47i64 { 1i64 } else { 0i64 }
+
+  while pi < pat_len && si < path_len {
+    let pe: i64 = http_priv_seg_end(pattern, pi, pat_len)
+    let se: i64 = http_priv_seg_end(path, si, path_len)
+    if pe - pi >= 2i64 && r6_get8(pattern, u64(pi)) == 58i64 {
+      if http_priv_slice_eq(pattern, pi + 1i64, pe, param_name, name_off, name_len) != 0i64 {
+        return http_priv_slice(path, si, se)
+      }
+    }
+    if pe >= pat_len || se >= path_len { break }
+    pi = pe + 1i64
+    si = se + 1i64
+  }
+  return Handle(0u64)
+}

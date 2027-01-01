@@ -1,0 +1,278 @@
+// Runelle Stage-6d Standard Library: Exact Fixed-Point Dec64 (Scale 10^6)
+// Pure Stage-6c Runelle (exact financial math, 128-bit intermediate mul/div, zero float drift)
+module s6_decimal
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+
+export const DEC_SCALE: i64 = 1000000i64
+
+struct S6DecU128 {
+  hi: u64,
+  lo: u64,
+}
+
+fn s6dec_abs_u64(v: i64) -> u64 {
+  if v >= 0i64 {
+    return u64(v)
+  }
+  if v == i64(0x8000000000000000u64) {
+    return 9223372036854775808u64
+  }
+  return u64(-v)
+}
+
+fn s6dec_apply_sign(mag: u64, neg: i64) -> i64 {
+  if neg != 0i64 {
+    geis mag <= 9223372036854775808u64
+    if mag == 9223372036854775808u64 {
+      return i64(0x8000000000000000u64)
+    }
+    return -i64(mag)
+  }
+  geis mag <= 9223372036854775807u64
+  return i64(mag)
+}
+
+// Exact 64x64 -> 128-bit unsigned multiplication via 32-bit half-word splitting.
+fn s6dec_mul128(a: u64, b: u64) -> S6DecU128 {
+  let a0: u64 = a & 0xFFFFFFFFu64
+  let a1: u64 = shr(a, 32u64)
+  let b0: u64 = b & 0xFFFFFFFFu64
+  let b1: u64 = shr(b, 32u64)
+
+  let p00: u64 = a0 * b0
+  let p01: u64 = a0 * b1
+  let p10: u64 = a1 * b0
+  let p11: u64 = a1 * b1
+
+  let mid: u64 = shr(p00, 32u64) + (p01 & 0xFFFFFFFFu64) + (p10 & 0xFFFFFFFFu64)
+  let lo: u64 = (p00 & 0xFFFFFFFFu64) | shl(mid & 0xFFFFFFFFu64, 32u64)
+  let hi: u64 = p11 + shr(p01, 32u64) + shr(p10, 32u64) + shr(mid, 32u64)
+  return S6DecU128 { hi: hi, lo: lo }
+}
+
+// Divides 128-bit (hi, lo) by 64-bit divisor d with round-half-away-from-zero.
+// Traps exit 2 if quotient overflows u64 or d == 0.
+fn s6dec_div128_round(hi: u64, lo: u64, d: u64) -> u64 {
+  geis d > 0u64
+  geis hi < d
+  let mut rem: u64 = hi
+  let mut q: u64 = 0u64
+  let mut bit: u64 = 64u64
+  while bit > 0u64 {
+    bit = bit - 1u64
+    let top_rem: u64 = shr(rem, 63u64)
+    let in_bit: u64 = shr(lo, bit) & 1u64
+    rem = shl(rem, 1u64) | in_bit
+    q = shl(q, 1u64)
+    if top_rem != 0u64 || rem >= d {
+      rem = rem - d
+      q = q | 1u64
+    }
+  }
+  // Round half away from zero: rem * 2 >= d  <=>  rem >= d - rem
+  if rem >= d - rem {
+    geis q < 0xFFFFFFFFFFFFFFFFu64
+    q = q + 1u64
+  }
+  return q
+}
+
+// Converts an integer to Dec64 micro-units (n * 1,000,000).
+export fn dec_from_i64(n: i64) -> i64 {
+  return n * 1000000i64
+}
+
+// Parses a decimal string (e.g. "0.10", "-42.5", "123.456789") into Dec64 micro-units.
+// Rounds half-away-from-zero if more than 6 fractional digits are provided.
+export fn dec_parse(s: str) -> i64 {
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 {
+    return 0i64
+  }
+  let mut neg: i64 = 0i64
+  let mut mag: u64 = 0u64
+  let mut valid: i64 = 1i64
+  tether s as p, n {
+    let mut i: u64 = 0u64
+    while i < n {
+      let c: i64 = ptr_get8(p, i, n)
+      if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 {
+        i = i + 1u64
+      } else {
+        break
+      }
+    }
+    let mut end: u64 = n
+    while end > i {
+      let c: i64 = ptr_get8(p, end - 1u64, n)
+      if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 {
+        end = end - 1u64
+      } else {
+        break
+      }
+    }
+    if i >= end {
+      valid = 0i64
+    } else {
+      let first: i64 = ptr_get8(p, i, n)
+      if first == 45i64 {
+        neg = 1i64
+        i = i + 1u64
+      } else if first == 43i64 {
+        i = i + 1u64
+      }
+      let mut saw_digit: i64 = 0i64
+      let mut int_part: u64 = 0u64
+      while i < end {
+        let c: i64 = ptr_get8(p, i, n)
+        if c >= 48i64 && c <= 57i64 {
+          saw_digit = 1i64
+          let d: u64 = u64(c - 48i64)
+          if int_part > 922337203685u64 || (int_part == 922337203685u64 && d > 4u64) {
+            valid = 0i64
+            break
+          }
+          int_part = int_part * 10u64 + d
+          i = i + 1u64
+        } else {
+          break
+        }
+      }
+      let mut frac_part: u64 = 0u64
+      let mut frac_digs: u64 = 0u64
+      let mut round_up: u64 = 0u64
+      if i < end && ptr_get8(p, i, n) == 46i64 {
+        i = i + 1u64
+        while i < end {
+          let c: i64 = ptr_get8(p, i, n)
+          if c >= 48i64 && c <= 57i64 {
+            saw_digit = 1i64
+            let d: u64 = u64(c - 48i64)
+            if frac_digs < 6u64 {
+              frac_part = frac_part * 10u64 + d
+              frac_digs = frac_digs + 1u64
+            } else if frac_digs == 6u64 {
+              if d >= 5u64 {
+                round_up = 1u64
+              }
+              frac_digs = frac_digs + 1u64
+            }
+            i = i + 1u64
+          } else {
+            valid = 0i64
+            break
+          }
+        }
+      }
+      if i != end || saw_digit == 0i64 {
+        valid = 0i64
+      }
+      if valid != 0i64 {
+        while frac_digs < 6u64 {
+          frac_part = frac_part * 10u64
+          frac_digs = frac_digs + 1u64
+        }
+        mag = int_part * 1000000u64 + frac_part + round_up
+      }
+    }
+  }
+  if valid == 0i64 {
+    return 0i64
+  }
+  return s6dec_apply_sign(mag, neg)
+}
+
+// Formats Dec64 micro-units as an exact canonical fixed-point String with 6 fractional digits.
+export fn dec_format(v: i64) -> String {
+  let neg: i64 = if v < 0i64 { 1i64 } else { 0i64 }
+  let mag: u64 = s6dec_abs_u64(v)
+  let int_part: u64 = mag / 1000000u64
+  let frac_part: u64 = mag % 1000000u64
+
+  let mut int_digits: u64 = 1u64
+  let mut tmp: u64 = int_part / 10u64
+  while tmp > 0u64 {
+    int_digits = int_digits + 1u64
+    tmp = tmp / 10u64
+  }
+  let sign_len: u64 = if neg != 0i64 { 1u64 } else { 0u64 }
+  let total_len: u64 = sign_len + int_digits + 7u64
+  let out: Handle = r6_alloc(total_len)
+  tether out as dp, dn {
+    let mut wp: u64 = 0u64
+    if neg != 0i64 {
+      ptr_set8(dp, 0u64, dn, 45i64)
+      wp = 1u64
+    }
+    let mut cur: u64 = int_part
+    let mut idx: u64 = wp + int_digits
+    let mut d: u64 = 0u64
+    while d < int_digits {
+      idx = idx - 1u64
+      ptr_set8(dp, idx, dn, 48i64 + i64(cur % 10u64))
+      cur = cur / 10u64
+      d = d + 1u64
+    }
+    wp = wp + int_digits
+    ptr_set8(dp, wp, dn, 46i64)
+    wp = wp + 1u64
+    let mut fcur: u64 = frac_part
+    let mut fidx: u64 = wp + 6u64
+    let mut fd: u64 = 0u64
+    while fd < 6u64 {
+      fidx = fidx - 1u64
+      ptr_set8(dp, fidx, dn, 48i64 + i64(fcur % 10u64))
+      fcur = fcur / 10u64
+      fd = fd + 1u64
+    }
+  }
+  return out
+}
+
+// Exact checked Dec64 addition.
+export fn dec_add(a: i64, b: i64) -> i64 {
+  return a + b
+}
+
+// Exact checked Dec64 subtraction.
+export fn dec_sub(a: i64, b: i64) -> i64 {
+  return a - b
+}
+
+// Exact Dec64 multiplication using 128-bit intermediate product with half-away-from-zero rounding.
+export fn dec_mul(a: i64, b: i64) -> i64 {
+  if a == 0i64 || b == 0i64 {
+    return 0i64
+  }
+  let neg: i64 = if (a < 0i64 && b > 0i64) || (a > 0i64 && b < 0i64) { 1i64 } else { 0i64 }
+  let ua: u64 = s6dec_abs_u64(a)
+  let ub: u64 = s6dec_abs_u64(b)
+  let p: S6DecU128 = s6dec_mul128(ua, ub)
+  let q: u64 = s6dec_div128_round(p.hi, p.lo, 1000000u64)
+  return s6dec_apply_sign(q, neg)
+}
+
+// Exact Dec64 division using 128-bit scaled numerator with half-away-from-zero rounding.
+export fn dec_div(a: i64, b: i64) -> i64 {
+  geis b != 0i64
+  if a == 0i64 {
+    return 0i64
+  }
+  let neg: i64 = if (a < 0i64 && b > 0i64) || (a > 0i64 && b < 0i64) { 1i64 } else { 0i64 }
+  let ua: u64 = s6dec_abs_u64(a)
+  let ub: u64 = s6dec_abs_u64(b)
+  let num: S6DecU128 = s6dec_mul128(ua, 1000000u64)
+  let q: u64 = s6dec_div128_round(num.hi, num.lo, ub)
+  return s6dec_apply_sign(q, neg)
+}
+
+// Rounds a Dec64 value to the nearest cent (0.01 = 10,000 micro-units), half away from zero.
+export fn dec_round_cents(v: i64) -> i64 {
+  let neg: i64 = if v < 0i64 { 1i64 } else { 0i64 }
+  let mag: u64 = s6dec_abs_u64(v)
+  let cents: u64 = (mag + 5000u64) / 10000u64
+  let rounded: u64 = cents * 10000u64
+  return s6dec_apply_sign(rounded, neg)
+}

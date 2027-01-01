@@ -1,0 +1,732 @@
+module s6_btree
+
+// Stage-6c Native B+Tree Embedded Ordered Key-Value Store & Crash-Safe WAL
+// - Pure Stage-6c Runelle (pure vheap runtime, zero handle leaks)
+// - Order-16 B+Tree with doubly-linked leaf chain for O(log N + K) range scans
+// - WAL snapshot codec with magic, version, entry count, and FNV-1a 64-bit checksum
+// - Includes both i64 -> i64 ordered store and i64 -> Handle owned blob store
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// Header Handle layout (8 x i64 = 64 bytes):
+//   0: root_id   (-1 if empty)
+//   1: len       (total key count)
+//   2: node_cap  (allocated node slots in pool)
+//   3: node_cnt  (used node slots in pool)
+//   4: pool_h    (Handle storing node_cap * BT_NODE_WORDS * 8 bytes)
+//   5: min_leaf  (leftmost non-empty leaf id, or -1 if empty)
+//   6: height    (tree height)
+//   7: reserved
+
+const BT_HDR_BYTES: u64 = 64u64
+const BT_HDR_ROOT: u64 = 0u64
+const BT_HDR_LEN: u64 = 1u64
+const BT_HDR_CAP: u64 = 2u64
+const BT_HDR_CNT: u64 = 3u64
+const BT_HDR_POOL: u64 = 4u64
+const BT_HDR_MIN_LEAF: u64 = 5u64
+const BT_HDR_HEIGHT: u64 = 6u64
+
+// Node layout (40 x i64 = 320 bytes per node, MAX_KEYS = 16, temporary overfill = 17):
+//   0: is_leaf (1 = leaf, 0 = internal)
+//   1: nkeys   (0..17)
+//   2: next    (next leaf id or -1)
+//   3: prev    (prev leaf id or -1)
+//   4..20:  keys[0..16]     (17 slots)
+//   21..38: vals/kids[0..17] (18 slots; leaves use 0..16, internals use 0..17)
+//   39: reserved
+
+const BT_MAX_KEYS: i64 = 16i64
+const BT_SPLIT_MID: i64 = 8i64
+const BT_NODE_WORDS: i64 = 40i64
+const BT_NODE_BYTES: u64 = 320u64
+const BT_INIT_CAP: i64 = 16i64
+
+const BT_OFF_LEAF: i64 = 0i64
+const BT_OFF_NKEYS: i64 = 1i64
+const BT_OFF_NEXT: i64 = 2i64
+const BT_OFF_PREV: i64 = 3i64
+const BT_OFF_KEYS: i64 = 4i64
+const BT_OFF_VALS: i64 = 21i64
+
+// WAL binary format constants:
+//   [0..7]   magic = "R6BTWAL1" (LE u64: 0x314C415754423652)
+//   [8..15]  version = 1
+//   [16..23] count = N
+//   [24 .. 24 + N*16 - 1] sorted (k: i64, v: i64) pairs
+//   [24 + N*16 .. 24 + N*16 + 7] FNV-1a 64-bit checksum over preceding bytes
+const BT_WAL_MAGIC: u64 = 0x314C415754423652u64
+const BT_WAL_VER: u64 = 1u64
+const BT_FNV_OFFSET: u64 = 14695981039346656037u64
+const BT_FNV_PRIME: u64 = 1099511628211u64
+
+struct BtSplit {
+  did_split: i64,
+  sep_key: i64,
+  right_id: i64,
+  inserted_new: i64,
+}
+
+fn bt_pool(db: Handle) -> Handle {
+  return Handle(u64(r6_get64(db, BT_HDR_POOL)))
+}
+
+fn bt_w(nid: i64, off: i64) -> u64 {
+  return u64(nid * BT_NODE_WORDS + off)
+}
+
+fn bt_ensure_free(db: Handle, needed: i64) -> i64 {
+  let cnt: i64 = r6_get64(db, BT_HDR_CNT)
+  let mut cap: i64 = r6_get64(db, BT_HDR_CAP)
+  if cnt + needed <= cap {
+    return 0i64
+  }
+  while cnt + needed > cap {
+    cap = cap * 2i64
+  }
+  let old_pool: Handle = bt_pool(db)
+  let new_pool: Handle = r6_realloc(old_pool, u64(cap) * BT_NODE_BYTES)
+  r6_set64(db, BT_HDR_POOL, i64(u64(new_pool)))
+  r6_set64(db, BT_HDR_CAP, cap)
+  return 0i64
+}
+
+fn bt_alloc_node(db: Handle, is_leaf: i64) -> i64 {
+  let nid: i64 = r6_get64(db, BT_HDR_CNT)
+  r6_set64(db, BT_HDR_CNT, nid + 1i64)
+  let pool: Handle = bt_pool(db)
+  let base: i64 = nid * BT_NODE_WORDS
+  r6_set64(pool, u64(base + BT_OFF_LEAF), is_leaf)
+  r6_set64(pool, u64(base + BT_OFF_NKEYS), 0i64)
+  r6_set64(pool, u64(base + BT_OFF_NEXT), -1i64)
+  r6_set64(pool, u64(base + BT_OFF_PREV), -1i64)
+  return nid
+}
+
+// Find first key index i in [0..nkeys] where key <= keys[i] (lower_bound)
+fn bt_leaf_lower_bound(pool: Handle, nid: i64, nkeys: i64, k: i64) -> i64 {
+  let kbase: i64 = nid * BT_NODE_WORDS + BT_OFF_KEYS
+  let mut lo: i64 = 0i64
+  let mut hi: i64 = nkeys
+  tether pool as p, n {
+    let wn: u64 = n / 8u64
+    while lo < hi {
+      let mid: i64 = lo + (hi - lo) / 2i64
+      let mk: i64 = ptr_get64(p, u64(kbase + mid), wn)
+      if mk < k {
+        lo = mid + 1i64
+      } else {
+        hi = mid
+      }
+    }
+  }
+  return lo
+}
+
+// Find child index i in [0..nkeys] where k < keys[i] (upper_bound)
+fn bt_internal_child_idx(pool: Handle, nid: i64, nkeys: i64, k: i64) -> i64 {
+  let kbase: i64 = nid * BT_NODE_WORDS + BT_OFF_KEYS
+  let mut lo: i64 = 0i64
+  let mut hi: i64 = nkeys
+  tether pool as p, n {
+    let wn: u64 = n / 8u64
+    while lo < hi {
+      let mid: i64 = lo + (hi - lo) / 2i64
+      let mk: i64 = ptr_get64(p, u64(kbase + mid), wn)
+      if k < mk {
+        hi = mid
+      } else {
+        lo = mid + 1i64
+      }
+    }
+  }
+  return lo
+}
+
+// Descend from root to the leaf node responsible for key k
+fn bt_find_leaf(db: Handle, k: i64) -> i64 {
+  let mut cur: i64 = r6_get64(db, BT_HDR_ROOT)
+  if cur < 0i64 {
+    return -1i64
+  }
+  let pool: Handle = bt_pool(db)
+  tether pool as p, n {
+    let wn: u64 = n / 8u64
+    while ptr_get64(p, u64(cur * BT_NODE_WORDS + BT_OFF_LEAF), wn) == 0i64 {
+      let nkeys: i64 = ptr_get64(p, u64(cur * BT_NODE_WORDS + BT_OFF_NKEYS), wn)
+      let kbase: i64 = cur * BT_NODE_WORDS + BT_OFF_KEYS
+      let mut lo: i64 = 0i64
+      let mut hi: i64 = nkeys
+      while lo < hi {
+        let mid: i64 = lo + (hi - lo) / 2i64
+        let mk: i64 = ptr_get64(p, u64(kbase + mid), wn)
+        if k < mk {
+          hi = mid
+        } else {
+          lo = mid + 1i64
+        }
+      }
+      cur = ptr_get64(p, u64(cur * BT_NODE_WORDS + BT_OFF_VALS + lo), wn)
+    }
+  }
+  return cur
+}
+
+fn bt_insert_rec(db: Handle, nid: i64, k: i64, v: i64) -> BtSplit {
+  let pool: Handle = bt_pool(db)
+  let base: i64 = nid * BT_NODE_WORDS
+  let is_leaf: i64 = r6_get64(pool, u64(base + BT_OFF_LEAF))
+  let nkeys: i64 = r6_get64(pool, u64(base + BT_OFF_NKEYS))
+
+  if is_leaf != 0i64 {
+    let pos: i64 = bt_leaf_lower_bound(pool, nid, nkeys, k)
+    if pos < nkeys && r6_get64(pool, u64(base + BT_OFF_KEYS + pos)) == k {
+      r6_set64(pool, u64(base + BT_OFF_VALS + pos), v)
+      return BtSplit { did_split: 0i64, sep_key: 0i64, right_id: -1i64, inserted_new: 0i64 }
+    }
+    // Shift keys[pos..nkeys-1] and vals[pos..nkeys-1] right by 1
+    let mut i: i64 = nkeys
+    while i > pos {
+      r6_set64(pool, u64(base + BT_OFF_KEYS + i), r6_get64(pool, u64(base + BT_OFF_KEYS + i - 1i64)))
+      r6_set64(pool, u64(base + BT_OFF_VALS + i), r6_get64(pool, u64(base + BT_OFF_VALS + i - 1i64)))
+      i = i - 1i64
+    }
+    r6_set64(pool, u64(base + BT_OFF_KEYS + pos), k)
+    r6_set64(pool, u64(base + BT_OFF_VALS + pos), v)
+    let nn: i64 = nkeys + 1i64
+    r6_set64(pool, u64(base + BT_OFF_NKEYS), nn)
+    if nn <= BT_MAX_KEYS {
+      return BtSplit { did_split: 0i64, sep_key: 0i64, right_id: -1i64, inserted_new: 1i64 }
+    }
+    // Split leaf: left keeps [0..BT_SPLIT_MID-1], right gets [BT_SPLIT_MID..nn-1]
+    let rid: i64 = bt_alloc_node(db, 1i64)
+    let rbase: i64 = rid * BT_NODE_WORDS
+    let rcnt: i64 = nn - BT_SPLIT_MID
+    let mut j: i64 = 0i64
+    while j < rcnt {
+      r6_set64(pool, u64(rbase + BT_OFF_KEYS + j), r6_get64(pool, u64(base + BT_OFF_KEYS + BT_SPLIT_MID + j)))
+      r6_set64(pool, u64(rbase + BT_OFF_VALS + j), r6_get64(pool, u64(base + BT_OFF_VALS + BT_SPLIT_MID + j)))
+      j = j + 1i64
+    }
+    r6_set64(pool, u64(base + BT_OFF_NKEYS), BT_SPLIT_MID)
+    r6_set64(pool, u64(rbase + BT_OFF_NKEYS), rcnt)
+
+    let old_next: i64 = r6_get64(pool, u64(base + BT_OFF_NEXT))
+    r6_set64(pool, u64(rbase + BT_OFF_NEXT), old_next)
+    r6_set64(pool, u64(rbase + BT_OFF_PREV), nid)
+    r6_set64(pool, u64(base + BT_OFF_NEXT), rid)
+    if old_next >= 0i64 {
+      r6_set64(pool, u64(old_next * BT_NODE_WORDS + BT_OFF_PREV), rid)
+    }
+    let sep: i64 = r6_get64(pool, u64(rbase + BT_OFF_KEYS))
+    return BtSplit { did_split: 1i64, sep_key: sep, right_id: rid, inserted_new: 1i64 }
+  }
+
+  // Internal node descent
+  let ci: i64 = bt_internal_child_idx(pool, nid, nkeys, k)
+  let child_id: i64 = r6_get64(pool, u64(base + BT_OFF_VALS + ci))
+  let res: BtSplit = bt_insert_rec(db, child_id, k, v)
+  if res.did_split == 0i64 {
+    return res
+  }
+
+  // Insert promoted separator at keys[ci] and right_id at children[ci + 1]
+  let mut i: i64 = nkeys
+  while i > ci {
+    r6_set64(pool, u64(base + BT_OFF_KEYS + i), r6_get64(pool, u64(base + BT_OFF_KEYS + i - 1i64)))
+    r6_set64(pool, u64(base + BT_OFF_VALS + i + 1i64), r6_get64(pool, u64(base + BT_OFF_VALS + i)))
+    i = i - 1i64
+  }
+  r6_set64(pool, u64(base + BT_OFF_KEYS + ci), res.sep_key)
+  r6_set64(pool, u64(base + BT_OFF_VALS + ci + 1i64), res.right_id)
+  let nn: i64 = nkeys + 1i64
+  r6_set64(pool, u64(base + BT_OFF_NKEYS), nn)
+  if nn <= BT_MAX_KEYS {
+    return BtSplit { did_split: 0i64, sep_key: 0i64, right_id: -1i64, inserted_new: res.inserted_new }
+  }
+
+  // Split internal node: promote keys[BT_SPLIT_MID]
+  let prom: i64 = r6_get64(pool, u64(base + BT_OFF_KEYS + BT_SPLIT_MID))
+  let rid: i64 = bt_alloc_node(db, 0i64)
+  let rbase: i64 = rid * BT_NODE_WORDS
+  let rcnt: i64 = nn - BT_SPLIT_MID - 1i64
+  let mut j: i64 = 0i64
+  while j < rcnt {
+    r6_set64(pool, u64(rbase + BT_OFF_KEYS + j), r6_get64(pool, u64(base + BT_OFF_KEYS + BT_SPLIT_MID + 1i64 + j)))
+    r6_set64(pool, u64(rbase + BT_OFF_VALS + j), r6_get64(pool, u64(base + BT_OFF_VALS + BT_SPLIT_MID + 1i64 + j)))
+    j = j + 1i64
+  }
+  r6_set64(pool, u64(rbase + BT_OFF_VALS + rcnt), r6_get64(pool, u64(base + BT_OFF_VALS + nn)))
+  r6_set64(pool, u64(base + BT_OFF_NKEYS), BT_SPLIT_MID)
+  r6_set64(pool, u64(rbase + BT_OFF_NKEYS), rcnt)
+  return BtSplit { did_split: 1i64, sep_key: prom, right_id: rid, inserted_new: res.inserted_new }
+}
+
+// Returns: 0 = not found, 1 = deleted (node still non-empty), 2 = deleted and node is now empty
+fn bt_del_rec(db: Handle, nid: i64, k: i64) -> i64 {
+  let pool: Handle = bt_pool(db)
+  let base: i64 = nid * BT_NODE_WORDS
+  let is_leaf: i64 = r6_get64(pool, u64(base + BT_OFF_LEAF))
+  let nkeys: i64 = r6_get64(pool, u64(base + BT_OFF_NKEYS))
+
+  if is_leaf != 0i64 {
+    let pos: i64 = bt_leaf_lower_bound(pool, nid, nkeys, k)
+    if pos >= nkeys || r6_get64(pool, u64(base + BT_OFF_KEYS + pos)) != k {
+      return 0i64
+    }
+    let mut i: i64 = pos
+    while i + 1i64 < nkeys {
+      r6_set64(pool, u64(base + BT_OFF_KEYS + i), r6_get64(pool, u64(base + BT_OFF_KEYS + i + 1i64)))
+      r6_set64(pool, u64(base + BT_OFF_VALS + i), r6_get64(pool, u64(base + BT_OFF_VALS + i + 1i64)))
+      i = i + 1i64
+    }
+    let nn: i64 = nkeys - 1i64
+    r6_set64(pool, u64(base + BT_OFF_NKEYS), nn)
+    if nn == 0i64 {
+      let prev_id: i64 = r6_get64(pool, u64(base + BT_OFF_PREV))
+      let next_id: i64 = r6_get64(pool, u64(base + BT_OFF_NEXT))
+      if prev_id >= 0i64 {
+        r6_set64(pool, u64(prev_id * BT_NODE_WORDS + BT_OFF_NEXT), next_id)
+      } else {
+        r6_set64(db, BT_HDR_MIN_LEAF, next_id)
+      }
+      if next_id >= 0i64 {
+        r6_set64(pool, u64(next_id * BT_NODE_WORDS + BT_OFF_PREV), prev_id)
+      }
+      return 2i64
+    }
+    return 1i64
+  }
+
+  let ci: i64 = bt_internal_child_idx(pool, nid, nkeys, k)
+  let child_id: i64 = r6_get64(pool, u64(base + BT_OFF_VALS + ci))
+  let st: i64 = bt_del_rec(db, child_id, k)
+  if st != 2i64 {
+    return st
+  }
+  if nkeys == 0i64 {
+    return 2i64
+  }
+  if ci == 0i64 {
+    let mut i: i64 = 0i64
+    while i + 1i64 < nkeys {
+      r6_set64(pool, u64(base + BT_OFF_KEYS + i), r6_get64(pool, u64(base + BT_OFF_KEYS + i + 1i64)))
+      r6_set64(pool, u64(base + BT_OFF_VALS + i), r6_get64(pool, u64(base + BT_OFF_VALS + i + 1i64)))
+      i = i + 1i64
+    }
+    r6_set64(pool, u64(base + BT_OFF_VALS + nkeys - 1i64), r6_get64(pool, u64(base + BT_OFF_VALS + nkeys)))
+  } else {
+    let mut i: i64 = ci - 1i64
+    while i + 1i64 < nkeys {
+      r6_set64(pool, u64(base + BT_OFF_KEYS + i), r6_get64(pool, u64(base + BT_OFF_KEYS + i + 1i64)))
+      r6_set64(pool, u64(base + BT_OFF_VALS + i + 1i64), r6_get64(pool, u64(base + BT_OFF_VALS + i + 2i64)))
+      i = i + 1i64
+    }
+  }
+  r6_set64(pool, u64(base + BT_OFF_NKEYS), nkeys - 1i64)
+  return 1i64
+}
+
+export fn btree_new() -> Handle {
+  let db: Handle = r6_alloc(BT_HDR_BYTES)
+  let pool: Handle = r6_alloc(u64(BT_INIT_CAP) * BT_NODE_BYTES)
+  r6_set64(db, BT_HDR_ROOT, -1i64)
+  r6_set64(db, BT_HDR_LEN, 0i64)
+  r6_set64(db, BT_HDR_CAP, BT_INIT_CAP)
+  r6_set64(db, BT_HDR_CNT, 0i64)
+  r6_set64(db, BT_HDR_POOL, i64(u64(pool)))
+  r6_set64(db, BT_HDR_MIN_LEAF, -1i64)
+  r6_set64(db, BT_HDR_HEIGHT, 0i64)
+  return db
+}
+
+export fn btree_free(db: Handle) -> i64 {
+  if u64(db) == 0u64 {
+    return 0i64
+  }
+  let pool: Handle = bt_pool(db)
+  if u64(pool) != 0u64 {
+    r6_free(pool)
+  }
+  r6_free(db)
+  return 0i64
+}
+
+export fn btree_len(db: Handle) -> i64 {
+  if u64(db) == 0u64 {
+    return 0i64
+  }
+  return r6_get64(db, BT_HDR_LEN)
+}
+
+// Inserts or updates (k -> v). Returns 1 if a new key was inserted, 0 if updated.
+export fn btree_put(db: Handle, k: i64, v: i64) -> i64 {
+  bt_ensure_free(db, 32i64)
+  let root: i64 = r6_get64(db, BT_HDR_ROOT)
+  if root < 0i64 {
+    let nid: i64 = bt_alloc_node(db, 1i64)
+    let pool: Handle = bt_pool(db)
+    let base: i64 = nid * BT_NODE_WORDS
+    r6_set64(pool, u64(base + BT_OFF_NKEYS), 1i64)
+    r6_set64(pool, u64(base + BT_OFF_KEYS), k)
+    r6_set64(pool, u64(base + BT_OFF_VALS), v)
+    r6_set64(db, BT_HDR_ROOT, nid)
+    r6_set64(db, BT_HDR_MIN_LEAF, nid)
+    r6_set64(db, BT_HDR_LEN, 1i64)
+    r6_set64(db, BT_HDR_HEIGHT, 1i64)
+    return 1i64
+  }
+  let res: BtSplit = bt_insert_rec(db, root, k, v)
+  if res.did_split != 0i64 {
+    let nroot: i64 = bt_alloc_node(db, 0i64)
+    let pool: Handle = bt_pool(db)
+    let rbase: i64 = nroot * BT_NODE_WORDS
+    r6_set64(pool, u64(rbase + BT_OFF_NKEYS), 1i64)
+    r6_set64(pool, u64(rbase + BT_OFF_KEYS), res.sep_key)
+    r6_set64(pool, u64(rbase + BT_OFF_VALS), root)
+    r6_set64(pool, u64(rbase + BT_OFF_VALS + 1i64), res.right_id)
+    r6_set64(db, BT_HDR_ROOT, nroot)
+    r6_set64(db, BT_HDR_HEIGHT, r6_get64(db, BT_HDR_HEIGHT) + 1i64)
+  }
+  if res.inserted_new != 0i64 {
+    r6_set64(db, BT_HDR_LEN, r6_get64(db, BT_HDR_LEN) + 1i64)
+  }
+  return res.inserted_new
+}
+
+export fn btree_has(db: Handle, k: i64) -> i64 {
+  let lid: i64 = bt_find_leaf(db, k)
+  if lid < 0i64 {
+    return 0i64
+  }
+  let pool: Handle = bt_pool(db)
+  let base: i64 = lid * BT_NODE_WORDS
+  let nkeys: i64 = r6_get64(pool, u64(base + BT_OFF_NKEYS))
+  let pos: i64 = bt_leaf_lower_bound(pool, lid, nkeys, k)
+  if pos < nkeys && r6_get64(pool, u64(base + BT_OFF_KEYS + pos)) == k {
+    return 1i64
+  }
+  return 0i64
+}
+
+export fn btree_get(db: Handle, k: i64) -> i64 {
+  let lid: i64 = bt_find_leaf(db, k)
+  if lid < 0i64 {
+    return 0i64
+  }
+  let pool: Handle = bt_pool(db)
+  let base: i64 = lid * BT_NODE_WORDS
+  let nkeys: i64 = r6_get64(pool, u64(base + BT_OFF_NKEYS))
+  let pos: i64 = bt_leaf_lower_bound(pool, lid, nkeys, k)
+  if pos < nkeys && r6_get64(pool, u64(base + BT_OFF_KEYS + pos)) == k {
+    return r6_get64(pool, u64(base + BT_OFF_VALS + pos))
+  }
+  return 0i64
+}
+
+// Deletes key k if present. Returns 1 if deleted, 0 if not found.
+export fn btree_del(db: Handle, k: i64) -> i64 {
+  let root: i64 = r6_get64(db, BT_HDR_ROOT)
+  if root < 0i64 {
+    return 0i64
+  }
+  let st: i64 = bt_del_rec(db, root, k)
+  if st == 0i64 {
+    return 0i64
+  }
+  r6_set64(db, BT_HDR_LEN, r6_get64(db, BT_HDR_LEN) - 1i64)
+  if st == 2i64 {
+    r6_set64(db, BT_HDR_ROOT, -1i64)
+    r6_set64(db, BT_HDR_MIN_LEAF, -1i64)
+    r6_set64(db, BT_HDR_HEIGHT, 0i64)
+    return 1i64
+  }
+  let pool: Handle = bt_pool(db)
+  let mut cur: i64 = root
+  while cur >= 0i64 && r6_get64(pool, u64(cur * BT_NODE_WORDS + BT_OFF_LEAF)) == 0i64 && r6_get64(pool, u64(cur * BT_NODE_WORDS + BT_OFF_NKEYS)) == 0i64 {
+    cur = r6_get64(pool, u64(cur * BT_NODE_WORDS + BT_OFF_VALS))
+    r6_set64(db, BT_HDR_ROOT, cur)
+    r6_set64(db, BT_HDR_HEIGHT, r6_get64(db, BT_HDR_HEIGHT) - 1i64)
+  }
+  return 1i64
+}
+
+export fn btree_min_key(db: Handle) -> i64 {
+  let ml: i64 = r6_get64(db, BT_HDR_MIN_LEAF)
+  if ml < 0i64 {
+    return 0i64
+  }
+  let pool: Handle = bt_pool(db)
+  return r6_get64(pool, u64(ml * BT_NODE_WORDS + BT_OFF_KEYS))
+}
+
+export fn btree_max_key(db: Handle) -> i64 {
+  let mut cur: i64 = r6_get64(db, BT_HDR_ROOT)
+  if cur < 0i64 {
+    return 0i64
+  }
+  let pool: Handle = bt_pool(db)
+  tether pool as p, n {
+    let wn: u64 = n / 8u64
+    while ptr_get64(p, u64(cur * BT_NODE_WORDS + BT_OFF_LEAF), wn) == 0i64 {
+      let nkeys: i64 = ptr_get64(p, u64(cur * BT_NODE_WORDS + BT_OFF_NKEYS), wn)
+      cur = ptr_get64(p, u64(cur * BT_NODE_WORDS + BT_OFF_VALS + nkeys), wn)
+    }
+    let ln: i64 = ptr_get64(p, u64(cur * BT_NODE_WORDS + BT_OFF_NKEYS), wn)
+    return ptr_get64(p, u64(cur * BT_NODE_WORDS + BT_OFF_KEYS + ln - 1i64), wn)
+  }
+  return 0i64
+}
+
+export fn btree_range_count(db: Handle, lo: i64, hi: i64) -> i64 {
+  if lo > hi {
+    return 0i64
+  }
+  let mut lid: i64 = bt_find_leaf(db, lo)
+  if lid < 0i64 {
+    return 0i64
+  }
+  let pool: Handle = bt_pool(db)
+  let mut cnt: i64 = 0i64
+  let mut done: i64 = 0i64
+  tether pool as p, n {
+    let wn: u64 = n / 8u64
+    while lid >= 0i64 && done == 0i64 {
+      let base: i64 = lid * BT_NODE_WORDS
+      let nkeys: i64 = ptr_get64(p, u64(base + BT_OFF_NKEYS), wn)
+      let mut i: i64 = 0i64
+      while i < nkeys {
+        let k: i64 = ptr_get64(p, u64(base + BT_OFF_KEYS + i), wn)
+        if k > hi {
+          done = 1i64
+          break
+        }
+        if k >= lo {
+          cnt = cnt + 1i64
+        }
+        i = i + 1i64
+      }
+      lid = ptr_get64(p, u64(base + BT_OFF_NEXT), wn)
+    }
+  }
+  return cnt
+}
+
+export fn btree_range_sum(db: Handle, lo: i64, hi: i64) -> i64 {
+  if lo > hi {
+    return 0i64
+  }
+  let mut lid: i64 = bt_find_leaf(db, lo)
+  if lid < 0i64 {
+    return 0i64
+  }
+  let pool: Handle = bt_pool(db)
+  let mut acc: i64 = 0i64
+  let mut done: i64 = 0i64
+  tether pool as p, n {
+    let wn: u64 = n / 8u64
+    while lid >= 0i64 && done == 0i64 {
+      let base: i64 = lid * BT_NODE_WORDS
+      let nkeys: i64 = ptr_get64(p, u64(base + BT_OFF_NKEYS), wn)
+      let mut i: i64 = 0i64
+      while i < nkeys {
+        let k: i64 = ptr_get64(p, u64(base + BT_OFF_KEYS + i), wn)
+        if k > hi {
+          done = 1i64
+          break
+        }
+        if k >= lo {
+          acc = acc + ptr_get64(p, u64(base + BT_OFF_VALS + i), wn)
+        }
+        i = i + 1i64
+      }
+      lid = ptr_get64(p, u64(base + BT_OFF_NEXT), wn)
+    }
+  }
+  return acc
+}
+
+fn bt_fnv64_range(buf: Handle, byte_len: u64) -> u64 {
+  let mut h: u64 = BT_FNV_OFFSET
+  tether buf as p, n {
+    let mut i: u64 = 0u64
+    while i < byte_len {
+      let b: u64 = u64(ptr_get8(p, i, n))
+      h = (h ^ b) * BT_FNV_PRIME
+      i = i + 1u64
+    }
+  }
+  return h
+}
+
+// Encodes ordered B+Tree snapshot into crash-safe WAL buffer with FNV-1a 64-bit checksum
+export fn btree_encode_wal(db: Handle) -> Handle {
+  if u64(db) == 0u64 {
+    return Handle(0u64)
+  }
+  let cnt: i64 = r6_get64(db, BT_HDR_LEN)
+  let payload_bytes: u64 = 24u64 + u64(cnt) * 16u64
+  let total_bytes: u64 = payload_bytes + 8u64
+  let buf: Handle = r6_alloc(total_bytes)
+  let pool: Handle = bt_pool(db)
+  let mut lid: i64 = r6_get64(db, BT_HDR_MIN_LEAF)
+  let mut widx: u64 = 3u64
+
+  tether buf as bp, bn {
+    let bwn: u64 = bn / 8u64
+    ptr_set64(bp, 0u64, bwn, i64(BT_WAL_MAGIC))
+    ptr_set64(bp, 1u64, bwn, i64(BT_WAL_VER))
+    ptr_set64(bp, 2u64, bwn, cnt)
+    tether pool as pp, pn {
+      let pwn: u64 = pn / 8u64
+      while lid >= 0i64 {
+        let base: i64 = lid * BT_NODE_WORDS
+        let nkeys: i64 = ptr_get64(pp, u64(base + BT_OFF_NKEYS), pwn)
+        let mut i: i64 = 0i64
+        while i < nkeys {
+          ptr_set64(bp, widx, bwn, ptr_get64(pp, u64(base + BT_OFF_KEYS + i), pwn))
+          ptr_set64(bp, widx + 1u64, bwn, ptr_get64(pp, u64(base + BT_OFF_VALS + i), pwn))
+          widx = widx + 2u64
+          i = i + 1i64
+        }
+        lid = ptr_get64(pp, u64(base + BT_OFF_NEXT), pwn)
+      }
+    }
+  }
+
+  let cksum: u64 = bt_fnv64_range(buf, payload_bytes)
+  r6_set64(buf, payload_bytes / 8u64, i64(cksum))
+  return buf
+}
+
+// Decodes WAL snapshot into a fresh B+Tree, returning Handle(0) on truncation/corruption
+export fn btree_decode_wal(buf: Handle) -> Handle {
+  if u64(buf) == 0u64 {
+    return Handle(0u64)
+  }
+  let blen: u64 = r6_len(buf)
+  if blen < 32u64 || (blen & 7u64) != 0u64 {
+    return Handle(0u64)
+  }
+  let magic: u64 = u64(r6_get64(buf, 0u64))
+  let ver: u64 = u64(r6_get64(buf, 1u64))
+  let cnt_i: i64 = r6_get64(buf, 2u64)
+  if magic != BT_WAL_MAGIC || ver != BT_WAL_VER || cnt_i < 0i64 || cnt_i > 10000000i64 {
+    return Handle(0u64)
+  }
+  let payload_bytes: u64 = 24u64 + u64(cnt_i) * 16u64
+  if blen != payload_bytes + 8u64 {
+    return Handle(0u64)
+  }
+  let expected_ck: u64 = u64(r6_get64(buf, payload_bytes / 8u64))
+  let actual_ck: u64 = bt_fnv64_range(buf, payload_bytes)
+  if actual_ck != expected_ck {
+    return Handle(0u64)
+  }
+  let db: Handle = btree_new()
+  let mut i: i64 = 0i64
+  tether buf as bp, bn {
+    let bwn: u64 = bn / 8u64
+    while i < cnt_i {
+      let widx: u64 = 3u64 + u64(i) * 2u64
+      let k: i64 = ptr_get64(bp, widx, bwn)
+      let v: i64 = ptr_get64(bp, widx + 1u64, bwn)
+      btree_put(db, k, v)
+      i = i + 1i64
+    }
+  }
+  return db
+}
+
+// ============================================================================
+// Owned Blob Store Extension (i64 -> Handle bytes, zero-leak lifecycle)
+// ============================================================================
+
+fn bt_clone_bytes(src: Handle) -> Handle {
+  let slen: u64 = r6_len(src)
+  let dst: Handle = r6_alloc(slen)
+  if slen == 0u64 {
+    return dst
+  }
+  tether src as sp, sn {
+    tether dst as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return dst
+}
+
+export fn btree_blob_new() -> Handle {
+  return btree_new()
+}
+
+export fn btree_blob_len(db: Handle) -> i64 {
+  return btree_len(db)
+}
+
+export fn btree_blob_has(db: Handle, k: i64) -> i64 {
+  return btree_has(db, k)
+}
+
+export fn btree_blob_put(db: Handle, k: i64, val: Handle) -> i64 {
+  if btree_has(db, k) != 0i64 {
+    let old_h: Handle = Handle(u64(btree_get(db, k)))
+    if u64(old_h) != 0u64 {
+      r6_free(old_h)
+    }
+  }
+  let copy_h: Handle = bt_clone_bytes(val)
+  return btree_put(db, k, i64(u64(copy_h)))
+}
+
+export fn btree_blob_get(db: Handle, k: i64) -> Handle {
+  if btree_has(db, k) == 0i64 {
+    return Handle(0u64)
+  }
+  let stored: Handle = Handle(u64(btree_get(db, k)))
+  return bt_clone_bytes(stored)
+}
+
+export fn btree_blob_del(db: Handle, k: i64) -> i64 {
+  if btree_has(db, k) == 0i64 {
+    return 0i64
+  }
+  let stored: Handle = Handle(u64(btree_get(db, k)))
+  if u64(stored) != 0u64 {
+    r6_free(stored)
+  }
+  return btree_del(db, k)
+}
+
+export fn btree_blob_free(db: Handle) -> i64 {
+  if u64(db) == 0u64 {
+    return 0i64
+  }
+  let pool: Handle = bt_pool(db)
+  let mut lid: i64 = r6_get64(db, BT_HDR_MIN_LEAF)
+  while lid >= 0i64 {
+    let base: i64 = lid * BT_NODE_WORDS
+    let nkeys: i64 = r6_get64(pool, u64(base + BT_OFF_NKEYS))
+    let mut i: i64 = 0i64
+    while i < nkeys {
+      let vh: Handle = Handle(u64(r6_get64(pool, u64(base + BT_OFF_VALS + i))))
+      if u64(vh) != 0u64 {
+        r6_free(vh)
+      }
+      i = i + 1i64
+    }
+    lid = r6_get64(pool, u64(base + BT_OFF_NEXT))
+  }
+  return btree_free(db)
+}

@@ -1,0 +1,364 @@
+// Runelle Stage-6d Standard Library: Ergonomic Growable StringBuilder (FmtBuf)
+// Header layout (24 bytes = 3 x 64-bit words): [0]=len, [1]=cap, [2]=data_handle
+// Zero temporary heap allocations on primitive formatting (in-place digit reversal).
+module s6_fmt
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_f64_to_bits(v: f64) -> u64
+extern fn r6_bits_to_f64(bits: u64) -> f64
+
+export struct FmtBuf {
+  h: Handle,
+}
+
+fn _s6fmt_ensure(b: FmtBuf, extra: u64) -> i64 {
+  let len: u64 = u64(r6_get64(b.h, 0u64))
+  let mut cap: u64 = u64(r6_get64(b.h, 1u64))
+  let need: u64 = len + extra
+  if need <= cap {
+    return 0i64
+  }
+  while cap < need {
+    cap = cap * 2u64
+  }
+  let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+  let ndata: Handle = r6_realloc(data, cap)
+  r6_set64(b.h, 1u64, i64(cap))
+  r6_set64(b.h, 2u64, i64(u64(ndata)))
+  return 0i64
+}
+
+fn _s6fmt_reverse_range(data: Handle, start: u64, count: u64) -> i64 {
+  if count <= 1u64 {
+    return 0i64
+  }
+  tether data as dp, dn {
+    let mut lo: u64 = start
+    let mut hi: u64 = start + count - 1u64
+    while lo < hi {
+      let a: i64 = ptr_get8(dp, lo, dn)
+      let c: i64 = ptr_get8(dp, hi, dn)
+      ptr_set8(dp, lo, dn, c)
+      ptr_set8(dp, hi, dn, a)
+      lo = lo + 1u64
+      hi = hi - 1u64
+    }
+  }
+  return 0i64
+}
+
+fn _s6fmt_hex_digit(nibble: u64) -> i64 {
+  if nibble < 10u64 {
+    return 48i64 + i64(nibble)
+  }
+  return 87i64 + i64(nibble)
+}
+
+export fn fmt_with_cap(init_cap: u64) -> FmtBuf {
+  let mut cap: u64 = init_cap
+  if cap < 64u64 {
+    cap = 64u64
+  }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(cap)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, i64(cap))
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return FmtBuf { h: hdr }
+}
+
+export fn fmt_new() -> FmtBuf {
+  return fmt_with_cap(64u64)
+}
+
+export fn fmt_free(b: FmtBuf) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+  r6_free(data)
+  return r6_free(b.h)
+}
+
+export fn fmt_len(b: FmtBuf) -> u64 {
+  return u64(r6_get64(b.h, 0u64))
+}
+
+export fn fmt_clear(b: FmtBuf) -> i64 {
+  r6_set64(b.h, 0u64, 0i64)
+  return 0i64
+}
+
+export fn fmt_push_byte(b: FmtBuf, ch: i64) -> i64 {
+  _s6fmt_ensure(b, 1u64)
+  let len: u64 = u64(r6_get64(b.h, 0u64))
+  let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+  r6_set8(data, len, ch & 255i64)
+  let nlen: u64 = len + 1u64
+  r6_set64(b.h, 0u64, i64(nlen))
+  return i64(nlen)
+}
+
+export fn fmt_push_str(b: FmtBuf, s: str) -> i64 {
+  let slen: u64 = r6_len(s)
+  let len: u64 = u64(r6_get64(b.h, 0u64))
+  if slen == 0u64 {
+    return i64(len)
+  }
+  _s6fmt_ensure(b, slen)
+  let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+  r6_copy(data, len, s, 0u64, slen)
+  let nlen: u64 = len + slen
+  r6_set64(b.h, 0u64, i64(nlen))
+  return i64(nlen)
+}
+
+export fn fmt_push_u64(b: FmtBuf, val: u64) -> i64 {
+  if val == 0u64 {
+    return fmt_push_byte(b, 48i64)
+  }
+  _s6fmt_ensure(b, 24u64)
+  let start: u64 = u64(r6_get64(b.h, 0u64))
+  let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+  let mut v: u64 = val
+  let mut cnt: u64 = 0u64
+  tether data as dp, dn {
+    while v > 0u64 {
+      let d: u64 = v % 10u64
+      ptr_set8(dp, start + cnt, dn, 48i64 + i64(d))
+      v = v / 10u64
+      cnt = cnt + 1u64
+    }
+  }
+  _s6fmt_reverse_range(data, start, cnt)
+  let nlen: u64 = start + cnt
+  r6_set64(b.h, 0u64, i64(nlen))
+  return i64(nlen)
+}
+
+export fn fmt_push_i64(b: FmtBuf, val: i64) -> i64 {
+  if val < 0i64 {
+    fmt_push_byte(b, 45i64)
+    // Unsigned negation handles INT64_MIN (-9223372036854775808) without signed overflow trap.
+    let mag: u64 = 0u64 - u64(val)
+    return fmt_push_u64(b, mag)
+  }
+  return fmt_push_u64(b, u64(val))
+}
+
+export fn fmt_push_hex(b: FmtBuf, val: u64) -> i64 {
+  if val == 0u64 {
+    return fmt_push_byte(b, 48i64)
+  }
+  _s6fmt_ensure(b, 16u64)
+  let start: u64 = u64(r6_get64(b.h, 0u64))
+  let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+  let mut v: u64 = val
+  let mut cnt: u64 = 0u64
+  tether data as dp, dn {
+    while v > 0u64 {
+      let nib: u64 = v & 15u64
+      ptr_set8(dp, start + cnt, dn, _s6fmt_hex_digit(nib))
+      v = v >> 4u64
+      cnt = cnt + 1u64
+    }
+  }
+  _s6fmt_reverse_range(data, start, cnt)
+  let nlen: u64 = start + cnt
+  r6_set64(b.h, 0u64, i64(nlen))
+  return i64(nlen)
+}
+
+export fn fmt_push_hex_padded(b: FmtBuf, val: u64, width: u64) -> i64 {
+  let mut w: u64 = width
+  if w == 0u64 {
+    return fmt_push_hex(b, val)
+  }
+  if w > 16u64 {
+    w = 16u64
+  }
+  _s6fmt_ensure(b, 16u64)
+  let start: u64 = u64(r6_get64(b.h, 0u64))
+  let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+  let mut v: u64 = val
+  let mut cnt: u64 = 0u64
+  tether data as dp, dn {
+    while v > 0u64 || cnt < w {
+      let nib: u64 = v & 15u64
+      ptr_set8(dp, start + cnt, dn, _s6fmt_hex_digit(nib))
+      v = v >> 4u64
+      cnt = cnt + 1u64
+    }
+  }
+  _s6fmt_reverse_range(data, start, cnt)
+  let nlen: u64 = start + cnt
+  r6_set64(b.h, 0u64, i64(nlen))
+  return i64(nlen)
+}
+
+export fn fmt_push_bool(b: FmtBuf, val: Bool) -> i64 {
+  if val {
+    _s6fmt_ensure(b, 4u64)
+    let len: u64 = u64(r6_get64(b.h, 0u64))
+    let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+    tether data as dp, dn {
+      ptr_set8(dp, len, dn, 116i64)
+      ptr_set8(dp, len + 1u64, dn, 114i64)
+      ptr_set8(dp, len + 2u64, dn, 117i64)
+      ptr_set8(dp, len + 3u64, dn, 101i64)
+    }
+    let nlen: u64 = len + 4u64
+    r6_set64(b.h, 0u64, i64(nlen))
+    return i64(nlen)
+  }
+  _s6fmt_ensure(b, 5u64)
+  let len: u64 = u64(r6_get64(b.h, 0u64))
+  let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+  tether data as dp, dn {
+    ptr_set8(dp, len, dn, 102i64)
+    ptr_set8(dp, len + 1u64, dn, 97i64)
+    ptr_set8(dp, len + 2u64, dn, 108i64)
+    ptr_set8(dp, len + 3u64, dn, 115i64)
+    ptr_set8(dp, len + 4u64, dn, 101i64)
+  }
+  let nlen: u64 = len + 5u64
+  r6_set64(b.h, 0u64, i64(nlen))
+  return i64(nlen)
+}
+
+fn _s6fmt_push_fixed_pos(b: FmtBuf, v: f64, prec: i64, trim_zeros: i64) -> i64 {
+  let mut p: i64 = prec
+  if p < 0i64 { p = 0i64 }
+  if p > 9i64 { p = 9i64 }
+  let mut scale: i64 = 1i64
+  let mut pi: i64 = 0i64
+  while pi < p {
+    scale = scale * 10i64
+    pi = pi + 1i64
+  }
+  let mut int_part: i64 = i64_from_f64(v)
+  let rem: f64 = v - f64(int_part)
+  let mut frac_i: i64 = i64_from_f64(rem * f64(scale) + 0.5)
+  if frac_i >= scale {
+    int_part = int_part + 1i64
+    frac_i = frac_i - scale
+  }
+  fmt_push_u64(b, u64(int_part))
+  if p == 0i64 {
+    return i64(fmt_len(b))
+  }
+  fmt_push_byte(b, 46i64) // '.'
+  _s6fmt_ensure(b, u64(p))
+  let start: u64 = u64(r6_get64(b.h, 0u64))
+  let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+  let mut ftmp: i64 = frac_i
+  let mut k: i64 = p
+  tether data as dp, dn {
+    while k > 0i64 {
+      k = k - 1i64
+      let d: i64 = ftmp % 10i64
+      ptr_set8(dp, start + u64(k), dn, 48i64 + d)
+      ftmp = ftmp / 10i64
+    }
+  }
+  let mut emit_len: u64 = u64(p)
+  if trim_zeros != 0i64 {
+    tether data as dp, dn {
+      while emit_len > 1u64 && ptr_get8(dp, start + emit_len - 1u64, dn) == 48i64 {
+        emit_len = emit_len - 1u64
+      }
+    }
+  }
+  let nlen: u64 = start + emit_len
+  r6_set64(b.h, 0u64, i64(nlen))
+  return i64(nlen)
+}
+
+fn _s6fmt_push_special_or_sign(b: FmtBuf, val: f64) -> i64 {
+  let bits: u64 = r6_f64_to_bits(val)
+  let sign: u64 = (bits >> 63u64) & 1u64
+  let exp: u64 = (bits >> 52u64) & 2047u64
+  let frac: u64 = bits & 0x000FFFFFFFFFFFFFu64
+  if exp == 2047u64 {
+    if frac != 0u64 {
+      fmt_push_byte(b, 78i64)  // 'N'
+      fmt_push_byte(b, 97i64)  // 'a'
+      fmt_push_byte(b, 78i64)  // 'N'
+      return 1i64
+    }
+    if sign != 0u64 {
+      fmt_push_byte(b, 45i64)  // '-'
+    }
+    fmt_push_byte(b, 105i64) // 'i'
+    fmt_push_byte(b, 110i64) // 'n'
+    fmt_push_byte(b, 102i64) // 'f'
+    return 1i64
+  }
+  if sign != 0u64 {
+    fmt_push_byte(b, 45i64) // '-'
+  }
+  return 0i64
+}
+
+export fn fmt_push_f64(b: FmtBuf, val: f64) -> i64 {
+  if _s6fmt_push_special_or_sign(b, val) != 0i64 {
+    return i64(fmt_len(b))
+  }
+  let bits: u64 = r6_f64_to_bits(val) & 0x7FFFFFFFFFFFFFFFu64
+  let mut v: f64 = r6_bits_to_f64(bits)
+  if bits == 0u64 {
+    fmt_push_byte(b, 48i64) // '0'
+    fmt_push_byte(b, 46i64) // '.'
+    return fmt_push_byte(b, 48i64) // '0'
+  }
+  if v >= 1.0e15 || v < 1.0e-4 {
+    let mut e10: i64 = 0i64
+    while v >= 10.0 {
+      v = v / 10.0
+      e10 = e10 + 1i64
+    }
+    while v < 1.0 {
+      v = v * 10.0
+      e10 = e10 - 1i64
+    }
+    if v >= 9.9999995 {
+      v = v / 10.0
+      e10 = e10 + 1i64
+    }
+    _s6fmt_push_fixed_pos(b, v, 6i64, 1i64)
+    fmt_push_byte(b, 101i64) // 'e'
+    if e10 >= 0i64 {
+      fmt_push_byte(b, 43i64) // '+'
+      return fmt_push_u64(b, u64(e10))
+    }
+    fmt_push_byte(b, 45i64) // '-'
+    return fmt_push_u64(b, u64(-e10))
+  }
+  return _s6fmt_push_fixed_pos(b, v, 6i64, 1i64)
+}
+
+export fn fmt_push_f64_prec(b: FmtBuf, val: f64, prec: i64) -> i64 {
+  if _s6fmt_push_special_or_sign(b, val) != 0i64 {
+    return i64(fmt_len(b))
+  }
+  let bits: u64 = r6_f64_to_bits(val) & 0x7FFFFFFFFFFFFFFFu64
+  let v: f64 = r6_bits_to_f64(bits)
+  if v >= 1.0e15 {
+    return fmt_push_f64(b, v)
+  }
+  return _s6fmt_push_fixed_pos(b, v, prec, 0i64)
+}
+
+export fn fmt_to_string(b: FmtBuf) -> String {
+  let len: u64 = u64(r6_get64(b.h, 0u64))
+  let out: Handle = r6_alloc(len)
+  if len > 0u64 {
+    let data: Handle = Handle(u64(r6_get64(b.h, 2u64)))
+    r6_copy(out, 0u64, data, 0u64, len)
+  }
+  return out
+}

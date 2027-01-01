@@ -1,0 +1,481 @@
+// Runelle 2.0 (Stage-6) Stdlib: Source Span Locator, Caret Diagnostics & Zero-Copy Lexer
+module s6_lex
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+// 5-field sret ABI struct for byte-offset -> line/col source location.
+export struct SpanLoc {
+  line: i64,
+  col: i64,
+  line_start: u64,
+  line_end: u64,
+  valid: i64,
+}
+
+// 5-field sret ABI struct for zero-copy lexer tokens.
+// kind: 0=EOF, 1=IDENT, 2=INT, 3=STR, 4=PUNCT, 5=ERR
+export struct Token {
+  kind: i64,
+  off: u64,
+  len: u64,
+  int_val: i64,
+  line: i64,
+}
+
+const TOK_EOF: i64 = 0
+const TOK_IDENT: i64 = 1
+const TOK_INT: i64 = 2
+const TOK_STR: i64 = 3
+const TOK_PUNCT: i64 = 4
+const TOK_ERR: i64 = 5
+
+fn lx_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 { return 1i64 }
+  return 0i64
+}
+
+fn lx_is_alpha(c: i64) -> i64 {
+  if (c >= 65i64 && c <= 90i64) || (c >= 97i64 && c <= 122i64) || c == 95i64 { return 1i64 }
+  return 0i64
+}
+
+fn lx_is_digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  return 0i64
+}
+
+fn lx_is_alnum(c: i64) -> i64 {
+  if lx_is_alpha(c) != 0i64 || lx_is_digit(c) != 0i64 { return 1i64 }
+  return 0i64
+}
+
+// Locate 1-indexed line & column plus line byte bounds for `offset` in `src`.
+export fn lex_locate(src: str, offset: u64) -> SpanLoc {
+  if u64(src) == 0u64 {
+    return SpanLoc { line: 1i64, col: 1i64, line_start: 0u64, line_end: 0u64, valid: 0i64 }
+  }
+  let mut line: i64 = 1i64
+  let mut col: i64 = 1i64
+  let mut lstart: u64 = 0u64
+  let mut lend: u64 = 0u64
+  let mut valid: i64 = 1i64
+  tether src as p, n {
+    let target: u64 = if offset <= n { offset } else { n }
+    if offset > n { valid = 0i64 }
+    let mut i: u64 = 0u64
+    while i < target {
+      let c: i64 = ptr_get8(p, i, n)
+      if c == 10i64 {
+        line = line + 1i64
+        col = 1i64
+        lstart = i + 1u64
+      } else {
+        col = col + 1i64
+      }
+      i = i + 1u64
+    }
+    let mut e: u64 = lstart
+    while e < n {
+      let c: i64 = ptr_get8(p, e, n)
+      if c == 10i64 || c == 13i64 { break }
+      e = e + 1u64
+    }
+    lend = e
+  }
+  return SpanLoc {
+    line: line,
+    col: col,
+    line_start: lstart,
+    line_end: lend,
+    valid: valid,
+  }
+}
+
+export fn lex_line_count(src: str) -> i64 {
+  if u64(src) == 0u64 { return 0i64 }
+  let n: u64 = r6_len(src)
+  if n == 0u64 { return 0i64 }
+  let mut lines: i64 = 1i64
+  tether src as p, len {
+    let mut i: u64 = 0u64
+    while i < len {
+      if ptr_get8(p, i, len) == 10i64 && i + 1u64 < len {
+        lines = lines + 1i64
+      }
+      i = i + 1u64
+    }
+  }
+  return lines
+}
+
+// Extract 1-indexed line text (without trailing CR/LF). Returns Handle(0u64) if out of range.
+export fn lex_extract_line(src: str, line_num: i64) -> String {
+  if u64(src) == 0u64 || line_num < 1i64 { return Handle(0u64) }
+  let mut found: i64 = 0i64
+  let mut st: u64 = 0u64
+  let mut en: u64 = 0u64
+  tether src as p, n {
+    let mut cur_line: i64 = 1i64
+    let mut i: u64 = 0u64
+    while i <= n {
+      if cur_line == line_num {
+        st = i
+        let mut e: u64 = i
+        while e < n {
+          let c: i64 = ptr_get8(p, e, n)
+          if c == 10i64 || c == 13i64 { break }
+          e = e + 1u64
+        }
+        en = e
+        found = 1i64
+        break
+      }
+      if i == n { break }
+      if ptr_get8(p, i, n) == 10i64 {
+        cur_line = cur_line + 1i64
+      }
+      i = i + 1u64
+    }
+  }
+  if found == 0i64 { return Handle(0u64) }
+  let slen: u64 = en - st
+  let out: Handle = r6_alloc(slen)
+  if slen > 0u64 {
+    tether src as sp, sn {
+      tether out as dp, dn {
+        let mut k: u64 = 0u64
+        while k < slen {
+          ptr_set8(dp, k, dn, ptr_get8(sp, st + k, sn))
+          k = k + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+// Growable builder helpers for caret diagnostic formatting
+fn db_new() -> Handle {
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(256u64)
+  tether hdr as hp, hn {
+    let slots: u64 = hn / 8u64
+    ptr_set64(hp, 0u64, slots, 0i64)
+    ptr_set64(hp, 1u64, slots, 256i64)
+    ptr_set64(hp, 2u64, slots, i64(u64(data)))
+  }
+  return hdr
+}
+
+fn db_ensure(b: Handle, extra: u64) -> Handle {
+  let mut cur_len: u64 = 0u64
+  let mut cur_cap: u64 = 0u64
+  let mut data_u: u64 = 0u64
+  tether b as hp, hn {
+    let slots: u64 = hn / 8u64
+    cur_len = u64(ptr_get64(hp, 0u64, slots))
+    cur_cap = u64(ptr_get64(hp, 1u64, slots))
+    data_u = u64(ptr_get64(hp, 2u64, slots))
+  }
+  let need: u64 = cur_len + extra
+  let mut dh: Handle = Handle(data_u)
+  if need > cur_cap {
+    let mut ncap: u64 = if cur_cap > 0u64 { cur_cap } else { 256u64 }
+    while ncap < need { ncap = ncap * 2u64 }
+    dh = r6_realloc(dh, ncap)
+    tether b as hp, hn {
+      let slots: u64 = hn / 8u64
+      ptr_set64(hp, 1u64, slots, i64(ncap))
+      ptr_set64(hp, 2u64, slots, i64(u64(dh)))
+    }
+  }
+  return dh
+}
+
+fn db_push_byte(b: Handle, ch: i64) -> i64 {
+  let dh: Handle = db_ensure(b, 1u64)
+  let mut cur_len: u64 = 0u64
+  tether b as hp, hn {
+    let slots: u64 = hn / 8u64
+    cur_len = u64(ptr_get64(hp, 0u64, slots))
+    ptr_set64(hp, 0u64, slots, i64(cur_len + 1u64))
+  }
+  tether dh as dp, dn {
+    ptr_set8(dp, cur_len, dn, ch & 255i64)
+  }
+  return 0i64
+}
+
+fn db_push_repeat(b: Handle, ch: i64, cnt: i64) -> i64 {
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let _p: i64 = db_push_byte(b, ch)
+    i = i + 1i64
+  }
+  return 0i64
+}
+
+fn db_push_str(b: Handle, s: str) -> i64 {
+  if u64(s) == 0u64 { return 0i64 }
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 { return 0i64 }
+  let dh: Handle = db_ensure(b, slen)
+  let mut cur_len: u64 = 0u64
+  tether b as hp, hn {
+    let slots: u64 = hn / 8u64
+    cur_len = u64(ptr_get64(hp, 0u64, slots))
+    ptr_set64(hp, 0u64, slots, i64(cur_len + slen))
+  }
+  tether s as sp, sn {
+    tether dh as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, cur_len + i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+fn db_push_slice(b: Handle, s: str, st: u64, en: u64) -> i64 {
+  if u64(s) == 0u64 || en <= st { return 0i64 }
+  let slen: u64 = en - st
+  let dh: Handle = db_ensure(b, slen)
+  let mut cur_len: u64 = 0u64
+  tether b as hp, hn {
+    let slots: u64 = hn / 8u64
+    cur_len = u64(ptr_get64(hp, 0u64, slots))
+    ptr_set64(hp, 0u64, slots, i64(cur_len + slen))
+  }
+  tether s as sp, sn {
+    tether dh as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, cur_len + i, dn, ptr_get8(sp, st + i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+fn db_push_lit(b: Handle, lit: str) -> i64 {
+  let _r: i64 = db_push_str(b, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn db_push_i64(b: Handle, v: i64) -> i64 {
+  if v == 0i64 { return db_push_byte(b, 48i64) }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut neg: i64 = 0i64
+  let mut uv: u64 = 0u64
+  if v < 0i64 {
+    neg = 1i64
+    uv = 0u64 - u64(v)
+  } else {
+    uv = u64(v)
+  }
+  let mut dlen: u64 = 0u64
+  tether tmp as tp, tn {
+    while uv > 0u64 {
+      ptr_set8(tp, dlen, tn, i64(48u64 + (uv % 10u64)))
+      dlen = dlen + 1u64
+      uv = uv / 10u64
+    }
+    if neg != 0i64 {
+      ptr_set8(tp, dlen, tn, 45i64)
+      dlen = dlen + 1u64
+    }
+  }
+  tether tmp as tp, tn {
+    let mut i: u64 = 0u64
+    while i < dlen {
+      let _p: i64 = db_push_byte(b, ptr_get8(tp, (dlen - 1u64) - i, tn))
+      i = i + 1u64
+    }
+  }
+  r6_free(tmp)
+  return 0i64
+}
+
+fn db_digits(v: i64) -> i64 {
+  let mut n: i64 = if v < 0i64 { -v } else { v }
+  let mut d: i64 = 1i64
+  while n >= 10i64 {
+    n = n / 10i64
+    d = d + 1i64
+  }
+  return d
+}
+
+fn db_finish(b: Handle) -> String {
+  let mut cur_len: u64 = 0u64
+  let mut data_u: u64 = 0u64
+  tether b as hp, hn {
+    let slots: u64 = hn / 8u64
+    cur_len = u64(ptr_get64(hp, 0u64, slots))
+    data_u = u64(ptr_get64(hp, 2u64, slots))
+  }
+  let dh: Handle = r6_realloc(Handle(data_u), cur_len)
+  r6_free(b)
+  return dh
+}
+
+// Format compiler-grade caret diagnostic:
+//   error[E001]: unexpected token
+//    --> main.runelle:2:9
+//     |
+//   2 | let x = @
+//     |         ^
+export fn lex_format_diag(severity: str, code: str, msg: str, file: str, src: str, offset: u64, span_len: u64) -> String {
+  let loc: SpanLoc = lex_locate(src, offset)
+  let gw: i64 = db_digits(loc.line)
+  let b: Handle = db_new()
+
+  let _0: i64 = db_push_str(b, severity)
+  let _1: i64 = db_push_byte(b, 91i64) // '['
+  let _2: i64 = db_push_str(b, code)
+  let _3: i64 = db_push_lit(b, "]: ")
+  let _4: i64 = db_push_str(b, msg)
+  let _5: i64 = db_push_byte(b, 10i64)
+
+  // " --> file:line:col\n"
+  let _6: i64 = db_push_repeat(b, 32i64, gw)
+  let _7: i64 = db_push_lit(b, "--> ")
+  let _8: i64 = db_push_str(b, file)
+  let _9: i64 = db_push_byte(b, 58i64)
+  let _10: i64 = db_push_i64(b, loc.line)
+  let _11: i64 = db_push_byte(b, 58i64)
+  let _12: i64 = db_push_i64(b, loc.col)
+  let _13: i64 = db_push_byte(b, 10i64)
+
+  // "  |\n"
+  let _14: i64 = db_push_repeat(b, 32i64, gw)
+  let _15: i64 = db_push_lit(b, " |\n")
+
+  // "<line> | <source_line>\n"
+  let _16: i64 = db_push_i64(b, loc.line)
+  let _17: i64 = db_push_lit(b, " | ")
+  let _18: i64 = db_push_slice(b, src, loc.line_start, loc.line_end)
+  let _19: i64 = db_push_byte(b, 10i64)
+
+  // "  | <spaces><carets>\n"
+  let _20: i64 = db_push_repeat(b, 32i64, gw)
+  let _21: i64 = db_push_lit(b, " | ")
+  let indent: i64 = if loc.col > 1i64 { loc.col - 1i64 } else { 0i64 }
+  let _22: i64 = db_push_repeat(b, 32i64, indent)
+  let line_rem: u64 = if loc.line_end >= loc.line_start + u64(indent) { loc.line_end - (loc.line_start + u64(indent)) } else { 1u64 }
+  let mut carets: i64 = if span_len > 0u64 { i64(span_len) } else { 1i64 }
+  if line_rem > 0u64 && u64(carets) > line_rem { carets = i64(line_rem) }
+  if carets < 1i64 { carets = 1i64 }
+  let _23: i64 = db_push_repeat(b, 94i64, carets) // '^'
+  let _24: i64 = db_push_byte(b, 10i64)
+
+  return db_finish(b)
+}
+
+// General-purpose zero-copy tokenizer (skips ASCII whitespace and // comments).
+export fn lex_next_token(src: str, pos: u64) -> Token {
+  if u64(src) == 0u64 {
+    return Token { kind: TOK_EOF, off: 0u64, len: 0u64, int_val: 0i64, line: 1i64 }
+  }
+  let mut kind: i64 = TOK_EOF
+  let mut off: u64 = pos
+  let mut tlen: u64 = 0u64
+  let mut ival: i64 = 0i64
+  tether src as p, n {
+    let mut i: u64 = if pos <= n { pos } else { n }
+    while i < n {
+      let c: i64 = ptr_get8(p, i, n)
+      if lx_is_ws(c) != 0i64 {
+        i = i + 1u64
+      } else if c == 47i64 && i + 1u64 < n && ptr_get8(p, i + 1u64, n) == 47i64 {
+        i = i + 2u64
+        while i < n && ptr_get8(p, i, n) != 10i64 { i = i + 1u64 }
+      } else {
+        break
+      }
+    }
+    off = i
+    if i < n {
+      let c: i64 = ptr_get8(p, i, n)
+      if lx_is_alpha(c) != 0i64 {
+        kind = TOK_IDENT
+        let st: u64 = i
+        i = i + 1u64
+        while i < n && lx_is_alnum(ptr_get8(p, i, n)) != 0i64 { i = i + 1u64 }
+        tlen = i - st
+      } else if lx_is_digit(c) != 0i64 {
+        kind = TOK_INT
+        let st: u64 = i
+        let mut acc: i64 = 0i64
+        while i < n && lx_is_digit(ptr_get8(p, i, n)) != 0i64 {
+          let d: i64 = ptr_get8(p, i, n) - 48i64
+          if acc <= 922337203685477580i64 {
+            acc = acc * 10i64 + d
+          }
+          i = i + 1u64
+        }
+        tlen = i - st
+        ival = acc
+      } else if c == 34i64 {
+        let st: u64 = i
+        i = i + 1u64
+        let mut closed: i64 = 0i64
+        while i < n {
+          let sc: i64 = ptr_get8(p, i, n)
+          if sc == 92i64 {
+            i = i + 2u64
+          } else if sc == 34i64 {
+            i = i + 1u64
+            closed = 1i64
+            break
+          } else if sc == 10i64 {
+            break
+          } else {
+            i = i + 1u64
+          }
+        }
+        kind = if closed != 0i64 { TOK_STR } else { TOK_ERR }
+        tlen = if i <= n { i - st } else { n - st }
+      } else {
+        kind = TOK_PUNCT
+        tlen = 1u64
+        if i + 1u64 < n {
+          let c1: i64 = ptr_get8(p, i + 1u64, n)
+          if (c == 61i64 && (c1 == 61i64 || c1 == 62i64)) || (c == 33i64 && c1 == 61i64) || (c == 60i64 && c1 == 61i64) || (c == 62i64 && c1 == 61i64) || (c == 38i64 && c1 == 38i64) || (c == 124i64 && c1 == 124i64) || (c == 45i64 && c1 == 62i64) || (c == 58i64 && c1 == 58i64) {
+            tlen = 2u64
+          }
+        }
+      }
+    }
+  }
+  let loc: SpanLoc = lex_locate(src, off)
+  return Token {
+    kind: kind,
+    off: off,
+    len: tlen,
+    int_val: ival,
+    line: loc.line,
+  }
+}
+
+export fn lex_count_tokens(src: str) -> i64 {
+  if u64(src) == 0u64 { return 0i64 }
+  let mut cnt: i64 = 0i64
+  let mut pos: u64 = 0u64
+  while true {
+    let tok: Token = lex_next_token(src, pos)
+    if tok.kind == TOK_EOF { break }
+    cnt = cnt + 1i64
+    let next_pos: u64 = tok.off + (if tok.len > 0u64 { tok.len } else { 1u64 })
+    if next_pos <= pos { break }
+    pos = next_pos
+  }
+  return cnt
+}

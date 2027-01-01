@@ -1,15 +1,18 @@
 name: Publish Runelle Release Assets
 
 on:
+  push:
+    tags:
+      - 'v2.*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Git tag to build and attach assets to (e.g. v1.2.0)'
+        description: 'Git tag to build and attach assets to (e.g. v1.2.0 or v2.0.0)'
         required: true
         default: 'v1.2.0'
         type: string
       version:
-        description: 'Semantic version string for archives (e.g. 1.2.0)'
+        description: 'Semantic version string for archives (e.g. 1.2.0 or 2.0.0)'
         required: true
         default: '1.2.0'
         type: string
@@ -18,6 +21,11 @@ on:
         required: true
         default: '1704067200'
         type: string
+      include_stage6:
+        description: 'Package Runelle 2.0 / Stage-6 4-OS release artifacts (always true on v2.* tags)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -25,6 +33,7 @@ permissions:
 jobs:
   build-linux-x64:
     name: Build 17 Linux x64 binaries & cross-emit 3 OS/arch bundles
+    if: github.event_name == 'workflow_dispatch' && !startsWith(inputs.tag, 'v2.')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -540,3 +549,352 @@ jobs:
             "$STAGE/dist-a/runelle-${VERSION}-win64.zip" \
             "$STAGE/dist-a/SHA256SUMS" \
             "$STAGE/dist-a/manifest.json"
+
+  stage6-build-linux-x64:
+    name: Build Stage-6 Linux x64 rc6 & cross-emit 3 OS/arch objects
+    if: github.event_name == 'push' || startsWith(inputs.tag, 'v2.') || inputs.include_stage6 == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      INPUT_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
+      EPOCH: ${{ github.event_name == 'workflow_dispatch' && inputs.source_date_epoch || '1704067200' }}
+      STAGE: /tmp/runelle-stage6-release
+    steps:
+      - name: Validate release inputs
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_VERSION:-${TAG#v}}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]
+          [[ "$EPOCH" =~ ^[0-9]+$ ]]
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Checkout release ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc binutils python3
+
+      - name: Verify 73/73 SHA256SUMS pins
+        run: |
+          set -euo pipefail
+          sha256sum --quiet -c tools/macos/SHA256SUMS
+          test "$(wc -l < tools/macos/SHA256SUMS)" -eq 73
+
+      - name: Build Stage-6 Linux x64 rc6 & cross-emit win64-x64, macos-arm64, linux-arm64 objects
+        run: |
+          set -euo pipefail
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+
+          node tools/ci/package-stage6-release.js \
+            --target linux-x64 \
+            --version "$VERSION" \
+            --source-date-epoch "$EPOCH" \
+            --out "$STAGE/stage-linux-x64"
+          node tools/ci/package-stage6-release.js --verify "$STAGE/stage-linux-x64"
+
+          HOST_RC6="$STAGE/stage-linux-x64/bin/rc6"
+          for spec in "arm64-elf:linux-arm64" "arm64-macho:macos-arm64" "win64-coff:win64-x64"; do
+            tgt="${spec%%:*}"
+            plat="${spec##*:}"
+            node tools/ci/package-stage6-release.js \
+              --target "$tgt" \
+              --version "$VERSION" \
+              --source-date-epoch "$EPOCH" \
+              --rc6 "$HOST_RC6" \
+              --out "$STAGE/stage-$plat"
+            node tools/ci/package-stage6-release.js --verify "$STAGE/stage-$plat"
+          done
+
+          mkdir -p "$STAGE/upload-bin-linux-x64" \
+                   "$STAGE/upload-cross-linux-arm64" \
+                   "$STAGE/upload-cross-macos-arm64" \
+                   "$STAGE/upload-cross-win64-x64"
+
+          cp "$HOST_RC6" "$STAGE/upload-bin-linux-x64/rc6"
+          chmod 755 "$STAGE/upload-bin-linux-x64/rc6"
+
+          cp "$STAGE/stage-linux-arm64/bin/rc6.o" "$STAGE/upload-cross-linux-arm64/rc6.o"
+          cp "$STAGE/stage-linux-arm64/runtime/runtime-stage6-vheap.c" "$STAGE/upload-cross-linux-arm64/runtime-stage6-vheap.c"
+
+          cp "$STAGE/stage-macos-arm64/bin/rc6.o" "$STAGE/upload-cross-macos-arm64/rc6.o"
+          cp "$STAGE/stage-macos-arm64/runtime/runtime-stage6-vheap.c" "$STAGE/upload-cross-macos-arm64/runtime-stage6-vheap.c"
+
+          cp "$STAGE/stage-win64-x64/bin/rc6.obj" "$STAGE/upload-cross-win64-x64/rc6.obj"
+          cp "$STAGE/stage-win64-x64/runtime/runtime-stage6-vheap.c" "$STAGE/upload-cross-win64-x64/runtime-stage6-vheap.c"
+
+      - name: Upload Stage-6 Linux x64 rc6 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage6-bin-linux-x64
+          path: ${{ env.STAGE }}/upload-bin-linux-x64
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Stage-6 Linux ARM64 cross object
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage6-cross-linux-arm64
+          path: ${{ env.STAGE }}/upload-cross-linux-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Stage-6 macOS ARM64 cross object
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage6-cross-macos-arm64
+          path: ${{ env.STAGE }}/upload-cross-macos-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Stage-6 Windows x64 cross object
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage6-cross-win64-x64
+          path: ${{ env.STAGE }}/upload-cross-win64-x64
+          retention-days: 1
+          if-no-files-found: error
+
+  stage6-link-linux-arm64:
+    name: Link & smoke-test Stage-6 Linux ARM64 rc6
+    needs: [stage6-build-linux-x64]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc binutils
+
+      - name: Download Stage-6 Linux ARM64 cross object
+        uses: actions/download-artifact@v4
+        with:
+          name: stage6-cross-linux-arm64
+          path: cross
+
+      - name: Compile C11 Stage-6 runtime, link native rc6 & smoke-test
+        run: |
+          set -euo pipefail
+          OUT="$(pwd)/stage6-bin-linux-arm64"
+          mkdir -p "$OUT"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -frandom-seed=runelle-stage6 -c cross/runtime-stage6-vheap.c -o rt6.o
+          cc rt6.o cross/rc6.o -Wl,-z,noexecstack -Wl,--build-id=none -o "$OUT/rc6"
+          chmod 755 "$OUT/rc6"
+          readelf -W -l "$OUT/rc6" | grep -Eq 'GNU_STACK[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+RW([[:space:]]|$)'
+          needed="$(readelf -d "$OUT/rc6" | grep -oE '\(NEEDED\).*\[[^]]+\]' | sed -E 's/.*\[([^]]+)\]/\1/')"
+          test "$needed" = "libc.so.6"
+          printf 'program\nextern fn r6_print_i64(v: i64) -> i64\nfn main() -> i64 {\n  r6_print_i64(42i64)\n  return 0i64\n}\n' > smoke.runelle
+          "$OUT/rc6" smoke.runelle --target arm64-elf -o smoke.o
+          cc rt6.o smoke.o -Wl,-z,noexecstack -o smoke
+          test "$(./smoke)" = "42"
+          echo "Verified native Stage-6 Linux ARM64 rc6"
+
+      - name: Upload Stage-6 Linux ARM64 rc6 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage6-bin-linux-arm64
+          path: stage6-bin-linux-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+  stage6-link-macos-arm64:
+    name: Link & smoke-test Stage-6 macOS ARM64 rc6
+    needs: [stage6-build-linux-x64]
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - name: Download Stage-6 macOS ARM64 cross object
+        uses: actions/download-artifact@v4
+        with:
+          name: stage6-cross-macos-arm64
+          path: cross
+
+      - name: Compile C11 Stage-6 runtime, link native Apple Silicon rc6 & smoke-test
+        run: |
+          set -euo pipefail
+          OUT="$(pwd)/stage6-bin-macos-arm64"
+          mkdir -p "$OUT"
+          clang -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -c cross/runtime-stage6-vheap.c -o rt6.o
+          clang rt6.o cross/rc6.o -o "$OUT/rc6"
+          chmod 755 "$OUT/rc6"
+          file "$OUT/rc6" | grep -q 'Mach-O 64-bit.*arm64'
+          printf 'program\nextern fn r6_print_i64(v: i64) -> i64\nfn main() -> i64 {\n  r6_print_i64(42i64)\n  return 0i64\n}\n' > smoke.runelle
+          "$OUT/rc6" smoke.runelle --target arm64-macho -o smoke.o
+          clang rt6.o smoke.o -o smoke
+          test "$(./smoke)" = "42"
+          echo "Verified native Stage-6 macOS ARM64 rc6"
+
+      - name: Upload Stage-6 macOS ARM64 rc6 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage6-bin-macos-arm64
+          path: stage6-bin-macos-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+  stage6-link-win64-x64:
+    name: Link & smoke-test Stage-6 Windows x64 rc6
+    needs: [stage6-build-linux-x64]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Setup MSVC x64 Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Download Stage-6 Windows x64 cross object
+        uses: actions/download-artifact@v4
+        with:
+          name: stage6-cross-win64-x64
+          path: cross
+
+      - name: Compile C11 Stage-6 runtime, link native Win64 rc6.exe & smoke-test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $OUT = Join-Path $PWD 'stage6-bin-win64-x64'
+          New-Item -ItemType Directory -Force -Path $OUT | Out-Null
+
+          cl.exe /nologo /std:c11 /O2 /W3 /c cross\runtime-stage6-vheap.c /Fort6.obj
+          link.exe /nologo /INCREMENTAL:NO "/OUT:$OUT\rc6.exe" cross\rc6.obj rt6.obj kernel32.lib
+
+          Set-Content -Path smoke.runelle -Encoding ASCII -Value @'
+          program
+          extern fn r6_print_i64(v: i64) -> i64
+          fn main() -> i64 {
+            r6_print_i64(42i64)
+            return 0i64
+          }
+          '@
+          & "$OUT\rc6.exe" smoke.runelle --target win64-coff -o smoke.obj
+          link.exe /nologo /INCREMENTAL:NO /OUT:smoke.exe smoke.obj rt6.obj kernel32.lib
+          $got = (& .\smoke.exe).Trim()
+          if ($got -ne '42') {
+            throw "Unexpected Stage-6 Win64 smoke output: '$got'"
+          }
+          Write-Host "Verified native Stage-6 Windows x64 rc6.exe"
+
+      - name: Upload Stage-6 Windows x64 rc6 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage6-bin-win64-x64
+          path: stage6-bin-win64-x64
+          retention-days: 1
+          if-no-files-found: error
+
+  stage6-package-and-upload:
+    name: Package reproducible Stage-6 4-OS bundles and upload to release
+    needs: [stage6-build-linux-x64, stage6-link-linux-arm64, stage6-link-macos-arm64, stage6-link-win64-x64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      INPUT_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
+      EPOCH: ${{ github.event_name == 'workflow_dispatch' && inputs.source_date_epoch || '1704067200' }}
+      STAGE: /tmp/runelle-stage6-release
+    steps:
+      - name: Resolve release version
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_VERSION:-${TAG#v}}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Checkout release ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download all 4 Stage-6 native rc6 binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: stage6-bin-*
+          path: ${{ env.STAGE }}
+
+      - name: Package reproducibly (dist-a === dist-b) and verify all 4 Stage-6 bundles
+        run: |
+          set -euo pipefail
+          chmod 755 \
+            "$STAGE/stage6-bin-linux-x64/rc6" \
+            "$STAGE/stage6-bin-linux-arm64/rc6" \
+            "$STAGE/stage6-bin-macos-arm64/rc6"
+
+          mkdir -p "$STAGE/dist-a" "$STAGE/dist-b"
+
+          for run_dir in "$STAGE/dist-a" "$STAGE/dist-b"; do
+            for spec in \
+              "linux-x64:linux-x64:$STAGE/stage6-bin-linux-x64/rc6" \
+              "win64-coff:win64-x64:$STAGE/stage6-bin-win64-x64/rc6.exe" \
+              "arm64-macho:macos-arm64:$STAGE/stage6-bin-macos-arm64/rc6" \
+              "arm64-elf:linux-arm64:$STAGE/stage6-bin-linux-arm64/rc6"; do
+              IFS=: read -r tgt plat bin_path <<< "$spec"
+              node tools/ci/package-stage6-release.js \
+                --target "$tgt" \
+                --version "$VERSION" \
+                --source-date-epoch "$EPOCH" \
+                --prebuilt-rc6 "$bin_path" \
+                --out "$run_dir/$plat" \
+                --tarball "$run_dir/runelle-${VERSION}-stage6-${plat}.tar.gz"
+            done
+          done
+
+          for plat in linux-arm64 linux-x64 macos-arm64 win64-x64; do
+            diff -u "$STAGE/dist-a/$plat/MANIFEST.json" "$STAGE/dist-b/$plat/MANIFEST.json"
+            diff -u "$STAGE/dist-a/$plat/SHA256SUMS" "$STAGE/dist-b/$plat/SHA256SUMS"
+            cmp "$STAGE/dist-a/runelle-${VERSION}-stage6-${plat}.tar.gz" "$STAGE/dist-b/runelle-${VERSION}-stage6-${plat}.tar.gz"
+            node tools/ci/package-stage6-release.js --verify "$STAGE/dist-a/$plat"
+            (cd "$STAGE/dist-a/$plat" && sha256sum -c SHA256SUMS)
+          done
+
+          (
+            cd "$STAGE/dist-a"
+            sha256sum \
+              "runelle-${VERSION}-stage6-linux-arm64.tar.gz" \
+              "runelle-${VERSION}-stage6-linux-x64.tar.gz" \
+              "runelle-${VERSION}-stage6-macos-arm64.tar.gz" \
+              "runelle-${VERSION}-stage6-win64-x64.tar.gz" > SHA256SUMS-stage6
+            sha256sum -c SHA256SUMS-stage6
+          )
+          echo "=== SHA256SUMS-stage6 ==="
+          cat "$STAGE/dist-a/SHA256SUMS-stage6"
+
+      - name: Upload Stage-6 4-OS bundles & checksums to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "Runelle $TAG" \
+              --generate-notes
+          fi
+          gh release upload "$TAG" \
+            --repo "${{ github.repository }}" \
+            --clobber \
+            "$STAGE/dist-a/runelle-${VERSION}-stage6-linux-x64.tar.gz" \
+            "$STAGE/dist-a/runelle-${VERSION}-stage6-win64-x64.tar.gz" \
+            "$STAGE/dist-a/runelle-${VERSION}-stage6-macos-arm64.tar.gz" \
+            "$STAGE/dist-a/runelle-${VERSION}-stage6-linux-arm64.tar.gz" \
+            "$STAGE/dist-a/SHA256SUMS-stage6"

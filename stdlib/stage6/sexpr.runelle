@@ -1,0 +1,775 @@
+// Runelle 2.0 (Stage-6) Stdlib: S-Expression Parser, Pretty-Printer & Lexical Evaluator
+module s6_sexpr
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_str_eq(a: str, b: str) -> i64
+
+// Node kinds
+const SX_INT: i64 = 1
+const SX_SYM: i64 = 2
+const SX_STR: i64 = 3
+const SX_LIST: i64 = 4
+
+const SX_MAX_DEPTH: i64 = 64
+
+// Error codes for evaluator
+const SX_ERR_DIV_ZERO: i64 = 201
+const SX_ERR_UNBOUND: i64 = 202
+const SX_ERR_TYPE_ARITY: i64 = 203
+
+// 3-field sret ABI evaluation result
+export struct SexprEvalRes {
+  ok: i64,
+  value: i64,
+  err_code: i64,
+}
+
+fn sx_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 { return 1i64 }
+  return 0i64
+}
+
+fn sx_is_delim(c: i64) -> i64 {
+  if sx_is_ws(c) != 0i64 || c == 40i64 || c == 41i64 || c == 34i64 || c == 59i64 { return 1i64 }
+  return 0i64
+}
+
+fn sx_node(kind: i64, d1: i64, d2: i64, d3: i64) -> Handle {
+  let n: Handle = r6_alloc(32u64)
+  tether n as np, nn {
+    let slots: u64 = nn / 8u64
+    ptr_set64(np, 0u64, slots, kind)
+    ptr_set64(np, 1u64, slots, d1)
+    ptr_set64(np, 2u64, slots, d2)
+    ptr_set64(np, 3u64, slots, d3)
+  }
+  return n
+}
+
+fn sx_list_new() -> Handle {
+  let elems: Handle = r6_alloc(8u64 * 8u64)
+  return sx_node(SX_LIST, 0i64, 8i64, i64(u64(elems)))
+}
+
+fn sx_list_push(lst: Handle, child: Handle) -> i64 {
+  let mut cnt: u64 = 0u64
+  let mut cap: u64 = 0u64
+  let mut eu: u64 = 0u64
+  tether lst as lp, ln {
+    let slots: u64 = ln / 8u64
+    cnt = u64(ptr_get64(lp, 1u64, slots))
+    cap = u64(ptr_get64(lp, 2u64, slots))
+    eu = u64(ptr_get64(lp, 3u64, slots))
+  }
+  let mut eh: Handle = Handle(eu)
+  if cnt >= cap {
+    let ncap: u64 = cap * 2u64
+    eh = r6_realloc(eh, ncap * 8u64)
+    tether lst as lp, ln {
+      let slots: u64 = ln / 8u64
+      ptr_set64(lp, 2u64, slots, i64(ncap))
+      ptr_set64(lp, 3u64, slots, i64(u64(eh)))
+    }
+  }
+  tether eh as ep, en {
+    ptr_set64(ep, cnt, en / 8u64, i64(u64(child)))
+  }
+  tether lst as lp, ln {
+    ptr_set64(lp, 1u64, ln / 8u64, i64(cnt + 1u64))
+  }
+  return 0i64
+}
+
+export fn sexpr_free(node: Handle) -> i64 {
+  if u64(node) == 0u64 { return 0i64 }
+  let mut kind: i64 = 0i64
+  let mut d1: i64 = 0i64
+  let mut d3: i64 = 0i64
+  tether node as np, nn {
+    let slots: u64 = nn / 8u64
+    kind = ptr_get64(np, 0u64, slots)
+    d1 = ptr_get64(np, 1u64, slots)
+    d3 = ptr_get64(np, 3u64, slots)
+  }
+  if kind == SX_SYM || kind == SX_STR {
+    if d1 != 0i64 { r6_free(Handle(u64(d1))) }
+  } else if kind == SX_LIST {
+    let cnt: u64 = u64(d1)
+    let eh: Handle = Handle(u64(d3))
+    let mut i: u64 = 0u64
+    while i < cnt {
+      let mut cu: u64 = 0u64
+      tether eh as ep, en { cu = u64(ptr_get64(ep, i, en / 8u64)) }
+      if cu != 0u64 { sexpr_free(Handle(cu)) }
+      i = i + 1u64
+    }
+    if d3 != 0i64 { r6_free(eh) }
+  }
+  r6_free(node)
+  return 0i64
+}
+
+export fn sexpr_kind(node: Handle) -> i64 {
+  if u64(node) == 0u64 { return 0i64 }
+  let mut k: i64 = 0i64
+  tether node as np, nn { k = ptr_get64(np, 0u64, nn / 8u64) }
+  return k
+}
+
+export fn sexpr_int(node: Handle) -> i64 {
+  if u64(node) == 0u64 { return 0i64 }
+  let mut v: i64 = 0i64
+  tether node as np, nn { v = ptr_get64(np, 1u64, nn / 8u64) }
+  return v
+}
+
+export fn sexpr_str(node: Handle) -> String {
+  if u64(node) == 0u64 { return Handle(0u64) }
+  let mut kind: i64 = 0i64
+  let mut su: u64 = 0u64
+  tether node as np, nn {
+    let slots: u64 = nn / 8u64
+    kind = ptr_get64(np, 0u64, slots)
+    su = u64(ptr_get64(np, 1u64, slots))
+  }
+  if (kind != SX_SYM && kind != SX_STR) || su == 0u64 { return Handle(0u64) }
+  let sh: Handle = Handle(su)
+  let slen: u64 = r6_len(sh)
+  let out: Handle = r6_alloc(slen)
+  if slen > 0u64 {
+    tether sh as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < slen {
+          ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+export fn sexpr_list_len(node: Handle) -> i64 {
+  if sexpr_kind(node) != SX_LIST { return 0i64 }
+  let mut cnt: i64 = 0i64
+  tether node as np, nn { cnt = ptr_get64(np, 1u64, nn / 8u64) }
+  return cnt
+}
+
+export fn sexpr_list_get(node: Handle, idx: i64) -> Handle {
+  if sexpr_kind(node) != SX_LIST || idx < 0i64 { return Handle(0u64) }
+  let mut cnt: i64 = 0i64
+  let mut eu: u64 = 0u64
+  tether node as np, nn {
+    let slots: u64 = nn / 8u64
+    cnt = ptr_get64(np, 1u64, slots)
+    eu = u64(ptr_get64(np, 3u64, slots))
+  }
+  if idx >= cnt { return Handle(0u64) }
+  let eh: Handle = Handle(eu)
+  let mut cu: u64 = 0u64
+  tether eh as ep, en { cu = u64(ptr_get64(ep, u64(idx), en / 8u64)) }
+  return Handle(cu)
+}
+
+// --- Parser ---
+// State (24 bytes): [0]=src_h, [1]=pos, [2]=depth
+
+fn sx_skip_ws(src: Handle, start: u64) -> u64 {
+  let mut pos: u64 = start
+  tether src as p, n {
+    while pos < n {
+      let c: i64 = ptr_get8(p, pos, n)
+      if sx_is_ws(c) != 0i64 {
+        pos = pos + 1u64
+      } else if c == 59i64 {
+        pos = pos + 1u64
+        while pos < n && ptr_get8(p, pos, n) != 10i64 { pos = pos + 1u64 }
+      } else {
+        break
+      }
+    }
+  }
+  return pos
+}
+
+fn sx_parse_node(st: Handle) -> Handle {
+  let mut src_u: u64 = 0u64
+  let mut pos: u64 = 0u64
+  let mut depth: i64 = 0i64
+  tether st as sp, sn {
+    let slots: u64 = sn / 8u64
+    src_u = u64(ptr_get64(sp, 0u64, slots))
+    pos = u64(ptr_get64(sp, 1u64, slots))
+    depth = ptr_get64(sp, 2u64, slots)
+  }
+  if depth > SX_MAX_DEPTH { return Handle(0u64) }
+  let src: Handle = Handle(src_u)
+  let n: u64 = r6_len(src)
+  pos = sx_skip_ws(src, pos)
+  if pos >= n { return Handle(0u64) }
+
+  let mut c: i64 = 0i64
+  tether src as p, len { c = ptr_get8(p, pos, len) }
+
+  if c == 40i64 {
+    // '(' list
+    let lst: Handle = sx_list_new()
+    pos = pos + 1u64
+    tether st as sp, sn {
+      let slots: u64 = sn / 8u64
+      ptr_set64(sp, 1u64, slots, i64(pos))
+      ptr_set64(sp, 2u64, slots, depth + 1i64)
+    }
+    while true {
+      tether st as sp, sn { pos = u64(ptr_get64(sp, 1u64, sn / 8u64)) }
+      pos = sx_skip_ws(src, pos)
+      if pos >= n {
+        sexpr_free(lst)
+        return Handle(0u64)
+      }
+      let mut nc: i64 = 0i64
+      tether src as p, len { nc = ptr_get8(p, pos, len) }
+      if nc == 41i64 {
+        tether st as sp, sn {
+          let slots: u64 = sn / 8u64
+          ptr_set64(sp, 1u64, slots, i64(pos + 1u64))
+          ptr_set64(sp, 2u64, slots, depth)
+        }
+        return lst
+      }
+      tether st as sp, sn { ptr_set64(sp, 1u64, sn / 8u64, i64(pos)) }
+      let child: Handle = sx_parse_node(st)
+      if u64(child) == 0u64 {
+        sexpr_free(lst)
+        return Handle(0u64)
+      }
+      let _p: i64 = sx_list_push(lst, child)
+    }
+    return lst
+  }
+
+  if c == 41i64 { return Handle(0u64) }
+
+  if c == 34i64 {
+    // String literal "..."
+    let buf: Handle = r6_alloc(n - pos)
+    let mut w: u64 = 0u64
+    let mut closed: i64 = 0i64
+    let mut i: u64 = pos + 1u64
+    tether src as p, len {
+      tether buf as bp, bn {
+        while i < len {
+          let sc: i64 = ptr_get8(p, i, len)
+          if sc == 34i64 {
+            i = i + 1u64
+            closed = 1i64
+            break
+          }
+          if sc == 92i64 {
+            i = i + 1u64
+            if i >= len { break }
+            let ec: i64 = ptr_get8(p, i, len)
+            i = i + 1u64
+            if ec == 110i64 { ptr_set8(bp, w, bn, 10i64) }
+            else if ec == 114i64 { ptr_set8(bp, w, bn, 13i64) }
+            else if ec == 116i64 { ptr_set8(bp, w, bn, 9i64) }
+            else { ptr_set8(bp, w, bn, ec) }
+            w = w + 1u64
+          } else {
+            ptr_set8(bp, w, bn, sc)
+            w = w + 1u64
+            i = i + 1u64
+          }
+        }
+      }
+    }
+    if closed == 0i64 {
+      r6_free(buf)
+      return Handle(0u64)
+    }
+    let sh: Handle = r6_realloc(buf, w)
+    tether st as sp, sn { ptr_set64(sp, 1u64, sn / 8u64, i64(i)) }
+    return sx_node(SX_STR, i64(u64(sh)), 0i64, 0i64)
+  }
+
+  // Atom: INT or SYM
+  let mut en: u64 = pos
+  tether src as p, len {
+    while en < len && sx_is_delim(ptr_get8(p, en, len)) == 0i64 { en = en + 1u64 }
+  }
+  tether st as sp, sn { ptr_set64(sp, 1u64, sn / 8u64, i64(en)) }
+
+  // Check if valid signed 64-bit integer
+  let mut is_int: i64 = 0i64
+  let mut ival: i64 = 0i64
+  tether src as p, len {
+    let mut k: u64 = pos
+    let mut neg: i64 = 0i64
+    if ptr_get8(p, k, len) == 45i64 && k + 1u64 < en {
+      neg = 1i64
+      k = k + 1u64
+    }
+    if k < en {
+      let mut all_dig: i64 = 1i64
+      let mut acc: i64 = 0i64
+      while k < en {
+        let dc: i64 = ptr_get8(p, k, len)
+        if dc < 48i64 || dc > 57i64 { all_dig = 0i64 break }
+        let d: i64 = dc - 48i64
+        if acc < -922337203685477580i64 { all_dig = 0i64 break }
+        acc = acc * 10i64 - d
+        k = k + 1u64
+      }
+      if all_dig != 0i64 {
+        is_int = 1i64
+        ival = if neg != 0i64 { acc } else { -acc }
+      }
+    }
+  }
+  if is_int != 0i64 {
+    return sx_node(SX_INT, ival, 0i64, 0i64)
+  }
+
+  let slen: u64 = en - pos
+  let sym: Handle = r6_alloc(slen)
+  tether src as p, len {
+    tether sym as dp, dn {
+      let mut k: u64 = 0u64
+      while k < slen {
+        ptr_set8(dp, k, dn, ptr_get8(p, pos + k, len))
+        k = k + 1u64
+      }
+    }
+  }
+  return sx_node(SX_SYM, i64(u64(sym)), 0i64, 0i64)
+}
+
+export fn sexpr_parse(src: str) -> Handle {
+  if u64(src) == 0u64 { return Handle(0u64) }
+  let st: Handle = r6_alloc(24u64)
+  tether st as sp, sn {
+    let slots: u64 = sn / 8u64
+    ptr_set64(sp, 0u64, slots, i64(u64(src)))
+    ptr_set64(sp, 1u64, slots, 0i64)
+    ptr_set64(sp, 2u64, slots, 0i64)
+  }
+  let root: Handle = sx_parse_node(st)
+  let mut pos: u64 = 0u64
+  tether st as sp, sn { pos = u64(ptr_get64(sp, 1u64, sn / 8u64)) }
+  r6_free(st)
+  if u64(root) == 0u64 { return Handle(0u64) }
+  let tail: u64 = sx_skip_ws(src, pos)
+  if tail != r6_len(src) {
+    sexpr_free(root)
+    return Handle(0u64)
+  }
+  return root
+}
+
+// --- Formatter & Pretty-Printer ---
+
+fn sb_new() -> Handle {
+  let b: Handle = r6_alloc(24u64)
+  let d: Handle = r6_alloc(128u64)
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    ptr_set64(bp, 0u64, slots, 0i64)
+    ptr_set64(bp, 1u64, slots, 128i64)
+    ptr_set64(bp, 2u64, slots, i64(u64(d)))
+  }
+  return b
+}
+
+fn sb_ensure(b: Handle, extra: u64) -> Handle {
+  let mut clen: u64 = 0u64
+  let mut ccap: u64 = 0u64
+  let mut du: u64 = 0u64
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    clen = u64(ptr_get64(bp, 0u64, slots))
+    ccap = u64(ptr_get64(bp, 1u64, slots))
+    du = u64(ptr_get64(bp, 2u64, slots))
+  }
+  let need: u64 = clen + extra
+  let mut dh: Handle = Handle(du)
+  if need > ccap {
+    let mut ncap: u64 = if ccap > 0u64 { ccap } else { 128u64 }
+    while ncap < need { ncap = ncap * 2u64 }
+    dh = r6_realloc(dh, ncap)
+    tether b as bp, bn {
+      let slots: u64 = bn / 8u64
+      ptr_set64(bp, 1u64, slots, i64(ncap))
+      ptr_set64(bp, 2u64, slots, i64(u64(dh)))
+    }
+  }
+  return dh
+}
+
+fn sb_byte(b: Handle, ch: i64) -> i64 {
+  let dh: Handle = sb_ensure(b, 1u64)
+  let mut clen: u64 = 0u64
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    clen = u64(ptr_get64(bp, 0u64, slots))
+    ptr_set64(bp, 0u64, slots, i64(clen + 1u64))
+  }
+  tether dh as dp, dn { ptr_set8(dp, clen, dn, ch & 255i64) }
+  return 0i64
+}
+
+fn sb_str(b: Handle, s: Handle) -> i64 {
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 { return 0i64 }
+  let dh: Handle = sb_ensure(b, slen)
+  let mut clen: u64 = 0u64
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    clen = u64(ptr_get64(bp, 0u64, slots))
+    ptr_set64(bp, 0u64, slots, i64(clen + slen))
+  }
+  tether s as sp, sn {
+    tether dh as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, clen + i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+fn sb_i64(b: Handle, v: i64) -> i64 {
+  if v == 0i64 { return sb_byte(b, 48i64) }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut neg: i64 = 0i64
+  let mut uv: u64 = 0u64
+  if v < 0i64 { neg = 1i64 uv = 0u64 - u64(v) } else { uv = u64(v) }
+  let mut dlen: u64 = 0u64
+  tether tmp as tp, tn {
+    while uv > 0u64 {
+      ptr_set8(tp, dlen, tn, i64(48u64 + (uv % 10u64)))
+      dlen = dlen + 1u64
+      uv = uv / 10u64
+    }
+    if neg != 0i64 { ptr_set8(tp, dlen, tn, 45i64) dlen = dlen + 1u64 }
+  }
+  tether tmp as tp, tn {
+    let mut i: u64 = 0u64
+    while i < dlen {
+      let _p: i64 = sb_byte(b, ptr_get8(tp, (dlen - 1u64) - i, tn))
+      i = i + 1u64
+    }
+  }
+  r6_free(tmp)
+  return 0i64
+}
+
+fn sb_finish(b: Handle) -> String {
+  let mut clen: u64 = 0u64
+  let mut du: u64 = 0u64
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    clen = u64(ptr_get64(bp, 0u64, slots))
+    du = u64(ptr_get64(bp, 2u64, slots))
+  }
+  let dh: Handle = r6_realloc(Handle(du), clen)
+  r6_free(b)
+  return dh
+}
+
+fn sx_has_nested_list(node: Handle) -> i64 {
+  let cnt: i64 = sexpr_list_len(node)
+  let mut i: i64 = 0i64
+  while i < cnt {
+    if sexpr_kind(sexpr_list_get(node, i)) == SX_LIST { return 1i64 }
+    i = i + 1i64
+  }
+  return 0i64
+}
+
+fn sx_write(b: Handle, node: Handle, indent: i64, step: i64) -> i64 {
+  let kind: i64 = sexpr_kind(node)
+  if kind == SX_INT { return sb_i64(b, sexpr_int(node)) }
+  if kind == SX_SYM {
+    let mut su: u64 = 0u64
+    tether node as np, nn { su = u64(ptr_get64(np, 1u64, nn / 8u64)) }
+    return sb_str(b, Handle(su))
+  }
+  if kind == SX_STR {
+    let mut su: u64 = 0u64
+    tether node as np, nn { su = u64(ptr_get64(np, 1u64, nn / 8u64)) }
+    let sh: Handle = Handle(su)
+    let slen: u64 = r6_len(sh)
+    let _q0: i64 = sb_byte(b, 34i64)
+    let mut i: u64 = 0u64
+    while i < slen {
+      let mut ch: i64 = 0i64
+      tether sh as sp, sn { ch = ptr_get8(sp, i, sn) }
+      if ch == 34i64 { let _a: i64 = sb_byte(b, 92i64) let _b: i64 = sb_byte(b, 34i64) }
+      else if ch == 92i64 { let _a: i64 = sb_byte(b, 92i64) let _b: i64 = sb_byte(b, 92i64) }
+      else if ch == 10i64 { let _a: i64 = sb_byte(b, 92i64) let _b: i64 = sb_byte(b, 110i64) }
+      else if ch == 9i64 { let _a: i64 = sb_byte(b, 92i64) let _b: i64 = sb_byte(b, 116i64) }
+      else { let _a: i64 = sb_byte(b, ch) }
+      i = i + 1u64
+    }
+    return sb_byte(b, 34i64)
+  }
+  if kind == SX_LIST {
+    let cnt: i64 = sexpr_list_len(node)
+    let _p0: i64 = sb_byte(b, 40i64)
+    let multiline: i64 = if step > 0i64 && cnt > 1i64 && sx_has_nested_list(node) != 0i64 { 1i64 } else { 0i64 }
+    let mut i: i64 = 0i64
+    while i < cnt {
+      if i > 0i64 {
+        if multiline != 0i64 {
+          let _nl: i64 = sb_byte(b, 10i64)
+          let mut spc: i64 = 0i64
+          while spc < indent + step { let _s: i64 = sb_byte(b, 32i64) spc = spc + 1i64 }
+        } else {
+          let _s: i64 = sb_byte(b, 32i64)
+        }
+      }
+      let _c: i64 = sx_write(b, sexpr_list_get(node, i), if multiline != 0i64 { indent + step } else { indent }, step)
+      i = i + 1i64
+    }
+    return sb_byte(b, 41i64)
+  }
+  return 0i64
+}
+
+export fn sexpr_format(node: Handle) -> String {
+  if u64(node) == 0u64 { return r6_alloc(0u64) }
+  let mut nh: Handle = node
+  let b: Handle = sb_new()
+  let _w: i64 = sx_write(b, nh, 0i64, 0i64)
+  return sb_finish(b)
+}
+
+export fn sexpr_pretty(node: Handle, indent_step: i64) -> String {
+  if u64(node) == 0u64 { return r6_alloc(0u64) }
+  let mut nh: Handle = node
+  let mut step: i64 = if indent_step > 0i64 { indent_step } else { 2i64 }
+  let b: Handle = sb_new()
+  let _w: i64 = sx_write(b, nh, 0i64, step)
+  return sb_finish(b)
+}
+
+// --- Lexical S-Expression Evaluator ---
+// Env frame array (fixed 64-slot stack in Handle): 2 i64 per binding [sym_h (borrowed), val]
+
+fn sx_sym_eq_lit(sym_h: Handle, lit: str) -> i64 {
+  let eq: i64 = r6_str_eq(sym_h, lit)
+  r6_free(lit)
+  return eq
+}
+
+fn sx_env_find(env: Handle, env_len: i64, sym_h: Handle) -> i64 {
+  let mut i: i64 = env_len - 1i64
+  while i >= 0i64 {
+    let mut su: u64 = 0u64
+    tether env as ep, en { su = u64(ptr_get64(ep, u64(i) * 2u64, en / 8u64)) }
+    if su != 0u64 && r6_str_eq(Handle(su), sym_h) != 0i64 { return i }
+    i = i - 1i64
+  }
+  return -1i64
+}
+
+fn sx_eval_rec(node: Handle, env: Handle, env_len: i64) -> SexprEvalRes {
+  let kind: i64 = sexpr_kind(node)
+  if kind == SX_INT {
+    return SexprEvalRes { ok: 1i64, value: sexpr_int(node), err_code: 0i64 }
+  }
+  if kind == SX_SYM {
+    let mut su: u64 = 0u64
+    tether node as np, nn { su = u64(ptr_get64(np, 1u64, nn / 8u64)) }
+    let sh: Handle = Handle(su)
+    if sx_sym_eq_lit(sh, "true") != 0i64 { return SexprEvalRes { ok: 1i64, value: 1i64, err_code: 0i64 } }
+    if sx_sym_eq_lit(sh, "false") != 0i64 { return SexprEvalRes { ok: 1i64, value: 0i64, err_code: 0i64 } }
+    let idx: i64 = sx_env_find(env, env_len, sh)
+    if idx < 0i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_UNBOUND } }
+    let mut val: i64 = 0i64
+    tether env as ep, en { val = ptr_get64(ep, u64(idx) * 2u64 + 1u64, en / 8u64) }
+    return SexprEvalRes { ok: 1i64, value: val, err_code: 0i64 }
+  }
+  if kind != SX_LIST {
+    return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY }
+  }
+  let cnt: i64 = sexpr_list_len(node)
+  if cnt < 1i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+  let head: Handle = sexpr_list_get(node, 0i64)
+  if sexpr_kind(head) != SX_SYM { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+  let mut op_u: u64 = 0u64
+  tether head as hp, hn { op_u = u64(ptr_get64(hp, 1u64, hn / 8u64)) }
+  let op: Handle = Handle(op_u)
+
+  // Special form: (if cond then else)
+  if sx_sym_eq_lit(op, "if") != 0i64 {
+    if cnt != 4i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+    let cr: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, 1i64), env, env_len)
+    if cr.ok == 0i64 { return cr }
+    if cr.value != 0i64 { return sx_eval_rec(sexpr_list_get(node, 2i64), env, env_len) }
+    return sx_eval_rec(sexpr_list_get(node, 3i64), env, env_len)
+  }
+
+  // Special form: (let ((x expr) ...) body)
+  if sx_sym_eq_lit(op, "let") != 0i64 {
+    if cnt != 3i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+    let binds: Handle = sexpr_list_get(node, 1i64)
+    if sexpr_kind(binds) != SX_LIST { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+    let bcnt: i64 = sexpr_list_len(binds)
+    let mut cur_env: i64 = env_len
+    let mut bi: i64 = 0i64
+    while bi < bcnt {
+      let pair: Handle = sexpr_list_get(binds, bi)
+      if sexpr_kind(pair) != SX_LIST || sexpr_list_len(pair) != 2i64 {
+        return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY }
+      }
+      let var_n: Handle = sexpr_list_get(pair, 0i64)
+      if sexpr_kind(var_n) != SX_SYM || cur_env >= 64i64 {
+        return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY }
+      }
+      let vr: SexprEvalRes = sx_eval_rec(sexpr_list_get(pair, 1i64), env, cur_env)
+      if vr.ok == 0i64 { return vr }
+      let mut vu: u64 = 0u64
+      tether var_n as vp, vn { vu = u64(ptr_get64(vp, 1u64, vn / 8u64)) }
+      tether env as ep, en {
+        let slots: u64 = en / 8u64
+        ptr_set64(ep, u64(cur_env) * 2u64, slots, i64(vu))
+        ptr_set64(ep, u64(cur_env) * 2u64 + 1u64, slots, vr.value)
+      }
+      cur_env = cur_env + 1i64
+      bi = bi + 1i64
+    }
+    return sx_eval_rec(sexpr_list_get(node, 2i64), env, cur_env)
+  }
+
+  // Short-circuit: (and ...) and (or ...)
+  if sx_sym_eq_lit(op, "and") != 0i64 {
+    let mut i: i64 = 1i64
+    while i < cnt {
+      let r: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, i), env, env_len)
+      if r.ok == 0i64 { return r }
+      if r.value == 0i64 { return SexprEvalRes { ok: 1i64, value: 0i64, err_code: 0i64 } }
+      i = i + 1i64
+    }
+    return SexprEvalRes { ok: 1i64, value: 1i64, err_code: 0i64 }
+  }
+  if sx_sym_eq_lit(op, "or") != 0i64 {
+    let mut i: i64 = 1i64
+    while i < cnt {
+      let r: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, i), env, env_len)
+      if r.ok == 0i64 { return r }
+      if r.value != 0i64 { return SexprEvalRes { ok: 1i64, value: 1i64, err_code: 0i64 } }
+      i = i + 1i64
+    }
+    return SexprEvalRes { ok: 1i64, value: 0i64, err_code: 0i64 }
+  }
+
+  // Unary: not, abs
+  if sx_sym_eq_lit(op, "not") != 0i64 {
+    if cnt != 2i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+    let r: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, 1i64), env, env_len)
+    if r.ok == 0i64 { return r }
+    return SexprEvalRes { ok: 1i64, value: if r.value == 0i64 { 1i64 } else { 0i64 }, err_code: 0i64 }
+  }
+  if sx_sym_eq_lit(op, "abs") != 0i64 {
+    if cnt != 2i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+    let r: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, 1i64), env, env_len)
+    if r.ok == 0i64 { return r }
+    return SexprEvalRes { ok: 1i64, value: if r.value < 0i64 { -r.value } else { r.value }, err_code: 0i64 }
+  }
+
+  // Variadic +, *, min, max
+  if sx_sym_eq_lit(op, "+") != 0i64 {
+    let mut acc: i64 = 0i64
+    let mut i: i64 = 1i64
+    while i < cnt {
+      let r: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, i), env, env_len)
+      if r.ok == 0i64 { return r }
+      acc = acc + r.value
+      i = i + 1i64
+    }
+    return SexprEvalRes { ok: 1i64, value: acc, err_code: 0i64 }
+  }
+  if sx_sym_eq_lit(op, "*") != 0i64 {
+    let mut acc: i64 = 1i64
+    let mut i: i64 = 1i64
+    while i < cnt {
+      let r: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, i), env, env_len)
+      if r.ok == 0i64 { return r }
+      acc = acc * r.value
+      i = i + 1i64
+    }
+    return SexprEvalRes { ok: 1i64, value: acc, err_code: 0i64 }
+  }
+  if sx_sym_eq_lit(op, "-") != 0i64 {
+    if cnt < 2i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+    let r0: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, 1i64), env, env_len)
+    if r0.ok == 0i64 { return r0 }
+    if cnt == 2i64 { return SexprEvalRes { ok: 1i64, value: -r0.value, err_code: 0i64 } }
+    let mut acc: i64 = r0.value
+    let mut i: i64 = 2i64
+    while i < cnt {
+      let r: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, i), env, env_len)
+      if r.ok == 0i64 { return r }
+      acc = acc - r.value
+      i = i + 1i64
+    }
+    return SexprEvalRes { ok: 1i64, value: acc, err_code: 0i64 }
+  }
+  if sx_sym_eq_lit(op, "min") != 0i64 || sx_sym_eq_lit(op, "max") != 0i64 {
+    let is_max: i64 = sx_sym_eq_lit(op, "max")
+    if cnt < 2i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+    let r0: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, 1i64), env, env_len)
+    if r0.ok == 0i64 { return r0 }
+    let mut best: i64 = r0.value
+    let mut i: i64 = 2i64
+    while i < cnt {
+      let r: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, i), env, env_len)
+      if r.ok == 0i64 { return r }
+      if is_max != 0i64 { if r.value > best { best = r.value } }
+      else { if r.value < best { best = r.value } }
+      i = i + 1i64
+    }
+    return SexprEvalRes { ok: 1i64, value: best, err_code: 0i64 }
+  }
+
+  // Binary: /, mod, =, <, <=, >, >=
+  if cnt != 3i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+  let ra: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, 1i64), env, env_len)
+  if ra.ok == 0i64 { return ra }
+  let rb: SexprEvalRes = sx_eval_rec(sexpr_list_get(node, 2i64), env, env_len)
+  if rb.ok == 0i64 { return rb }
+  let a: i64 = ra.value
+  let b: i64 = rb.value
+
+  if sx_sym_eq_lit(op, "/") != 0i64 {
+    if b == 0i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_DIV_ZERO } }
+    return SexprEvalRes { ok: 1i64, value: a / b, err_code: 0i64 }
+  }
+  if sx_sym_eq_lit(op, "mod") != 0i64 {
+    if b == 0i64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_DIV_ZERO } }
+    return SexprEvalRes { ok: 1i64, value: a % b, err_code: 0i64 }
+  }
+  if sx_sym_eq_lit(op, "=") != 0i64 { return SexprEvalRes { ok: 1i64, value: if a == b { 1i64 } else { 0i64 }, err_code: 0i64 } }
+  if sx_sym_eq_lit(op, "<") != 0i64 { return SexprEvalRes { ok: 1i64, value: if a < b { 1i64 } else { 0i64 }, err_code: 0i64 } }
+  if sx_sym_eq_lit(op, "<=") != 0i64 { return SexprEvalRes { ok: 1i64, value: if a <= b { 1i64 } else { 0i64 }, err_code: 0i64 } }
+  if sx_sym_eq_lit(op, ">") != 0i64 { return SexprEvalRes { ok: 1i64, value: if a > b { 1i64 } else { 0i64 }, err_code: 0i64 } }
+  if sx_sym_eq_lit(op, ">=") != 0i64 { return SexprEvalRes { ok: 1i64, value: if a >= b { 1i64 } else { 0i64 }, err_code: 0i64 } }
+
+  return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_UNBOUND }
+}
+
+export fn sexpr_eval(node: Handle) -> SexprEvalRes {
+  if u64(node) == 0u64 { return SexprEvalRes { ok: 0i64, value: 0i64, err_code: SX_ERR_TYPE_ARITY } }
+  let env: Handle = r6_alloc(64u64 * 16u64)
+  let res: SexprEvalRes = sx_eval_rec(node, env, 0i64)
+  r6_free(env)
+  return res
+}

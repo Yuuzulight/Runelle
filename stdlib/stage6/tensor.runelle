@@ -1,0 +1,424 @@
+module s6_tensor
+
+// Runelle Stage-6 SIMD ML / Tensor Kernels
+// Native v4f32 & v2f64 SIMD operations on generational virtual-heap handles.
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_getf32(h: Handle, idx: u64) -> f32
+extern fn r6_setf32(h: Handle, idx: u64, v: f32) -> i64
+extern fn r6_f64_to_bits(v: f64) -> u64
+extern fn r6_bits_to_f64(bits: u64) -> f64
+
+const T_INV_LN2: f64 = 1.44269504088896340736
+const T_LN2_HI: f64 = 0.69314718036912381649
+const T_LN2_LO: f64 = 1.90821492927058770002e-10
+const T_EXP_MAX_X: f64 = 700.0
+const T_EXP_MIN_X: f64 = -709.0
+
+// Newton-Raphson IEEE-754 f64 square root with bit-level exponent initial guess.
+export fn sqrt_f64(x: f64) -> f64 {
+  if x <= 0.0 {
+    return 0.0
+  }
+  let bits: u64 = r6_f64_to_bits(x)
+  let guess_bits: u64 = (bits >> 1u64) + 0x1FF8000000000000u64
+  let mut y: f64 = r6_bits_to_f64(guess_bits)
+  let mut it: i64 = 0i64
+  while it < 7i64 {
+    y = 0.5 * (y + x / y)
+    it = it + 1i64
+  }
+  return y
+}
+
+// High-precision range-reduced exp(x) = 2^k * exp(r), |r| <= ln(2)/2.
+export fn exp_f64(x: f64) -> f64 {
+  if x < T_EXP_MIN_X {
+    return 0.0
+  }
+  let cx: f64 = if x > T_EXP_MAX_X { T_EXP_MAX_X } else { x }
+  let kf: f64 = cx * T_INV_LN2
+  let k: i64 = if kf >= 0.0 {
+    i64_from_f64(kf + 0.5)
+  } else {
+    i64_from_f64(kf - 0.5)
+  }
+  let fk: f64 = f64(k)
+  let r: f64 = (cx - fk * T_LN2_HI) - fk * T_LN2_LO
+
+  // Degree-13 Horner Taylor polynomial for exp(r) on [-0.3466, 0.3466]
+  let mut p: f64 = 1.0 + r * (1.0 / 13.0)
+  p = 1.0 + r * p * (1.0 / 12.0)
+  p = 1.0 + r * p * (1.0 / 11.0)
+  p = 1.0 + r * p * (1.0 / 10.0)
+  p = 1.0 + r * p * (1.0 / 9.0)
+  p = 1.0 + r * p * (1.0 / 8.0)
+  p = 1.0 + r * p * (1.0 / 7.0)
+  p = 1.0 + r * p * (1.0 / 6.0)
+  p = 1.0 + r * p * (1.0 / 5.0)
+  p = 1.0 + r * p * (1.0 / 4.0)
+  p = 1.0 + r * p * (1.0 / 3.0)
+  p = 1.0 + r * p * 0.5
+  p = 1.0 + r * p
+
+  if k < -1022i64 {
+    if k < -1074i64 {
+      return 0.0
+    }
+    let s1: f64 = r6_bits_to_f64(u64(1023i64 - 512i64) << 52u64)
+    let s2: f64 = r6_bits_to_f64(u64(k + 512i64 + 1023i64) << 52u64)
+    return (p * s1) * s2
+  }
+  let scale: f64 = r6_bits_to_f64(u64(k + 1023i64) << 52u64)
+  return p * scale
+}
+
+// 4-wide v4f32 SIMD dot product + scalar tail loop.
+export fn dot_f32(a: Handle, b: Handle, n: i64) -> f32 {
+  if n <= 0i64 {
+    return 0.0f32
+  }
+  let un: u64 = u64(n)
+  geis un * 4u64 <= r6_len(a)
+  geis un * 4u64 <= r6_len(b)
+  let mut acc: v4f32 = v4f32_splat(0.0f32)
+  let mut i: u64 = 0u64
+  while i + 4u64 <= un {
+    let va: v4f32 = v4f32_make(
+      r6_getf32(a, i),
+      r6_getf32(a, i + 1u64),
+      r6_getf32(a, i + 2u64),
+      r6_getf32(a, i + 3u64)
+    )
+    let vb: v4f32 = v4f32_make(
+      r6_getf32(b, i),
+      r6_getf32(b, i + 1u64),
+      r6_getf32(b, i + 2u64),
+      r6_getf32(b, i + 3u64)
+    )
+    acc = acc + va * vb
+    i = i + 4u64
+  }
+  let mut sum: f32 = v4f32_hsum(acc)
+  while i < un {
+    sum = sum + r6_getf32(a, i) * r6_getf32(b, i)
+    i = i + 1u64
+  }
+  return sum
+}
+
+// 2-wide v2f64 SIMD dot product using zero-copy scope tethering + scalar tail.
+export fn dot_f64(a: Handle, b: Handle, n: i64) -> f64 {
+  if n <= 0i64 {
+    return 0.0
+  }
+  let un: u64 = u64(n)
+  let mut sum: f64 = 0.0
+  tether a as pa, na {
+    tether b as pb, nb {
+      let cap_a: u64 = na / 8u64
+      let cap_b: u64 = nb / 8u64
+      geis un <= cap_a
+      geis un <= cap_b
+      let mut acc: v2f64 = v2f64_splat(0.0)
+      let mut i: u64 = 0u64
+      while i + 2u64 <= un {
+        let va: v2f64 = v2f64_make(ptr_getf64(pa, i, cap_a), ptr_getf64(pa, i + 1u64, cap_a))
+        let vb: v2f64 = v2f64_make(ptr_getf64(pb, i, cap_b), ptr_getf64(pb, i + 1u64, cap_b))
+        acc = acc + va * vb
+        i = i + 2u64
+      }
+      sum = v2f64_hsum(acc)
+      while i < un {
+        sum = sum + ptr_getf64(pa, i, cap_a) * ptr_getf64(pb, i, cap_b)
+        i = i + 1u64
+      }
+    }
+  }
+  return sum
+}
+
+// Cache-friendly row-major f32 GEMM: C[m, n] = A[m, k] * B[k, n].
+// Transposes B to row-contiguous BT[n, k] for 4-wide v4f32 SIMD inner dots.
+export fn gemm_f32(a: Handle, b: Handle, c: Handle, m: i64, n: i64, k: i64) -> i64 {
+  if m <= 0i64 || n <= 0i64 {
+    return 0i64
+  }
+  if k <= 0i64 {
+    let total_c: u64 = u64(m * n)
+    let mut zi: u64 = 0u64
+    while zi < total_c {
+      r6_setf32(c, zi, 0.0f32)
+      zi = zi + 1u64
+    }
+    return 0i64
+  }
+  let um: u64 = u64(m)
+  let un: u64 = u64(n)
+  let uk: u64 = u64(k)
+  geis um * uk * 4u64 <= r6_len(a)
+  geis uk * un * 4u64 <= r6_len(b)
+  geis um * un * 4u64 <= r6_len(c)
+
+  let bt: Handle = r6_alloc(un * uk * 4u64)
+  let mut tp: u64 = 0u64
+  while tp < uk {
+    let b_row: u64 = tp * un
+    let mut tj: u64 = 0u64
+    while tj < un {
+      r6_setf32(bt, tj * uk + tp, r6_getf32(b, b_row + tj))
+      tj = tj + 1u64
+    }
+    tp = tp + 1u64
+  }
+
+  let mut i: u64 = 0u64
+  while i < um {
+    let a_row: u64 = i * uk
+    let c_row: u64 = i * un
+    let mut j: u64 = 0u64
+    while j < un {
+      let bt_row: u64 = j * uk
+      let mut acc: v4f32 = v4f32_splat(0.0f32)
+      let mut p: u64 = 0u64
+      while p + 4u64 <= uk {
+        let va: v4f32 = v4f32_make(
+          r6_getf32(a, a_row + p),
+          r6_getf32(a, a_row + p + 1u64),
+          r6_getf32(a, a_row + p + 2u64),
+          r6_getf32(a, a_row + p + 3u64)
+        )
+        let vb: v4f32 = v4f32_make(
+          r6_getf32(bt, bt_row + p),
+          r6_getf32(bt, bt_row + p + 1u64),
+          r6_getf32(bt, bt_row + p + 2u64),
+          r6_getf32(bt, bt_row + p + 3u64)
+        )
+        acc = acc + va * vb
+        p = p + 4u64
+      }
+      let mut sum: f32 = v4f32_hsum(acc)
+      while p < uk {
+        sum = sum + r6_getf32(a, a_row + p) * r6_getf32(bt, bt_row + p)
+        p = p + 1u64
+      }
+      r6_setf32(c, c_row + j, sum)
+      j = j + 1u64
+    }
+    i = i + 1u64
+  }
+
+  r6_free(bt)
+  return 0i64
+}
+
+// Cache-friendly row-major f64 GEMM (i-p-j order) using 2-wide v2f64 SIMD + tether.
+export fn gemm_f64(a: Handle, b: Handle, c: Handle, m: i64, n: i64, k: i64) -> i64 {
+  if m <= 0i64 || n <= 0i64 {
+    return 0i64
+  }
+  let um: u64 = u64(m)
+  let un: u64 = u64(n)
+  let uk: u64 = if k > 0i64 { u64(k) } else { 0u64 }
+  tether a as pa, na {
+    tether b as pb, nb {
+      tether c as pc, nc {
+        let cap_a: u64 = na / 8u64
+        let cap_b: u64 = nb / 8u64
+        let cap_c: u64 = nc / 8u64
+        geis um * uk <= cap_a
+        geis uk * un <= cap_b
+        geis um * un <= cap_c
+
+        let total_c: u64 = um * un
+        let mut zi: u64 = 0u64
+        while zi < total_c {
+          ptr_setf64(pc, zi, cap_c, 0.0)
+          zi = zi + 1u64
+        }
+
+        let mut i: u64 = 0u64
+        while i < um {
+          let a_row: u64 = i * uk
+          let c_row: u64 = i * un
+          let mut p: u64 = 0u64
+          while p < uk {
+            let a_ip: f64 = ptr_getf64(pa, a_row + p, cap_a)
+            let va: v2f64 = v2f64_splat(a_ip)
+            let b_row: u64 = p * un
+            let mut j: u64 = 0u64
+            while j + 2u64 <= un {
+              let vb: v2f64 = v2f64_make(
+                ptr_getf64(pb, b_row + j, cap_b),
+                ptr_getf64(pb, b_row + j + 1u64, cap_b)
+              )
+              let vc: v2f64 = v2f64_make(
+                ptr_getf64(pc, c_row + j, cap_c),
+                ptr_getf64(pc, c_row + j + 1u64, cap_c)
+              )
+              let vr: v2f64 = vc + va * vb
+              ptr_setf64(pc, c_row + j, cap_c, v2f64_lo(vr))
+              ptr_setf64(pc, c_row + j + 1u64, cap_c, v2f64_hi(vr))
+              j = j + 2u64
+            }
+            while j < un {
+              let prev: f64 = ptr_getf64(pc, c_row + j, cap_c)
+              ptr_setf64(pc, c_row + j, cap_c, prev + a_ip * ptr_getf64(pb, b_row + j, cap_b))
+              j = j + 1u64
+            }
+            p = p + 1u64
+          }
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return 0i64
+}
+
+// RMSNorm: out[i] = (x[i] / sqrt(mean(x^2) + eps)) * weight[i]
+export fn rmsnorm_f64(x: Handle, weight: Handle, out: Handle, n: i64, eps: f64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let ss: f64 = dot_f64(x, x, n)
+  let mean_sq: f64 = ss / f64(n)
+  let inv_rms: f64 = 1.0 / sqrt_f64(mean_sq + eps)
+  let un: u64 = u64(n)
+  tether x as px, nx {
+    tether weight as pw, nw {
+      tether out as po, no {
+        let cap_x: u64 = nx / 8u64
+        let cap_w: u64 = nw / 8u64
+        let cap_o: u64 = no / 8u64
+        geis un <= cap_x
+        geis un <= cap_w
+        geis un <= cap_o
+        let vscale: v2f64 = v2f64_splat(inv_rms)
+        let mut i: u64 = 0u64
+        while i + 2u64 <= un {
+          let vx: v2f64 = v2f64_make(ptr_getf64(px, i, cap_x), ptr_getf64(px, i + 1u64, cap_x))
+          let vw: v2f64 = v2f64_make(ptr_getf64(pw, i, cap_w), ptr_getf64(pw, i + 1u64, cap_w))
+          let vo: v2f64 = (vx * vscale) * vw
+          ptr_setf64(po, i, cap_o, v2f64_lo(vo))
+          ptr_setf64(po, i + 1u64, cap_o, v2f64_hi(vo))
+          i = i + 2u64
+        }
+        while i < un {
+          let v: f64 = ptr_getf64(px, i, cap_x) * inv_rms * ptr_getf64(pw, i, cap_w)
+          ptr_setf64(po, i, cap_o, v)
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return 0i64
+}
+
+// Numerically stable max-shifted softmax over f64 vector.
+export fn softmax_f64(x: Handle, out: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  tether x as px, nx {
+    tether out as po, no {
+      let cap_x: u64 = nx / 8u64
+      let cap_o: u64 = no / 8u64
+      geis un <= cap_x
+      geis un <= cap_o
+
+      let mut max_v: f64 = ptr_getf64(px, 0u64, cap_x)
+      let mut i: u64 = 1u64
+      while i < un {
+        let v: f64 = ptr_getf64(px, i, cap_x)
+        if v > max_v {
+          max_v = v
+        }
+        i = i + 1u64
+      }
+
+      let mut sum: f64 = 0.0
+      i = 0u64
+      while i < un {
+        let e: f64 = exp_f64(ptr_getf64(px, i, cap_x) - max_v)
+        ptr_setf64(po, i, cap_o, e)
+        sum = sum + e
+        i = i + 1u64
+      }
+
+      let inv_sum: f64 = 1.0 / sum
+      let vinv: v2f64 = v2f64_splat(inv_sum)
+      i = 0u64
+      while i + 2u64 <= un {
+        let vo: v2f64 = v2f64_make(ptr_getf64(po, i, cap_o), ptr_getf64(po, i + 1u64, cap_o))
+        let vr: v2f64 = vo * vinv
+        ptr_setf64(po, i, cap_o, v2f64_lo(vr))
+        ptr_setf64(po, i + 1u64, cap_o, v2f64_hi(vr))
+        i = i + 2u64
+      }
+      while i < un {
+        ptr_setf64(po, i, cap_o, ptr_getf64(po, i, cap_o) * inv_sum)
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+// SiLU activation: out[i] = x[i] / (1 + exp(-x[i])), overflow-safe for large negative x.
+export fn silu_f64(x: Handle, out: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  tether x as px, nx {
+    tether out as po, no {
+      let cap_x: u64 = nx / 8u64
+      let cap_o: u64 = no / 8u64
+      geis un <= cap_x
+      geis un <= cap_o
+      let mut i: u64 = 0u64
+      while i < un {
+        let v: f64 = ptr_getf64(px, i, cap_x)
+        let y: f64 = if v >= 0.0 {
+          v / (1.0 + exp_f64(-v))
+        } else {
+          let ev: f64 = exp_f64(v)
+          (v * ev) / (1.0 + ev)
+        }
+        ptr_setf64(po, i, cap_o, y)
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+// Symmetric int8 quantized dot product for LLM inference:
+// sum_i(i8(qa[i]) * i8(qb[i])) * scale_a * scale_b
+export fn q8_dot(qa: Handle, scale_a: f64, qb: Handle, scale_b: f64, n: i64) -> f64 {
+  if n <= 0i64 {
+    return 0.0
+  }
+  let un: u64 = u64(n)
+  let mut acc: i64 = 0i64
+  tether qa as pa, na {
+    tether qb as pb, nb {
+      geis un <= na
+      geis un <= nb
+      let mut i: u64 = 0u64
+      while i < un {
+        let ba: i64 = ptr_get8(pa, i, na)
+        let sa: i64 = if ba >= 128i64 { ba - 256i64 } else { ba }
+        let bb: i64 = ptr_get8(pb, i, nb)
+        let sb: i64 = if bb >= 128i64 { bb - 256i64 } else { bb }
+        acc = acc + sa * sb
+        i = i + 1u64
+      }
+    }
+  }
+  return f64(acc) * scale_a * scale_b
+}

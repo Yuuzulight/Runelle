@@ -1,0 +1,472 @@
+// Runelle Stage-6 Stdlib: Levenshtein Edit Distance, LCS Line Diff & Unified Diff Formatter
+//
+// Features:
+// - diff_levenshtein(a, b)      Exact O(m*n) time, O(min(m,n)) space edit distance
+// - diff_similarity_bps(a, b)   Normalized similarity in basis points [0..10000]
+// - diff_lcs_lines(old, new)    Exact LCS line count over zero-copy line slices
+// - diff_line_stats(old, new)   4-field sret ABI DiffStats { common, added, deleted, changed }
+// - diff_unified(old, new, old_name, new_name, context) Standard unified diff formatter
+// - diff_patch_changes(unified) Counts +/- change lines (excluding ---/+++ headers)
+//
+// Pure Stage-6c Runelle, zero external dependencies, zero vheap leaks.
+module s6_diff
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// 4-field sret ABI line-diff summary.
+export struct DiffStats {
+  common: i64,
+  added: i64,
+  deleted: i64,
+  changed: i64,
+}
+
+fn df_min3(a: i64, b: i64, c: i64) -> i64 {
+  let m: i64 = if a < b { a } else { b }
+  return if m < c { m } else { c }
+}
+
+// Exact Levenshtein edit distance using two-row DP over tethered buffers (O(min(m,n)) space).
+export fn diff_levenshtein(a: str, b: str) -> i64 {
+  let na: u64 = r6_len(a)
+  let nb: u64 = r6_len(b)
+  if na == 0u64 { return i64(nb) }
+  if nb == 0u64 { return i64(na) }
+  let cols: u64 = nb + 1u64
+  let prev: Handle = r6_alloc(cols * 8u64)
+  let curr: Handle = r6_alloc(cols * 8u64)
+  let mut res: i64 = 0i64
+
+  tether a as pa, la {
+    tether b as pb, lb {
+      tether prev as pp, lp {
+        tether curr as pc, lc {
+          let qlen: u64 = lp / 8u64
+          let mut j: u64 = 0u64
+          while j <= nb {
+            ptr_set64(pp, j, qlen, i64(j))
+            j = j + 1u64
+          }
+          let mut i: u64 = 1u64
+          while i <= na {
+            let ca: i64 = ptr_get8(pa, i - 1u64, la)
+            ptr_set64(pc, 0u64, qlen, i64(i))
+            j = 1u64
+            while j <= nb {
+              let cb: i64 = ptr_get8(pb, j - 1u64, lb)
+              let cost: i64 = if ca == cb { 0i64 } else { 1i64 }
+              let del_c: i64 = ptr_get64(pp, j, qlen) + 1i64
+              let ins_c: i64 = ptr_get64(pc, j - 1u64, qlen) + 1i64
+              let sub_c: i64 = ptr_get64(pp, j - 1u64, qlen) + cost
+              ptr_set64(pc, j, qlen, df_min3(del_c, ins_c, sub_c))
+              j = j + 1u64
+            }
+            // Copy curr -> prev
+            j = 0u64
+            while j <= nb {
+              ptr_set64(pp, j, qlen, ptr_get64(pc, j, qlen))
+              j = j + 1u64
+            }
+            i = i + 1u64
+          }
+          res = ptr_get64(pp, nb, qlen)
+        }
+      }
+    }
+  }
+
+  r6_free(prev)
+  r6_free(curr)
+  return res
+}
+
+// Normalized similarity in basis points [0..10000] (10000 = identical).
+export fn diff_similarity_bps(a: str, b: str) -> i64 {
+  let na: i64 = i64(r6_len(a))
+  let nb: i64 = i64(r6_len(b))
+  let mx: i64 = if na > nb { na } else { nb }
+  if mx == 0i64 { return 10000i64 }
+  let dist: i64 = diff_levenshtein(a, b)
+  if dist >= mx { return 0i64 }
+  return ((mx - dist) * 10000i64) / mx
+}
+
+// Growable byte buffer (header: [0]=len, [1]=cap, [2]=data_handle)
+fn df_buf_new(init_cap: u64) -> Handle {
+  let cap: u64 = if init_cap < 64u64 { 64u64 } else { init_cap }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(cap)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, i64(cap))
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return hdr
+}
+
+fn df_buf_ensure(hdr: Handle, extra: u64) -> i64 {
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let cur_cap: u64 = u64(r6_get64(hdr, 1u64))
+  let need: u64 = cur_len + extra
+  if need <= cur_cap { return 0i64 }
+  let mut nc: u64 = cur_cap
+  while nc < need { nc = nc * 2u64 }
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  let nd: Handle = r6_realloc(data, nc)
+  r6_set64(hdr, 1u64, i64(nc))
+  r6_set64(hdr, 2u64, i64(u64(nd)))
+  return 0i64
+}
+
+fn df_buf_push_b(hdr: Handle, b: i64) -> i64 {
+  df_buf_ensure(hdr, 1u64)
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  r6_set8(data, cur_len, b)
+  r6_set64(hdr, 0u64, i64(cur_len + 1u64))
+  return 0i64
+}
+
+fn df_buf_push_slice(hdr: Handle, src: Handle, s: u64, len: u64) -> i64 {
+  if len == 0u64 { return 0i64 }
+  df_buf_ensure(hdr, len)
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  tether src as sp, sn {
+    tether data as dp, dn {
+      let mut i: u64 = 0u64
+      while i < len {
+        ptr_set8(dp, cur_len + i, dn, ptr_get8(sp, s + i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  r6_set64(hdr, 0u64, i64(cur_len + len))
+  return 0i64
+}
+
+fn df_buf_push_i64(hdr: Handle, v: i64) -> i64 {
+  if v == 0i64 {
+    df_buf_push_b(hdr, 48i64)
+    return 0i64
+  }
+  let mut x: i64 = v
+  if x < 0i64 {
+    df_buf_push_b(hdr, 45i64)
+    x = -x
+  }
+  let tmp: Handle = r6_alloc(24u64)
+  let mut n: u64 = 0u64
+  while x > 0i64 {
+    r6_set8(tmp, n, 48i64 + (x % 10i64))
+    x = x / 10i64
+    n = n + 1u64
+  }
+  let mut i: u64 = 0u64
+  while i < n {
+    df_buf_push_b(hdr, r6_get8(tmp, n - 1u64 - i))
+    i = i + 1u64
+  }
+  r6_free(tmp)
+  return 0i64
+}
+
+fn df_buf_finish(hdr: Handle) -> String {
+  let cur_len: u64 = u64(r6_get64(hdr, 0u64))
+  let data: Handle = Handle(u64(r6_get64(hdr, 2u64)))
+  let out: Handle = r6_alloc(cur_len)
+  if cur_len > 0u64 {
+    tether data as dp, dn {
+      tether out as op, on {
+        let mut i: u64 = 0u64
+        while i < cur_len {
+          ptr_set8(op, i, on, ptr_get8(dp, i, dn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  r6_free(data)
+  r6_free(hdr)
+  return out
+}
+
+// Splits text into zero-copy line descriptors:
+// Returns Handle storing [0]=count, followed by pairs (start, len) at [1 + i*2], [2 + i*2].
+fn df_split_lines(src: str) -> Handle {
+  let n: u64 = r6_len(src)
+  if n == 0u64 {
+    let h0: Handle = r6_alloc(8u64)
+    r6_set64(h0, 0u64, 0i64)
+    return h0
+  }
+  // Count lines first
+  let mut cnt: u64 = 0u64
+  tether src as p, ln {
+    let mut i: u64 = 0u64
+    while i < ln {
+      cnt = cnt + 1u64
+      while i < ln && ptr_get8(p, i, ln) != 10i64 { i = i + 1u64 }
+      if i < ln { i = i + 1u64 }
+    }
+  }
+  let tab: Handle = r6_alloc((1u64 + cnt * 2u64) * 8u64)
+  r6_set64(tab, 0u64, i64(cnt))
+  tether src as p, ln {
+    let mut pos: u64 = 0u64
+    let mut idx: u64 = 0u64
+    while pos < ln {
+      let ls: u64 = pos
+      while pos < ln && ptr_get8(p, pos, ln) != 10i64 { pos = pos + 1u64 }
+      let mut le: u64 = pos
+      if le > ls && ptr_get8(p, le - 1u64, ln) == 13i64 { le = le - 1u64 }
+      r6_set64(tab, 1u64 + idx * 2u64, i64(ls))
+      r6_set64(tab, 2u64 + idx * 2u64, i64(le - ls))
+      idx = idx + 1u64
+      if pos < ln { pos = pos + 1u64 }
+    }
+  }
+  return tab
+}
+
+fn df_lines_eq(a: str, la: Handle, ia: u64, b: str, lb: Handle, ib: u64) -> i64 {
+  let len_a: u64 = u64(r6_get64(la, 2u64 + ia * 2u64))
+  let len_b: u64 = u64(r6_get64(lb, 2u64 + ib * 2u64))
+  if len_a != len_b { return 0i64 }
+  if len_a == 0u64 { return 1i64 }
+  let sa: u64 = u64(r6_get64(la, 1u64 + ia * 2u64))
+  let sb: u64 = u64(r6_get64(lb, 1u64 + ib * 2u64))
+  let mut eq: i64 = 1i64
+  tether a as pa, na {
+    tether b as pb, nb {
+      let mut k: u64 = 0u64
+      while k < len_a {
+        if ptr_get8(pa, sa + k, na) != ptr_get8(pb, sb + k, nb) {
+          eq = 0i64
+          break
+        }
+        k = k + 1u64
+      }
+    }
+  }
+  return eq
+}
+
+// Builds suffix LCS DP table of size (na+1) * (nb+1) i64s.
+fn df_build_lcs_dp(a: str, la: Handle, b: str, lb: Handle) -> Handle {
+  let na: u64 = u64(r6_get64(la, 0u64))
+  let nb: u64 = u64(r6_get64(lb, 0u64))
+  let cols: u64 = nb + 1u64
+  let dp: Handle = r6_alloc((na + 1u64) * cols * 8u64)
+  if na == 0u64 || nb == 0u64 { return dp }
+  let mut i: u64 = na
+  while i > 0u64 {
+    i = i - 1u64
+    let mut j: u64 = nb
+    while j > 0u64 {
+      j = j - 1u64
+      let v: i64 = if df_lines_eq(a, la, i, b, lb, j) != 0i64 {
+        r6_get64(dp, (i + 1u64) * cols + (j + 1u64)) + 1i64
+      } else {
+        let down: i64 = r6_get64(dp, (i + 1u64) * cols + j)
+        let right: i64 = r6_get64(dp, i * cols + (j + 1u64))
+        if down >= right { down } else { right }
+      }
+      r6_set64(dp, i * cols + j, v)
+    }
+  }
+  return dp
+}
+
+export fn diff_lcs_lines(old_text: str, new_text: str) -> i64 {
+  let la: Handle = df_split_lines(old_text)
+  let lb: Handle = df_split_lines(new_text)
+  let dp: Handle = df_build_lcs_dp(old_text, la, new_text, lb)
+  let ans: i64 = r6_get64(dp, 0u64)
+  r6_free(dp)
+  r6_free(la)
+  r6_free(lb)
+  return ans
+}
+
+export fn diff_line_stats(old_text: str, new_text: str) -> DiffStats {
+  let la: Handle = df_split_lines(old_text)
+  let lb: Handle = df_split_lines(new_text)
+  let na: i64 = r6_get64(la, 0u64)
+  let nb: i64 = r6_get64(lb, 0u64)
+  let dp: Handle = df_build_lcs_dp(old_text, la, new_text, lb)
+  let lcs: i64 = r6_get64(dp, 0u64)
+  r6_free(dp)
+  r6_free(la)
+  r6_free(lb)
+  let del_n: i64 = na - lcs
+  let add_n: i64 = nb - lcs
+  let chg: i64 = if del_n != 0i64 || add_n != 0i64 { 1i64 } else { 0i64 }
+  return DiffStats { common: lcs, added: add_n, deleted: del_n, changed: chg }
+}
+
+// Formats standard unified diff with configurable surrounding context lines.
+// Returns empty string "" when old_text and new_text have identical lines.
+export fn diff_unified(old_text: str, new_text: str, old_name: str, new_name: str, context: i64) -> String {
+  let ctx: u64 = if context < 0i64 { 3u64 } else { u64(context) }
+  let la: Handle = df_split_lines(old_text)
+  let lb: Handle = df_split_lines(new_text)
+  let na: u64 = u64(r6_get64(la, 0u64))
+  let nb: u64 = u64(r6_get64(lb, 0u64))
+  let dp: Handle = df_build_lcs_dp(old_text, la, new_text, lb)
+  let lcs: u64 = u64(r6_get64(dp, 0u64))
+
+  if lcs == na && lcs == nb {
+    r6_free(dp)
+    r6_free(la)
+    r6_free(lb)
+    return r6_alloc(0u64)
+  }
+
+  // Forward-backtrack optimal edit script: each op is 3 i64s: [kind (0=eq,1=del,2=ins), old_idx, new_idx]
+  let max_ops: u64 = na + nb + 1u64
+  let ops: Handle = r6_alloc(max_ops * 24u64)
+  let cols: u64 = nb + 1u64
+  let mut n_ops: u64 = 0u64
+  let mut i: u64 = 0u64
+  let mut j: u64 = 0u64
+  while i < na || j < nb {
+    if i < na && j < nb && df_lines_eq(old_text, la, i, new_text, lb, j) != 0i64 {
+      r6_set64(ops, n_ops * 3u64, 0i64)
+      r6_set64(ops, n_ops * 3u64 + 1u64, i64(i))
+      r6_set64(ops, n_ops * 3u64 + 2u64, i64(j))
+      n_ops = n_ops + 1u64
+      i = i + 1u64
+      j = j + 1u64
+    } else if j < nb && (i >= na || r6_get64(dp, i * cols + (j + 1u64)) > r6_get64(dp, (i + 1u64) * cols + j)) {
+      r6_set64(ops, n_ops * 3u64, 2i64)
+      r6_set64(ops, n_ops * 3u64 + 1u64, i64(i))
+      r6_set64(ops, n_ops * 3u64 + 2u64, i64(j))
+      n_ops = n_ops + 1u64
+      j = j + 1u64
+    } else {
+      r6_set64(ops, n_ops * 3u64, 1i64)
+      r6_set64(ops, n_ops * 3u64 + 1u64, i64(i))
+      r6_set64(ops, n_ops * 3u64 + 2u64, i64(j))
+      n_ops = n_ops + 1u64
+      i = i + 1u64
+    }
+  }
+  r6_free(dp)
+
+  let out: Handle = df_buf_new(r6_len(old_text) + r6_len(new_text) + 128u64)
+  // Header: --- <old_name>\n+++ <new_name>\n
+  df_buf_push_b(out, 45i64) df_buf_push_b(out, 45i64) df_buf_push_b(out, 45i64) df_buf_push_b(out, 32i64)
+  df_buf_push_slice(out, old_name, 0u64, r6_len(old_name))
+  df_buf_push_b(out, 10i64)
+  df_buf_push_b(out, 43i64) df_buf_push_b(out, 43i64) df_buf_push_b(out, 43i64) df_buf_push_b(out, 32i64)
+  df_buf_push_slice(out, new_name, 0u64, r6_len(new_name))
+  df_buf_push_b(out, 10i64)
+
+  // Partition edit script into unified hunks with merged context windows
+  let mut k: u64 = 0u64
+  while k < n_ops {
+    // Advance to next change op
+    while k < n_ops && r6_get64(ops, k * 3u64) == 0i64 { k = k + 1u64 }
+    if k >= n_ops { break }
+    let h_start: u64 = if k > ctx { k - ctx } else { 0u64 }
+    let mut last_chg: u64 = k
+    let mut scan: u64 = k + 1u64
+    while scan < n_ops {
+      if r6_get64(ops, scan * 3u64) != 0i64 {
+        if scan - last_chg <= ctx * 2u64 + 1u64 {
+          last_chg = scan
+        } else {
+          break
+        }
+      }
+      scan = scan + 1u64
+    }
+    let h_end: u64 = if last_chg + 1u64 + ctx < n_ops { last_chg + 1u64 + ctx } else { n_ops }
+
+    let mut old_cnt: i64 = 0i64
+    let mut new_cnt: i64 = 0i64
+    let mut p: u64 = h_start
+    while p < h_end {
+      let kind: i64 = r6_get64(ops, p * 3u64)
+      if kind == 0i64 { old_cnt = old_cnt + 1i64 new_cnt = new_cnt + 1i64 }
+      else if kind == 1i64 { old_cnt = old_cnt + 1i64 }
+      else { new_cnt = new_cnt + 1i64 }
+      p = p + 1u64
+    }
+    let first_oi: i64 = r6_get64(ops, h_start * 3u64 + 1u64)
+    let first_ni: i64 = r6_get64(ops, h_start * 3u64 + 2u64)
+    let old_start: i64 = if old_cnt == 0i64 { first_oi } else { first_oi + 1i64 }
+    let new_start: i64 = if new_cnt == 0i64 { first_ni } else { first_ni + 1i64 }
+
+    // @@ -old_start,old_cnt +new_start,new_cnt @@\n
+    df_buf_push_b(out, 64i64) df_buf_push_b(out, 64i64) df_buf_push_b(out, 32i64) df_buf_push_b(out, 45i64)
+    df_buf_push_i64(out, old_start) df_buf_push_b(out, 44i64) df_buf_push_i64(out, old_cnt)
+    df_buf_push_b(out, 32i64) df_buf_push_b(out, 43i64)
+    df_buf_push_i64(out, new_start) df_buf_push_b(out, 44i64) df_buf_push_i64(out, new_cnt)
+    df_buf_push_b(out, 32i64) df_buf_push_b(out, 64i64) df_buf_push_b(out, 64i64) df_buf_push_b(out, 10i64)
+
+    p = h_start
+    while p < h_end {
+      let kind: i64 = r6_get64(ops, p * 3u64)
+      let oi: u64 = u64(r6_get64(ops, p * 3u64 + 1u64))
+      let ni: u64 = u64(r6_get64(ops, p * 3u64 + 2u64))
+      if kind == 0i64 {
+        df_buf_push_b(out, 32i64)
+        let ls: u64 = u64(r6_get64(la, 1u64 + oi * 2u64))
+        let ll: u64 = u64(r6_get64(la, 2u64 + oi * 2u64))
+        df_buf_push_slice(out, old_text, ls, ll)
+        df_buf_push_b(out, 10i64)
+      } else if kind == 1i64 {
+        df_buf_push_b(out, 45i64)
+        let ls: u64 = u64(r6_get64(la, 1u64 + oi * 2u64))
+        let ll: u64 = u64(r6_get64(la, 2u64 + oi * 2u64))
+        df_buf_push_slice(out, old_text, ls, ll)
+        df_buf_push_b(out, 10i64)
+      } else {
+        df_buf_push_b(out, 43i64)
+        let ls: u64 = u64(r6_get64(lb, 1u64 + ni * 2u64))
+        let ll: u64 = u64(r6_get64(lb, 2u64 + ni * 2u64))
+        df_buf_push_slice(out, new_text, ls, ll)
+        df_buf_push_b(out, 10i64)
+      }
+      p = p + 1u64
+    }
+    k = h_end
+  }
+
+  r6_free(ops)
+  r6_free(la)
+  r6_free(lb)
+  return df_buf_finish(out)
+}
+
+// Counts '+' and '-' change lines in a unified diff (excluding '---' and '+++' file headers).
+export fn diff_patch_changes(unified: str) -> i64 {
+  let mut cnt: i64 = 0i64
+  tether unified as p, n {
+    let mut i: u64 = 0u64
+    while i < n {
+      let ls: u64 = i
+      while i < n && ptr_get8(p, i, n) != 10i64 { i = i + 1u64 }
+      let len: u64 = i - ls
+      if len >= 1u64 {
+        let c0: i64 = ptr_get8(p, ls, n)
+        if c0 == 43i64 {
+          let is_hdr: i64 = if len >= 3u64 && ptr_get8(p, ls + 1u64, n) == 43i64 && ptr_get8(p, ls + 2u64, n) == 43i64 { 1i64 } else { 0i64 }
+          if is_hdr == 0i64 { cnt = cnt + 1i64 }
+        } else if c0 == 45i64 {
+          let is_hdr: i64 = if len >= 3u64 && ptr_get8(p, ls + 1u64, n) == 45i64 && ptr_get8(p, ls + 2u64, n) == 45i64 { 1i64 } else { 0i64 }
+          if is_hdr == 0i64 { cnt = cnt + 1i64 }
+        }
+      }
+      if i < n { i = i + 1u64 }
+    }
+  }
+  return cnt
+}

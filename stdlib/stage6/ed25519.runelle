@@ -1,0 +1,1163 @@
+// Runelle Stage-6 Standard Library: Official RFC 8032 Ed25519 Digital Signatures
+// Pure Stage-6c self-contained implementation:
+//   - Internal FIPS 180-4 SHA-512 (zero external module dependencies)
+//   - Overflow-free 16x16-bit unsigned radix-2^16 arithmetic over GF(2^255 - 19)
+//   - Complete extended Twisted Edwards point arithmetic (X:Y:Z:T)
+//   - Constant-time 4x64-bit scalar arithmetic mod group order L
+//   - RFC 8032 strict canonical y < p and S < L verification checks
+module s6_ed25519
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+
+// Group order L = 2^252 + 27742317777372353535851937790883648493 in 4 LE u64 words
+const ED_L0: u64 = 0x5812631a5cf5d3edu64
+const ED_L1: u64 = 0x14def9dea2f79cd6u64
+const ED_L2: u64 = 0x0000000000000000u64
+const ED_L3: u64 = 0x1000000000000000u64
+
+// ============================================================================
+// 1. Internal FIPS 180-4 SHA-512 (3-slice streaming for Ed25519)
+// ============================================================================
+
+fn ed_rotr64(x: u64, n: u64) -> u64 {
+  return (x >> n) | (x << (64u64 - n))
+}
+
+fn ed_load_be64(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap))
+  let b4: u64 = u64(ptr_get8(p, off + 4u64, cap))
+  let b5: u64 = u64(ptr_get8(p, off + 5u64, cap))
+  let b6: u64 = u64(ptr_get8(p, off + 6u64, cap))
+  let b7: u64 = u64(ptr_get8(p, off + 7u64, cap))
+  return (b0 << 56u64) | (b1 << 48u64) | (b2 << 40u64) | (b3 << 32u64) | (b4 << 24u64) | (b5 << 16u64) | (b6 << 8u64) | b7
+}
+
+fn ed_store_be64(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64((v >> 56u64) & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 48u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 40u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64((v >> 32u64) & 0xFFu64))
+  ptr_set8(p, off + 4u64, cap, i64((v >> 24u64) & 0xFFu64))
+  ptr_set8(p, off + 5u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 6u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 7u64, cap, i64(v & 0xFFu64))
+  return 0i64
+}
+
+fn ed_load_le64(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap))
+  let b4: u64 = u64(ptr_get8(p, off + 4u64, cap))
+  let b5: u64 = u64(ptr_get8(p, off + 5u64, cap))
+  let b6: u64 = u64(ptr_get8(p, off + 6u64, cap))
+  let b7: u64 = u64(ptr_get8(p, off + 7u64, cap))
+  return b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+}
+
+fn ed_store_le64(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64(v & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64((v >> 24u64) & 0xFFu64))
+  ptr_set8(p, off + 4u64, cap, i64((v >> 32u64) & 0xFFu64))
+  ptr_set8(p, off + 5u64, cap, i64((v >> 40u64) & 0xFFu64))
+  ptr_set8(p, off + 6u64, cap, i64((v >> 48u64) & 0xFFu64))
+  ptr_set8(p, off + 7u64, cap, i64((v >> 56u64) & 0xFFu64))
+  return 0i64
+}
+
+fn ed_sha512_init_k(kp: u64) -> i64 {
+  ptr_set64(kp, 0u64, 80u64, i64(0x428a2f98d728ae22u64))
+  ptr_set64(kp, 1u64, 80u64, i64(0x7137449123ef65cdu64))
+  ptr_set64(kp, 2u64, 80u64, i64(0xb5c0fbcfec4d3b2fu64))
+  ptr_set64(kp, 3u64, 80u64, i64(0xe9b5dba58189dbbcu64))
+  ptr_set64(kp, 4u64, 80u64, i64(0x3956c25bf348b538u64))
+  ptr_set64(kp, 5u64, 80u64, i64(0x59f111f1b605d019u64))
+  ptr_set64(kp, 6u64, 80u64, i64(0x923f82a4af194f9bu64))
+  ptr_set64(kp, 7u64, 80u64, i64(0xab1c5ed5da6d8118u64))
+  ptr_set64(kp, 8u64, 80u64, i64(0xd807aa98a3030242u64))
+  ptr_set64(kp, 9u64, 80u64, i64(0x12835b0145706fbeu64))
+  ptr_set64(kp, 10u64, 80u64, i64(0x243185be4ee4b28cu64))
+  ptr_set64(kp, 11u64, 80u64, i64(0x550c7dc3d5ffb4e2u64))
+  ptr_set64(kp, 12u64, 80u64, i64(0x72be5d74f27b896fu64))
+  ptr_set64(kp, 13u64, 80u64, i64(0x80deb1fe3b1696b1u64))
+  ptr_set64(kp, 14u64, 80u64, i64(0x9bdc06a725c71235u64))
+  ptr_set64(kp, 15u64, 80u64, i64(0xc19bf174cf692694u64))
+  ptr_set64(kp, 16u64, 80u64, i64(0xe49b69c19ef14ad2u64))
+  ptr_set64(kp, 17u64, 80u64, i64(0xefbe4786384f25e3u64))
+  ptr_set64(kp, 18u64, 80u64, i64(0x0fc19dc68b8cd5b5u64))
+  ptr_set64(kp, 19u64, 80u64, i64(0x240ca1cc77ac9c65u64))
+  ptr_set64(kp, 20u64, 80u64, i64(0x2de92c6f592b0275u64))
+  ptr_set64(kp, 21u64, 80u64, i64(0x4a7484aa6ea6e483u64))
+  ptr_set64(kp, 22u64, 80u64, i64(0x5cb0a9dcbd41fbd4u64))
+  ptr_set64(kp, 23u64, 80u64, i64(0x76f988da831153b5u64))
+  ptr_set64(kp, 24u64, 80u64, i64(0x983e5152ee66dfabu64))
+  ptr_set64(kp, 25u64, 80u64, i64(0xa831c66d2db43210u64))
+  ptr_set64(kp, 26u64, 80u64, i64(0xb00327c898fb213fu64))
+  ptr_set64(kp, 27u64, 80u64, i64(0xbf597fc7beef0ee4u64))
+  ptr_set64(kp, 28u64, 80u64, i64(0xc6e00bf33da88fc2u64))
+  ptr_set64(kp, 29u64, 80u64, i64(0xd5a79147930aa725u64))
+  ptr_set64(kp, 30u64, 80u64, i64(0x06ca6351e003826fu64))
+  ptr_set64(kp, 31u64, 80u64, i64(0x142929670a0e6e70u64))
+  ptr_set64(kp, 32u64, 80u64, i64(0x27b70a8546d22ffcu64))
+  ptr_set64(kp, 33u64, 80u64, i64(0x2e1b21385c26c926u64))
+  ptr_set64(kp, 34u64, 80u64, i64(0x4d2c6dfc5ac42aedu64))
+  ptr_set64(kp, 35u64, 80u64, i64(0x53380d139d95b3dfu64))
+  ptr_set64(kp, 36u64, 80u64, i64(0x650a73548baf63deu64))
+  ptr_set64(kp, 37u64, 80u64, i64(0x766a0abb3c77b2a8u64))
+  ptr_set64(kp, 38u64, 80u64, i64(0x81c2c92e47edaee6u64))
+  ptr_set64(kp, 39u64, 80u64, i64(0x92722c851482353bu64))
+  ptr_set64(kp, 40u64, 80u64, i64(0xa2bfe8a14cf10364u64))
+  ptr_set64(kp, 41u64, 80u64, i64(0xa81a664bbc423001u64))
+  ptr_set64(kp, 42u64, 80u64, i64(0xc24b8b70d0f89791u64))
+  ptr_set64(kp, 43u64, 80u64, i64(0xc76c51a30654be30u64))
+  ptr_set64(kp, 44u64, 80u64, i64(0xd192e819d6ef5218u64))
+  ptr_set64(kp, 45u64, 80u64, i64(0xd69906245565a910u64))
+  ptr_set64(kp, 46u64, 80u64, i64(0xf40e35855771202au64))
+  ptr_set64(kp, 47u64, 80u64, i64(0x106aa07032bbd1b8u64))
+  ptr_set64(kp, 48u64, 80u64, i64(0x19a4c116b8d2d0c8u64))
+  ptr_set64(kp, 49u64, 80u64, i64(0x1e376c085141ab53u64))
+  ptr_set64(kp, 50u64, 80u64, i64(0x2748774cdf8eeb99u64))
+  ptr_set64(kp, 51u64, 80u64, i64(0x34b0bcb5e19b48a8u64))
+  ptr_set64(kp, 52u64, 80u64, i64(0x391c0cb3c5c95a63u64))
+  ptr_set64(kp, 53u64, 80u64, i64(0x4ed8aa4ae3418acbu64))
+  ptr_set64(kp, 54u64, 80u64, i64(0x5b9cca4f7763e373u64))
+  ptr_set64(kp, 55u64, 80u64, i64(0x682e6ff3d6b2b8a3u64))
+  ptr_set64(kp, 56u64, 80u64, i64(0x748f82ee5defb2fcu64))
+  ptr_set64(kp, 57u64, 80u64, i64(0x78a5636f43172f60u64))
+  ptr_set64(kp, 58u64, 80u64, i64(0x84c87814a1f0ab72u64))
+  ptr_set64(kp, 59u64, 80u64, i64(0x8cc702081a6439ecu64))
+  ptr_set64(kp, 60u64, 80u64, i64(0x90befffa23631e28u64))
+  ptr_set64(kp, 61u64, 80u64, i64(0xa4506cebde82bde9u64))
+  ptr_set64(kp, 62u64, 80u64, i64(0xbef9a3f7b2c67915u64))
+  ptr_set64(kp, 63u64, 80u64, i64(0xc67178f2e372532bu64))
+  ptr_set64(kp, 64u64, 80u64, i64(0xca273eceea26619cu64))
+  ptr_set64(kp, 65u64, 80u64, i64(0xd186b8c721c0c207u64))
+  ptr_set64(kp, 66u64, 80u64, i64(0xeada7dd6cde0eb1eu64))
+  ptr_set64(kp, 67u64, 80u64, i64(0xf57d4f7fee6ed178u64))
+  ptr_set64(kp, 68u64, 80u64, i64(0x06f067aa72176fbau64))
+  ptr_set64(kp, 69u64, 80u64, i64(0x0a637dc5a2c898a6u64))
+  ptr_set64(kp, 70u64, 80u64, i64(0x113f9804bef90daeu64))
+  ptr_set64(kp, 71u64, 80u64, i64(0x1b710b35131c471bu64))
+  ptr_set64(kp, 72u64, 80u64, i64(0x28db77f523047d84u64))
+  ptr_set64(kp, 73u64, 80u64, i64(0x32caab7b40c72493u64))
+  ptr_set64(kp, 74u64, 80u64, i64(0x3c9ebe0a15c9bebcu64))
+  ptr_set64(kp, 75u64, 80u64, i64(0x431d67c49c100d4cu64))
+  ptr_set64(kp, 76u64, 80u64, i64(0x4cc5d4becb3e42b6u64))
+  ptr_set64(kp, 77u64, 80u64, i64(0x597f299cfc657e2au64))
+  ptr_set64(kp, 78u64, 80u64, i64(0x5fcb6fab3ad6faecu64))
+  ptr_set64(kp, 79u64, 80u64, i64(0x6c44198c4a475817u64))
+  return 0i64
+}
+
+fn ed_sha512_compress(hp: u64, kp: u64, wp: u64, bp: u64, boff: u64, bcap: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(wp, i, 80u64, i64(ed_load_be64(bp, boff + i * 8u64, bcap)))
+    i = i + 1u64
+  }
+  while i < 80u64 {
+    let w15: u64 = u64(ptr_get64(wp, i - 15u64, 80u64))
+    let w2: u64 = u64(ptr_get64(wp, i - 2u64, 80u64))
+    let w16: u64 = u64(ptr_get64(wp, i - 16u64, 80u64))
+    let w7: u64 = u64(ptr_get64(wp, i - 7u64, 80u64))
+    let s0: u64 = ed_rotr64(w15, 1u64) ^ ed_rotr64(w15, 8u64) ^ (w15 >> 7u64)
+    let s1: u64 = ed_rotr64(w2, 19u64) ^ ed_rotr64(w2, 61u64) ^ (w2 >> 6u64)
+    ptr_set64(wp, i, 80u64, i64(w16 + s0 + w7 + s1))
+    i = i + 1u64
+  }
+
+  let mut a: u64 = u64(ptr_get64(hp, 0u64, 8u64))
+  let mut b: u64 = u64(ptr_get64(hp, 1u64, 8u64))
+  let mut c: u64 = u64(ptr_get64(hp, 2u64, 8u64))
+  let mut d: u64 = u64(ptr_get64(hp, 3u64, 8u64))
+  let mut e: u64 = u64(ptr_get64(hp, 4u64, 8u64))
+  let mut f: u64 = u64(ptr_get64(hp, 5u64, 8u64))
+  let mut g: u64 = u64(ptr_get64(hp, 6u64, 8u64))
+  let mut h: u64 = u64(ptr_get64(hp, 7u64, 8u64))
+
+  i = 0u64
+  while i < 80u64 {
+    let big_s1: u64 = ed_rotr64(e, 14u64) ^ ed_rotr64(e, 18u64) ^ ed_rotr64(e, 41u64)
+    let ch: u64 = (e & f) ^ ((e ^ 0xFFFFFFFFFFFFFFFFu64) & g)
+    let temp1: u64 = h + big_s1 + ch + u64(ptr_get64(kp, i, 80u64)) + u64(ptr_get64(wp, i, 80u64))
+    let big_s0: u64 = ed_rotr64(a, 28u64) ^ ed_rotr64(a, 34u64) ^ ed_rotr64(a, 39u64)
+    let maj: u64 = (a & b) ^ (a & c) ^ (b & c)
+    let temp2: u64 = big_s0 + maj
+    h = g
+    g = f
+    f = e
+    e = d + temp1
+    d = c
+    c = b
+    b = a
+    a = temp1 + temp2
+    i = i + 1u64
+  }
+
+  ptr_set64(hp, 0u64, 8u64, i64(u64(ptr_get64(hp, 0u64, 8u64)) + a))
+  ptr_set64(hp, 1u64, 8u64, i64(u64(ptr_get64(hp, 1u64, 8u64)) + b))
+  ptr_set64(hp, 2u64, 8u64, i64(u64(ptr_get64(hp, 2u64, 8u64)) + c))
+  ptr_set64(hp, 3u64, 8u64, i64(u64(ptr_get64(hp, 3u64, 8u64)) + d))
+  ptr_set64(hp, 4u64, 8u64, i64(u64(ptr_get64(hp, 4u64, 8u64)) + e))
+  ptr_set64(hp, 5u64, 8u64, i64(u64(ptr_get64(hp, 5u64, 8u64)) + f))
+  ptr_set64(hp, 6u64, 8u64, i64(u64(ptr_get64(hp, 6u64, 8u64)) + g))
+  ptr_set64(hp, 7u64, 8u64, i64(u64(ptr_get64(hp, 7u64, 8u64)) + h))
+  return 0i64
+}
+
+fn ed_sha512_feed(hp: u64, kp: u64, wp: u64, blk: u64, blen_in: u64, p: u64, cap: u64, n: u64) -> u64 {
+  let mut blen: u64 = blen_in
+  let mut off: u64 = 0u64
+  if blen > 0u64 {
+    while off < n && blen < 128u64 {
+      ptr_set8(blk, blen, 128u64, ptr_get8(p, off, cap))
+      blen = blen + 1u64
+      off = off + 1u64
+    }
+    if blen == 128u64 {
+      ed_sha512_compress(hp, kp, wp, blk, 0u64, 128u64)
+      blen = 0u64
+    }
+  }
+  while off + 128u64 <= n {
+    ed_sha512_compress(hp, kp, wp, p, off, cap)
+    off = off + 128u64
+  }
+  while off < n {
+    ptr_set8(blk, blen, 128u64, ptr_get8(p, off, cap))
+    blen = blen + 1u64
+    off = off + 1u64
+  }
+  return blen
+}
+
+fn ed_sha512_parts(p1: u64, c1: u64, n1: u64, p2: u64, c2: u64, n2: u64, p3: u64, c3: u64, n3: u64, out64: u64) -> i64 {
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(640u64)
+  let wp: u64 = r6_region_alloc_u64(640u64)
+  let hp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(128u64)
+  ed_sha512_init_k(kp)
+  ptr_set64(hp, 0u64, 8u64, i64(0x6a09e667f3bcc908u64))
+  ptr_set64(hp, 1u64, 8u64, i64(0xbb67ae8584caa73bu64))
+  ptr_set64(hp, 2u64, 8u64, i64(0x3c6ef372fe94f82bu64))
+  ptr_set64(hp, 3u64, 8u64, i64(0xa54ff53a5f1d36f1u64))
+  ptr_set64(hp, 4u64, 8u64, i64(0x510e527fade682d1u64))
+  ptr_set64(hp, 5u64, 8u64, i64(0x9b05688c2b3e6c1fu64))
+  ptr_set64(hp, 6u64, 8u64, i64(0x1f83d9abfb41bd6bu64))
+  ptr_set64(hp, 7u64, 8u64, i64(0x5be0cd19137e2179u64))
+
+  let mut blen: u64 = 0u64
+  if n1 > 0u64 { blen = ed_sha512_feed(hp, kp, wp, blk, blen, p1, c1, n1) }
+  if n2 > 0u64 { blen = ed_sha512_feed(hp, kp, wp, blk, blen, p2, c2, n2) }
+  if n3 > 0u64 { blen = ed_sha512_feed(hp, kp, wp, blk, blen, p3, c3, n3) }
+
+  let total_bytes: u64 = n1 + n2 + n3
+  ptr_set8(blk, blen, 128u64, 0x80i64)
+  blen = blen + 1u64
+  if blen > 112u64 {
+    while blen < 128u64 {
+      ptr_set8(blk, blen, 128u64, 0i64)
+      blen = blen + 1u64
+    }
+    ed_sha512_compress(hp, kp, wp, blk, 0u64, 128u64)
+    blen = 0u64
+  }
+  while blen < 112u64 {
+    ptr_set8(blk, blen, 128u64, 0i64)
+    blen = blen + 1u64
+  }
+  ed_store_be64(blk, 112u64, 128u64, total_bytes >> 61u64)
+  ed_store_be64(blk, 120u64, 128u64, total_bytes << 3u64)
+  ed_sha512_compress(hp, kp, wp, blk, 0u64, 128u64)
+
+  let mut wi: u64 = 0u64
+  while wi < 8u64 {
+    ed_store_be64(out64, wi * 8u64, 64u64, u64(ptr_get64(hp, wi, 8u64)))
+    wi = wi + 1u64
+  }
+  r6_region_exit(mark)
+  return 0i64
+}
+
+// ============================================================================
+// 2. Field Arithmetic over GF(2^255 - 19) using 16 unsigned 16-bit limbs
+// ============================================================================
+
+fn ed_fe_zero(a: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(a, i, 16u64, 0i64)
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn ed_fe_one(a: u64) -> i64 {
+  ed_fe_zero(a)
+  ptr_set64(a, 0u64, 16u64, 1i64)
+  return 0i64
+}
+
+fn ed_fe_copy(dst: u64, src: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(dst, i, 16u64, ptr_get64(src, i, 16u64))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn ed_fe_cmov(dst: u64, src: u64, cond: u64) -> i64 {
+  let mask: u64 = cond * 0xFFFFFFFFFFFFFFFFu64
+  let nmask: u64 = mask ^ 0xFFFFFFFFFFFFFFFFu64
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let dv: u64 = u64(ptr_get64(dst, i, 16u64))
+    let sv: u64 = u64(ptr_get64(src, i, 16u64))
+    ptr_set64(dst, i, 16u64, i64((dv & nmask) | (sv & mask)))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn ed_fe_carry(a: u64) -> i64 {
+  let mut pass: u64 = 0u64
+  while pass < 2u64 {
+    let mut i: u64 = 0u64
+    while i < 15u64 {
+      let v: u64 = u64(ptr_get64(a, i, 16u64))
+      let c: u64 = v >> 16u64
+      ptr_set64(a, i, 16u64, i64(v & 0xFFFFu64))
+      ptr_set64(a, i + 1u64, 16u64, i64(u64(ptr_get64(a, i + 1u64, 16u64)) + c))
+      i = i + 1u64
+    }
+    let top: u64 = u64(ptr_get64(a, 15u64, 16u64))
+    let ctop: u64 = top >> 16u64
+    ptr_set64(a, 15u64, 16u64, i64(top & 0xFFFFu64))
+    ptr_set64(a, 0u64, 16u64, i64(u64(ptr_get64(a, 0u64, 16u64)) + ctop * 38u64))
+    pass = pass + 1u64
+  }
+  // Final short carry ripple from a[0]
+  let mut i: u64 = 0u64
+  while i < 15u64 {
+    let v: u64 = u64(ptr_get64(a, i, 16u64))
+    let c: u64 = v >> 16u64
+    ptr_set64(a, i, 16u64, i64(v & 0xFFFFu64))
+    ptr_set64(a, i + 1u64, 16u64, i64(u64(ptr_get64(a, i + 1u64, 16u64)) + c))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn ed_fe_add(out: u64, a: u64, b: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(out, i, 16u64, i64(u64(ptr_get64(a, i, 16u64)) + u64(ptr_get64(b, i, 16u64))))
+    i = i + 1u64
+  }
+  ed_fe_carry(out)
+  return 0i64
+}
+
+// Branchless unsigned subtraction using +4p (4p = [130996, 131070, ..., 131070])
+fn ed_fe_sub(out: u64, a: u64, b: u64) -> i64 {
+  let v0: u64 = u64(ptr_get64(a, 0u64, 16u64)) + 130996u64 - u64(ptr_get64(b, 0u64, 16u64))
+  ptr_set64(out, 0u64, 16u64, i64(v0))
+  let mut i: u64 = 1u64
+  while i < 16u64 {
+    let vi: u64 = u64(ptr_get64(a, i, 16u64)) + 131070u64 - u64(ptr_get64(b, i, 16u64))
+    ptr_set64(out, i, 16u64, i64(vi))
+    i = i + 1u64
+  }
+  ed_fe_carry(out)
+  return 0i64
+}
+
+fn ed_fe_mul(out: u64, a: u64, b: u64, prod: u64) -> i64 {
+  let mut k: u64 = 0u64
+  while k < 31u64 {
+    ptr_set64(prod, k, 32u64, 0i64)
+    k = k + 1u64
+  }
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let ai: u64 = u64(ptr_get64(a, i, 16u64))
+    let mut j: u64 = 0u64
+    while j < 16u64 {
+      let cur: u64 = u64(ptr_get64(prod, i + j, 32u64))
+      ptr_set64(prod, i + j, 32u64, i64(cur + ai * u64(ptr_get64(b, j, 16u64))))
+      j = j + 1u64
+    }
+    i = i + 1u64
+  }
+  i = 0u64
+  while i < 15u64 {
+    let lo: u64 = u64(ptr_get64(prod, i, 32u64))
+    let hi: u64 = u64(ptr_get64(prod, i + 16u64, 32u64))
+    ptr_set64(out, i, 16u64, i64(lo + hi * 38u64))
+    i = i + 1u64
+  }
+  ptr_set64(out, 15u64, 16u64, ptr_get64(prod, 15u64, 32u64))
+  ed_fe_carry(out)
+  return 0i64
+}
+
+// Constant-time conditional subtraction of p = 2^255 - 19; returns 1 if t was >= p
+fn ed_fe_cond_sub_p(t: u64, m: u64) -> u64 {
+  let mut borrow: u64 = 0u64
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let pi: u64 = if i == 0u64 { 0xFFEDu64 } else if i == 15u64 { 0x7FFFu64 } else { 0xFFFFu64 }
+    let diff: u64 = 65536u64 + u64(ptr_get64(t, i, 16u64)) - pi - borrow
+    ptr_set64(m, i, 16u64, i64(diff & 0xFFFFu64))
+    borrow = 1u64 - (diff >> 16u64)
+    i = i + 1u64
+  }
+  let swap: u64 = 1u64 - borrow
+  ed_fe_cmov(t, m, swap)
+  return swap
+}
+
+fn ed_fe_to_bytes(a: u64, out32: u64, cap: u64, tmp_t: u64, tmp_m: u64) -> i64 {
+  ed_fe_copy(tmp_t, a)
+  ed_fe_carry(tmp_t)
+  ed_fe_cond_sub_p(tmp_t, tmp_m)
+  ed_fe_cond_sub_p(tmp_t, tmp_m)
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let w: u64 = u64(ptr_get64(tmp_t, i, 16u64))
+    ptr_set8(out32, i * 2u64, cap, i64(w & 0xFFu64))
+    ptr_set8(out32, i * 2u64 + 1u64, cap, i64((w >> 8u64) & 0xFFu64))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn ed_fe_eq(a: u64, b: u64, tmp_t: u64, tmp_m: u64, ba: u64, bb: u64) -> i64 {
+  ed_fe_to_bytes(a, ba, 32u64, tmp_t, tmp_m)
+  ed_fe_to_bytes(b, bb, 32u64, tmp_t, tmp_m)
+  let mut diff: u64 = 0u64
+  let mut i: u64 = 0u64
+  while i < 32u64 {
+    diff = diff | (u64(ptr_get8(ba, i, 32u64)) ^ u64(ptr_get8(bb, i, 32u64)))
+    i = i + 1u64
+  }
+  if diff == 0u64 { return 1i64 }
+  return 0i64
+}
+
+// z^(p - 2) = z^(2^255 - 21): all bits 254..0 are 1 except bits 4 and 2
+fn ed_fe_inv(out: u64, z: u64, tmp: u64, prod: u64) -> i64 {
+  ed_fe_copy(tmp, z)
+  let mut bit: i64 = 253i64
+  while bit >= 0i64 {
+    ed_fe_mul(tmp, tmp, tmp, prod)
+    if bit != 4i64 && bit != 2i64 {
+      ed_fe_mul(tmp, tmp, z, prod)
+    }
+    bit = bit - 1i64
+  }
+  ed_fe_copy(out, tmp)
+  return 0i64
+}
+
+// z^((p - 5) / 8) = z^(2^252 - 3): all bits 251..0 are 1 except bit 1
+fn ed_fe_pow22523(out: u64, z: u64, tmp: u64, prod: u64) -> i64 {
+  ed_fe_copy(tmp, z)
+  let mut bit: i64 = 250i64
+  while bit >= 0i64 {
+    ed_fe_mul(tmp, tmp, tmp, prod)
+    if bit != 1i64 {
+      ed_fe_mul(tmp, tmp, z, prod)
+    }
+    bit = bit - 1i64
+  }
+  ed_fe_copy(out, tmp)
+  return 0i64
+}
+
+fn ed_init_d(out: u64) -> i64 {
+  ptr_set64(out, 0u64, 16u64, i64(0x78a3u64))
+  ptr_set64(out, 1u64, 16u64, i64(0x1359u64))
+  ptr_set64(out, 2u64, 16u64, i64(0x4dcau64))
+  ptr_set64(out, 3u64, 16u64, i64(0x75ebu64))
+  ptr_set64(out, 4u64, 16u64, i64(0xd8abu64))
+  ptr_set64(out, 5u64, 16u64, i64(0x4141u64))
+  ptr_set64(out, 6u64, 16u64, i64(0x0a4du64))
+  ptr_set64(out, 7u64, 16u64, i64(0x0070u64))
+  ptr_set64(out, 8u64, 16u64, i64(0xe898u64))
+  ptr_set64(out, 9u64, 16u64, i64(0x7779u64))
+  ptr_set64(out, 10u64, 16u64, i64(0x4079u64))
+  ptr_set64(out, 11u64, 16u64, i64(0x8cc7u64))
+  ptr_set64(out, 12u64, 16u64, i64(0xfe73u64))
+  ptr_set64(out, 13u64, 16u64, i64(0x2b6fu64))
+  ptr_set64(out, 14u64, 16u64, i64(0x6ceeu64))
+  ptr_set64(out, 15u64, 16u64, i64(0x5203u64))
+  return 0i64
+}
+
+fn ed_init_d2(out: u64) -> i64 {
+  ptr_set64(out, 0u64, 16u64, i64(0xf159u64))
+  ptr_set64(out, 1u64, 16u64, i64(0x26b2u64))
+  ptr_set64(out, 2u64, 16u64, i64(0x9b94u64))
+  ptr_set64(out, 3u64, 16u64, i64(0xebd6u64))
+  ptr_set64(out, 4u64, 16u64, i64(0xb156u64))
+  ptr_set64(out, 5u64, 16u64, i64(0x8283u64))
+  ptr_set64(out, 6u64, 16u64, i64(0x149au64))
+  ptr_set64(out, 7u64, 16u64, i64(0x00e0u64))
+  ptr_set64(out, 8u64, 16u64, i64(0xd130u64))
+  ptr_set64(out, 9u64, 16u64, i64(0xeef3u64))
+  ptr_set64(out, 10u64, 16u64, i64(0x80f2u64))
+  ptr_set64(out, 11u64, 16u64, i64(0x198eu64))
+  ptr_set64(out, 12u64, 16u64, i64(0xfce7u64))
+  ptr_set64(out, 13u64, 16u64, i64(0x56dfu64))
+  ptr_set64(out, 14u64, 16u64, i64(0xd9dcu64))
+  ptr_set64(out, 15u64, 16u64, i64(0x2406u64))
+  return 0i64
+}
+
+fn ed_init_sqrtm1(out: u64) -> i64 {
+  ptr_set64(out, 0u64, 16u64, i64(0xa0b0u64))
+  ptr_set64(out, 1u64, 16u64, i64(0x4a0eu64))
+  ptr_set64(out, 2u64, 16u64, i64(0x1b27u64))
+  ptr_set64(out, 3u64, 16u64, i64(0xc4eeu64))
+  ptr_set64(out, 4u64, 16u64, i64(0xe478u64))
+  ptr_set64(out, 5u64, 16u64, i64(0xad2fu64))
+  ptr_set64(out, 6u64, 16u64, i64(0x1806u64))
+  ptr_set64(out, 7u64, 16u64, i64(0x2f43u64))
+  ptr_set64(out, 8u64, 16u64, i64(0xd7a7u64))
+  ptr_set64(out, 9u64, 16u64, i64(0x3dfbu64))
+  ptr_set64(out, 10u64, 16u64, i64(0x0099u64))
+  ptr_set64(out, 11u64, 16u64, i64(0x2b4du64))
+  ptr_set64(out, 12u64, 16u64, i64(0xdf0bu64))
+  ptr_set64(out, 13u64, 16u64, i64(0x4fc1u64))
+  ptr_set64(out, 14u64, 16u64, i64(0x2480u64))
+  ptr_set64(out, 15u64, 16u64, i64(0x2b83u64))
+  return 0i64
+}
+
+fn ed_init_base(pt: u64) -> i64 {
+  // X
+  let px: u64 = pt
+  ptr_set64(px, 0u64, 16u64, i64(0xd51au64))
+  ptr_set64(px, 1u64, 16u64, i64(0x8f25u64))
+  ptr_set64(px, 2u64, 16u64, i64(0x2d60u64))
+  ptr_set64(px, 3u64, 16u64, i64(0xc956u64))
+  ptr_set64(px, 4u64, 16u64, i64(0xa7b2u64))
+  ptr_set64(px, 5u64, 16u64, i64(0x9525u64))
+  ptr_set64(px, 6u64, 16u64, i64(0xc760u64))
+  ptr_set64(px, 7u64, 16u64, i64(0x692cu64))
+  ptr_set64(px, 8u64, 16u64, i64(0xdc5cu64))
+  ptr_set64(px, 9u64, 16u64, i64(0xfdd6u64))
+  ptr_set64(px, 10u64, 16u64, i64(0xe231u64))
+  ptr_set64(px, 11u64, 16u64, i64(0xc0a4u64))
+  ptr_set64(px, 12u64, 16u64, i64(0x53feu64))
+  ptr_set64(px, 13u64, 16u64, i64(0xcd6eu64))
+  ptr_set64(px, 14u64, 16u64, i64(0x36d3u64))
+  ptr_set64(px, 15u64, 16u64, i64(0x2169u64))
+  // Y = 4/5 mod p
+  let py: u64 = pt + 128u64
+  ptr_set64(py, 0u64, 16u64, i64(0x6658u64))
+  let mut i: u64 = 1u64
+  while i < 16u64 {
+    ptr_set64(py, i, 16u64, i64(0x6666u64))
+    i = i + 1u64
+  }
+  // Z = 1
+  ed_fe_one(pt + 256u64)
+  // T = Bx * By mod p
+  let ptv: u64 = pt + 384u64
+  ptr_set64(ptv, 0u64, 16u64, i64(0xdda3u64))
+  ptr_set64(ptv, 1u64, 16u64, i64(0xa5b7u64))
+  ptr_set64(ptv, 2u64, 16u64, i64(0x8ab3u64))
+  ptr_set64(ptv, 3u64, 16u64, i64(0x6ddeu64))
+  ptr_set64(ptv, 4u64, 16u64, i64(0x52f5u64))
+  ptr_set64(ptv, 5u64, 16u64, i64(0x7751u64))
+  ptr_set64(ptv, 6u64, 16u64, i64(0x9f80u64))
+  ptr_set64(ptv, 7u64, 16u64, i64(0x20f0u64))
+  ptr_set64(ptv, 8u64, 16u64, i64(0xe37du64))
+  ptr_set64(ptv, 9u64, 16u64, i64(0x64abu64))
+  ptr_set64(ptv, 10u64, 16u64, i64(0x4e8eu64))
+  ptr_set64(ptv, 11u64, 16u64, i64(0x66eau64))
+  ptr_set64(ptv, 12u64, 16u64, i64(0x7665u64))
+  ptr_set64(ptv, 13u64, 16u64, i64(0xd78bu64))
+  ptr_set64(ptv, 14u64, 16u64, i64(0x5f0fu64))
+  ptr_set64(ptv, 15u64, 16u64, i64(0x6787u64))
+  return 0i64
+}
+
+// ============================================================================
+// 3. Extended Twisted Edwards Point Operations (512 bytes = 4x128B fe)
+//    Workspace ws (2048B) layout:
+//      [0..127]    d2
+//      [128..255]  tA   [256..383]  tB   [384..511]  tC   [512..639]  tD
+//      [640..767]  tE   [768..895]  tF   [896..1023] tG   [1024..1151] tH
+//      [1152..1279] tmp1  [1280..1407] tmp2
+//      [1408..1663] prod (32 qwords = 256B)
+// ============================================================================
+
+fn ed_ge_identity(p: u64) -> i64 {
+  ed_fe_zero(p)
+  ed_fe_one(p + 128u64)
+  ed_fe_one(p + 256u64)
+  ed_fe_zero(p + 384u64)
+  return 0i64
+}
+
+fn ed_ge_copy(dst: u64, src: u64) -> i64 {
+  ed_fe_copy(dst, src)
+  ed_fe_copy(dst + 128u64, src + 128u64)
+  ed_fe_copy(dst + 256u64, src + 256u64)
+  ed_fe_copy(dst + 384u64, src + 384u64)
+  return 0i64
+}
+
+fn ed_ge_cmov(dst: u64, src: u64, cond: u64) -> i64 {
+  ed_fe_cmov(dst, src, cond)
+  ed_fe_cmov(dst + 128u64, src + 128u64, cond)
+  ed_fe_cmov(dst + 256u64, src + 256u64, cond)
+  ed_fe_cmov(dst + 384u64, src + 384u64, cond)
+  return 0i64
+}
+
+// Complete unified addition (RFC 8032 Sec 5.1.4): alias-safe for out == p or out == q
+fn ed_ge_add(out: u64, p: u64, q: u64, ws: u64) -> i64 {
+  let d2: u64 = ws
+  let tA: u64 = ws + 128u64
+  let tB: u64 = ws + 256u64
+  let tC: u64 = ws + 384u64
+  let tD: u64 = ws + 512u64
+  let tE: u64 = ws + 640u64
+  let tF: u64 = ws + 768u64
+  let tG: u64 = ws + 896u64
+  let tH: u64 = ws + 1024u64
+  let tmp1: u64 = ws + 1152u64
+  let tmp2: u64 = ws + 1280u64
+  let prod: u64 = ws + 1408u64
+
+  ed_fe_sub(tmp1, p + 128u64, p)
+  ed_fe_sub(tmp2, q + 128u64, q)
+  ed_fe_mul(tA, tmp1, tmp2, prod)
+
+  ed_fe_add(tmp1, p + 128u64, p)
+  ed_fe_add(tmp2, q + 128u64, q)
+  ed_fe_mul(tB, tmp1, tmp2, prod)
+
+  ed_fe_mul(tmp1, p + 384u64, d2, prod)
+  ed_fe_mul(tC, tmp1, q + 384u64, prod)
+
+  ed_fe_mul(tmp1, p + 256u64, q + 256u64, prod)
+  ed_fe_add(tD, tmp1, tmp1)
+
+  ed_fe_sub(tE, tB, tA)
+  ed_fe_sub(tF, tD, tC)
+  ed_fe_add(tG, tD, tC)
+  ed_fe_add(tH, tB, tA)
+
+  ed_fe_mul(out, tE, tF, prod)
+  ed_fe_mul(out + 128u64, tG, tH, prod)
+  ed_fe_mul(out + 256u64, tF, tG, prod)
+  ed_fe_mul(out + 384u64, tE, tH, prod)
+  return 0i64
+}
+
+// Constant-time 256-bit scalar multiplication: out = [scalar32] * base_pt
+fn ed_ge_scalarmult(out: u64, scalar32: u64, base_pt: u64, ws: u64, tmp_q: u64, tmp_sum: u64) -> i64 {
+  ed_ge_identity(out)
+  ed_ge_copy(tmp_q, base_pt)
+  let mut bi: u64 = 0u64
+  while bi < 256u64 {
+    let byte_v: u64 = u64(ptr_get8(scalar32, bi >> 3u64, 32u64))
+    let bit: u64 = (byte_v >> (bi & 7u64)) & 1u64
+    ed_ge_add(tmp_sum, out, tmp_q, ws)
+    ed_ge_cmov(out, tmp_sum, bit)
+    ed_ge_add(tmp_q, tmp_q, tmp_q, ws)
+    bi = bi + 1u64
+  }
+  return 0i64
+}
+
+fn ed_ge_encode(pt: u64, out32: u64, cap: u64, ws: u64) -> i64 {
+  let zinv: u64 = ws + 128u64
+  let xaff: u64 = ws + 256u64
+  let yaff: u64 = ws + 384u64
+  let tmp1: u64 = ws + 512u64
+  let tmp2: u64 = ws + 640u64
+  let xb: u64 = ws + 768u64
+  let prod: u64 = ws + 1408u64
+
+  ed_fe_inv(zinv, pt + 256u64, tmp1, prod)
+  ed_fe_mul(xaff, pt, zinv, prod)
+  ed_fe_mul(yaff, pt + 128u64, zinv, prod)
+  ed_fe_to_bytes(yaff, out32, cap, tmp1, tmp2)
+  ed_fe_to_bytes(xaff, xb, 32u64, tmp1, tmp2)
+  let sign: u64 = u64(ptr_get8(xb, 0u64, 32u64)) & 1u64
+  let last: u64 = u64(ptr_get8(out32, 31u64, cap))
+  ptr_set8(out32, 31u64, cap, i64(last | (sign << 7u64)))
+  return 0i64
+}
+
+// Strict RFC 8032 Sec 5.1.3 point decompression: returns 1 on valid canonical point, 0 otherwise
+fn ed_ge_decode(in32: u64, cap: u64, out_pt: u64, ws: u64) -> i64 {
+  let y: u64 = out_pt + 128u64
+  let x: u64 = out_pt
+  let u: u64 = ws + 128u64
+  let v: u64 = ws + 256u64
+  let y2: u64 = ws + 384u64
+  let v3: u64 = ws + 512u64
+  let v7: u64 = ws + 640u64
+  let uv7: u64 = ws + 768u64
+  let chk: u64 = ws + 896u64
+  let d_fe: u64 = ws + 1024u64
+  let tmp1: u64 = ws + 1152u64
+  let tmp2: u64 = ws + 1280u64
+  let prod: u64 = ws + 1408u64
+
+  let x_sign: u64 = (u64(ptr_get8(in32, 31u64, cap)) >> 7u64) & 1u64
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let lo: u64 = u64(ptr_get8(in32, i * 2u64, cap))
+    let hi: u64 = u64(ptr_get8(in32, i * 2u64 + 1u64, cap))
+    let mut w: u64 = lo | (hi << 8u64)
+    if i == 15u64 {
+      w = w & 0x7FFFu64
+    }
+    ptr_set64(y, i, 16u64, i64(w))
+    i = i + 1u64
+  }
+
+  // Reject non-canonical y >= p
+  ed_fe_copy(tmp1, y)
+  if ed_fe_cond_sub_p(tmp1, tmp2) != 0u64 {
+    return 0i64
+  }
+
+  ed_init_d(d_fe)
+  ed_fe_one(tmp1)
+  ed_fe_mul(y2, y, y, prod)
+  ed_fe_sub(u, y2, tmp1)
+  ed_fe_mul(v, d_fe, y2, prod)
+  ed_fe_add(v, v, tmp1)
+
+  // x = u * v^3 * (u * v^7)^((p - 5) / 8)
+  ed_fe_mul(tmp1, v, v, prod)
+  ed_fe_mul(v3, tmp1, v, prod)
+  ed_fe_mul(tmp1, v3, v3, prod)
+  ed_fe_mul(v7, tmp1, v, prod)
+  ed_fe_mul(uv7, u, v7, prod)
+  ed_fe_pow22523(chk, uv7, tmp1, prod)
+  ed_fe_mul(tmp1, u, v3, prod)
+  ed_fe_mul(x, tmp1, chk, prod)
+
+  // Check v * x^2 == u or == -u
+  ed_fe_mul(tmp1, x, x, prod)
+  ed_fe_mul(chk, v, tmp1, prod)
+
+  let mark: u64 = r6_region_enter()
+  let ba: u64 = r6_region_alloc_u64(32u64)
+  let bb: u64 = r6_region_alloc_u64(32u64)
+  let mut root_ok: i64 = 1i64
+  if ed_fe_eq(chk, u, tmp1, tmp2, ba, bb) == 0i64 {
+    // Check chk == -u
+    ed_fe_zero(d_fe)
+    ed_fe_sub(uv7, d_fe, u)
+    if ed_fe_eq(chk, uv7, tmp1, tmp2, ba, bb) != 0i64 {
+      ed_init_sqrtm1(d_fe)
+      ed_fe_mul(x, x, d_fe, prod)
+    } else {
+      root_ok = 0i64
+    }
+  }
+
+  if root_ok != 0i64 {
+    ed_fe_to_bytes(x, ba, 32u64, tmp1, tmp2)
+    let mut all_z: u64 = 0u64
+    i = 0u64
+    while i < 32u64 {
+      all_z = all_z | u64(ptr_get8(ba, i, 32u64))
+      i = i + 1u64
+    }
+    if all_z == 0u64 && x_sign == 1u64 {
+      root_ok = 0i64
+    } else {
+      if (u64(ptr_get8(ba, 0u64, 32u64)) & 1u64) != x_sign {
+        ed_fe_zero(tmp1)
+        ed_fe_sub(x, tmp1, x)
+      }
+      ed_fe_one(out_pt + 256u64)
+      ed_fe_mul(out_pt + 384u64, x, y, prod)
+    }
+  }
+  r6_region_exit(mark)
+  return root_ok
+}
+
+fn ed_ge_eq(p: u64, q: u64, ws: u64) -> i64 {
+  let lx: u64 = ws + 128u64
+  let rx: u64 = ws + 256u64
+  let ly: u64 = ws + 384u64
+  let ry: u64 = ws + 512u64
+  let tmp1: u64 = ws + 640u64
+  let tmp2: u64 = ws + 768u64
+  let prod: u64 = ws + 1408u64
+
+  ed_fe_mul(lx, p, q + 256u64, prod)
+  ed_fe_mul(rx, q, p + 256u64, prod)
+  ed_fe_mul(ly, p + 128u64, q + 256u64, prod)
+  ed_fe_mul(ry, q + 128u64, p + 256u64, prod)
+
+  let mark: u64 = r6_region_enter()
+  let ba: u64 = r6_region_alloc_u64(32u64)
+  let bb: u64 = r6_region_alloc_u64(32u64)
+  let ex: i64 = ed_fe_eq(lx, rx, tmp1, tmp2, ba, bb)
+  let ey: i64 = ed_fe_eq(ly, ry, tmp1, tmp2, ba, bb)
+  r6_region_exit(mark)
+  if ex != 0i64 && ey != 0i64 { return 1i64 }
+  return 0i64
+}
+
+// ============================================================================
+// 4. Constant-Time Scalar Arithmetic Modulo Group Order L (4 x u64 words)
+// ============================================================================
+
+fn ed_sc_cond_sub_l(r: u64) -> i64 {
+  let r0: u64 = u64(ptr_get64(r, 0u64, 4u64))
+  let r1: u64 = u64(ptr_get64(r, 1u64, 4u64))
+  let r2: u64 = u64(ptr_get64(r, 2u64, 4u64))
+  let r3: u64 = u64(ptr_get64(r, 3u64, 4u64))
+
+  let b0: u64 = if r0 < ED_L0 { 1u64 } else { 0u64 }
+  let d0: u64 = r0 - ED_L0
+  let l1b: u64 = ED_L1 + b0
+  let b1: u64 = if r1 < l1b { 1u64 } else { 0u64 }
+  let d1: u64 = r1 - l1b
+  let b2: u64 = if r2 < b1 { 1u64 } else { 0u64 }
+  let d2: u64 = r2 - b1
+  let l3b: u64 = ED_L3 + b2
+  let b3: u64 = if r3 < l3b { 1u64 } else { 0u64 }
+  let d3: u64 = r3 - l3b
+
+  let mask: u64 = (1u64 - b3) * 0xFFFFFFFFFFFFFFFFu64
+  let nmask: u64 = mask ^ 0xFFFFFFFFFFFFFFFFu64
+  ptr_set64(r, 0u64, 4u64, i64((r0 & nmask) | (d0 & mask)))
+  ptr_set64(r, 1u64, 4u64, i64((r1 & nmask) | (d1 & mask)))
+  ptr_set64(r, 2u64, 4u64, i64((r2 & nmask) | (d2 & mask)))
+  ptr_set64(r, 3u64, 4u64, i64((r3 & nmask) | (d3 & mask)))
+  return 0i64
+}
+
+fn ed_sc_add_mod_l(r: u64, b: u64, cond: u64) -> i64 {
+  let mask: u64 = cond * 0xFFFFFFFFFFFFFFFFu64
+  let a0: u64 = u64(ptr_get64(r, 0u64, 4u64))
+  let a1: u64 = u64(ptr_get64(r, 1u64, 4u64))
+  let a2: u64 = u64(ptr_get64(r, 2u64, 4u64))
+  let a3: u64 = u64(ptr_get64(r, 3u64, 4u64))
+  let b0: u64 = u64(ptr_get64(b, 0u64, 4u64)) & mask
+  let b1: u64 = u64(ptr_get64(b, 1u64, 4u64)) & mask
+  let b2: u64 = u64(ptr_get64(b, 2u64, 4u64)) & mask
+  let b3: u64 = u64(ptr_get64(b, 3u64, 4u64)) & mask
+
+  let s0: u64 = a0 + b0
+  let c0: u64 = if s0 < a0 { 1u64 } else { 0u64 }
+  let t1: u64 = a1 + b1
+  let c1a: u64 = if t1 < a1 { 1u64 } else { 0u64 }
+  let s1: u64 = t1 + c0
+  let c1b: u64 = if s1 < t1 { 1u64 } else { 0u64 }
+  let c1: u64 = c1a + c1b
+  let t2: u64 = a2 + b2
+  let c2a: u64 = if t2 < a2 { 1u64 } else { 0u64 }
+  let s2: u64 = t2 + c1
+  let c2b: u64 = if s2 < t2 { 1u64 } else { 0u64 }
+  let c2: u64 = c2a + c2b
+  let s3: u64 = a3 + b3 + c2
+
+  ptr_set64(r, 0u64, 4u64, i64(s0))
+  ptr_set64(r, 1u64, 4u64, i64(s1))
+  ptr_set64(r, 2u64, 4u64, i64(s2))
+  ptr_set64(r, 3u64, 4u64, i64(s3))
+  ed_sc_cond_sub_l(r)
+  return 0i64
+}
+
+fn ed_sc_reduce_bytes(inp: u64, nbytes: u64, out32: u64) -> i64 {
+  let mark: u64 = r6_region_enter()
+  let r: u64 = r6_region_alloc_u64(32u64)
+  ptr_set64(r, 0u64, 4u64, 0i64)
+  ptr_set64(r, 1u64, 4u64, 0i64)
+  ptr_set64(r, 2u64, 4u64, 0i64)
+  ptr_set64(r, 3u64, 4u64, 0i64)
+
+  let mut bit: i64 = i64(nbytes * 8u64) - 1i64
+  while bit >= 0i64 {
+    let ub: u64 = u64(bit)
+    let bv: u64 = (u64(ptr_get8(inp, ub >> 3u64, nbytes)) >> (ub & 7u64)) & 1u64
+    let r0: u64 = u64(ptr_get64(r, 0u64, 4u64))
+    let r1: u64 = u64(ptr_get64(r, 1u64, 4u64))
+    let r2: u64 = u64(ptr_get64(r, 2u64, 4u64))
+    let r3: u64 = u64(ptr_get64(r, 3u64, 4u64))
+    ptr_set64(r, 3u64, 4u64, i64((r3 << 1u64) | (r2 >> 63u64)))
+    ptr_set64(r, 2u64, 4u64, i64((r2 << 1u64) | (r1 >> 63u64)))
+    ptr_set64(r, 1u64, 4u64, i64((r1 << 1u64) | (r0 >> 63u64)))
+    ptr_set64(r, 0u64, 4u64, i64((r0 << 1u64) | bv))
+    ed_sc_cond_sub_l(r)
+    bit = bit - 1i64
+  }
+
+  ed_store_le64(out32, 0u64, 32u64, u64(ptr_get64(r, 0u64, 4u64)))
+  ed_store_le64(out32, 8u64, 32u64, u64(ptr_get64(r, 1u64, 4u64)))
+  ed_store_le64(out32, 16u64, 32u64, u64(ptr_get64(r, 2u64, 4u64)))
+  ed_store_le64(out32, 24u64, 32u64, u64(ptr_get64(r, 3u64, 4u64)))
+  r6_region_exit(mark)
+  return 0i64
+}
+
+// Compute out32 = (a32 * b32 + c32) mod L in constant time
+fn ed_sc_muladd(a32: u64, b32: u64, c32: u64, out32: u64, out_off: u64, out_cap: u64) -> i64 {
+  let mark: u64 = r6_region_enter()
+  let b_red_bytes: u64 = r6_region_alloc_u64(32u64)
+  let c_red_bytes: u64 = r6_region_alloc_u64(32u64)
+  ed_sc_reduce_bytes(b32, 32u64, b_red_bytes)
+  ed_sc_reduce_bytes(c32, 32u64, c_red_bytes)
+
+  let acc: u64 = r6_region_alloc_u64(32u64)
+  let bw: u64 = r6_region_alloc_u64(32u64)
+  let cw: u64 = r6_region_alloc_u64(32u64)
+  ptr_set64(acc, 0u64, 4u64, 0i64)
+  ptr_set64(acc, 1u64, 4u64, 0i64)
+  ptr_set64(acc, 2u64, 4u64, 0i64)
+  ptr_set64(acc, 3u64, 4u64, 0i64)
+
+  let mut i: u64 = 0u64
+  while i < 4u64 {
+    ptr_set64(bw, i, 4u64, i64(ed_load_le64(b_red_bytes, i * 8u64, 32u64)))
+    ptr_set64(cw, i, 4u64, i64(ed_load_le64(c_red_bytes, i * 8u64, 32u64)))
+    i = i + 1u64
+  }
+
+  let mut bit: i64 = 255i64
+  while bit >= 0i64 {
+    let ub: u64 = u64(bit)
+    let ab: u64 = (u64(ptr_get8(a32, ub >> 3u64, 32u64)) >> (ub & 7u64)) & 1u64
+    let r0: u64 = u64(ptr_get64(acc, 0u64, 4u64))
+    let r1: u64 = u64(ptr_get64(acc, 1u64, 4u64))
+    let r2: u64 = u64(ptr_get64(acc, 2u64, 4u64))
+    let r3: u64 = u64(ptr_get64(acc, 3u64, 4u64))
+    ptr_set64(acc, 3u64, 4u64, i64((r3 << 1u64) | (r2 >> 63u64)))
+    ptr_set64(acc, 2u64, 4u64, i64((r2 << 1u64) | (r1 >> 63u64)))
+    ptr_set64(acc, 1u64, 4u64, i64((r1 << 1u64) | (r0 >> 63u64)))
+    ptr_set64(acc, 0u64, 4u64, i64(r0 << 1u64))
+    ed_sc_cond_sub_l(acc)
+    ed_sc_add_mod_l(acc, bw, ab)
+    bit = bit - 1i64
+  }
+  ed_sc_add_mod_l(acc, cw, 1u64)
+
+  ed_store_le64(out32, out_off, out_cap, u64(ptr_get64(acc, 0u64, 4u64)))
+  ed_store_le64(out32, out_off + 8u64, out_cap, u64(ptr_get64(acc, 1u64, 4u64)))
+  ed_store_le64(out32, out_off + 16u64, out_cap, u64(ptr_get64(acc, 2u64, 4u64)))
+  ed_store_le64(out32, out_off + 24u64, out_cap, u64(ptr_get64(acc, 3u64, 4u64)))
+  r6_region_exit(mark)
+  return 0i64
+}
+
+fn ed_sc_is_canonical(s32: u64, off: u64, cap: u64) -> i64 {
+  let s0: u64 = ed_load_le64(s32, off, cap)
+  let s1: u64 = ed_load_le64(s32, off + 8u64, cap)
+  let s2: u64 = ed_load_le64(s32, off + 16u64, cap)
+  let s3: u64 = ed_load_le64(s32, off + 24u64, cap)
+  if s3 < ED_L3 { return 1i64 }
+  if s3 > ED_L3 { return 0i64 }
+  if s2 < ED_L2 { return 1i64 }
+  if s2 > ED_L2 { return 0i64 }
+  if s1 < ED_L1 { return 1i64 }
+  if s1 > ED_L1 { return 0i64 }
+  if s0 < ED_L0 { return 1i64 }
+  return 0i64
+}
+
+fn ed_clamp_scalar(s32: u64) -> i64 {
+  ptr_set8(s32, 0u64, 64u64, i64(u64(ptr_get8(s32, 0u64, 64u64)) & 248u64))
+  ptr_set8(s32, 31u64, 64u64, i64((u64(ptr_get8(s32, 31u64, 64u64)) & 127u64) | 64u64))
+  return 0i64
+}
+
+// ============================================================================
+// 5. Public RFC 8032 Ed25519 API
+// ============================================================================
+
+export fn ed25519_pubkey(seed32: Handle) -> Handle {
+  if r6_len(seed32) != 32u64 {
+    return Handle(0u64)
+  }
+  let out: Handle = r6_alloc(32u64)
+  let mark: u64 = r6_region_enter()
+  let h64: u64 = r6_region_alloc_u64(64u64)
+  let ws: u64 = r6_region_alloc_u64(2048u64)
+  let base_pt: u64 = r6_region_alloc_u64(512u64)
+  let pub_pt: u64 = r6_region_alloc_u64(512u64)
+  let tmp_q: u64 = r6_region_alloc_u64(512u64)
+  let tmp_sum: u64 = r6_region_alloc_u64(512u64)
+
+  ed_init_d2(ws)
+  ed_init_base(base_pt)
+
+  tether seed32 as sp, sn {
+    ed_sha512_parts(sp, sn, sn, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, h64)
+  }
+  ed_clamp_scalar(h64)
+  ed_ge_scalarmult(pub_pt, h64, base_pt, ws, tmp_q, tmp_sum)
+
+  tether out as op, on {
+    ed_ge_encode(pub_pt, op, on, ws)
+  }
+  r6_region_exit(mark)
+  return out
+}
+
+export fn ed25519_sign(seed32: Handle, msg: Handle) -> Handle {
+  if r6_len(seed32) != 32u64 {
+    return Handle(0u64)
+  }
+  let sig: Handle = r6_alloc(64u64)
+  let mark: u64 = r6_region_enter()
+  let h64: u64 = r6_region_alloc_u64(64u64)
+  let rhash: u64 = r6_region_alloc_u64(64u64)
+  let khash: u64 = r6_region_alloc_u64(64u64)
+  let r_sc: u64 = r6_region_alloc_u64(32u64)
+  let k_sc: u64 = r6_region_alloc_u64(32u64)
+  let pub_b: u64 = r6_region_alloc_u64(32u64)
+  let r_b: u64 = r6_region_alloc_u64(32u64)
+  let ws: u64 = r6_region_alloc_u64(2048u64)
+  let base_pt: u64 = r6_region_alloc_u64(512u64)
+  let acc_pt: u64 = r6_region_alloc_u64(512u64)
+  let tmp_q: u64 = r6_region_alloc_u64(512u64)
+  let tmp_sum: u64 = r6_region_alloc_u64(512u64)
+
+  ed_init_d2(ws)
+  ed_init_base(base_pt)
+
+  // 1. Expand seed -> clamped scalar s = h64[0..31], prefix = h64[32..63]
+  tether seed32 as sp, sn {
+    ed_sha512_parts(sp, sn, sn, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, h64)
+  }
+  ed_clamp_scalar(h64)
+
+  // 2. Public key A = encode([s]B)
+  ed_ge_scalarmult(acc_pt, h64, base_pt, ws, tmp_q, tmp_sum)
+  ed_ge_encode(acc_pt, pub_b, 32u64, ws)
+
+  // 3. Deterministic nonce r = SHA-512(prefix || msg) mod L
+  tether msg as mp, mn {
+    ed_sha512_parts(h64 + 32u64, 32u64, 32u64, mp, mn, mn, 0u64, 0u64, 0u64, rhash)
+  }
+  ed_sc_reduce_bytes(rhash, 64u64, r_sc)
+
+  // 4. R = encode([r]B)
+  ed_ge_scalarmult(acc_pt, r_sc, base_pt, ws, tmp_q, tmp_sum)
+  ed_ge_encode(acc_pt, r_b, 32u64, ws)
+
+  // 5. Challenge k = SHA-512(R || A || msg) mod L
+  tether msg as mp, mn {
+    ed_sha512_parts(r_b, 32u64, 32u64, pub_b, 32u64, 32u64, mp, mn, mn, khash)
+  }
+  ed_sc_reduce_bytes(khash, 64u64, k_sc)
+
+  // 6. S = (k * s + r) mod L; signature = R || S
+  tether sig as sigp, sign {
+    let mut i: u64 = 0u64
+    while i < 32u64 {
+      ptr_set8(sigp, i, sign, ptr_get8(r_b, i, 32u64))
+      i = i + 1u64
+    }
+    ed_sc_muladd(k_sc, h64, r_sc, sigp, 32u64, sign)
+  }
+
+  r6_region_exit(mark)
+  return sig
+}
+
+export fn ed25519_verify(pub32: Handle, msg: Handle, sig64: Handle) -> i64 {
+  if r6_len(pub32) != 32u64 || r6_len(sig64) != 64u64 {
+    return 0i64
+  }
+  let mark: u64 = r6_region_enter()
+  let ws: u64 = r6_region_alloc_u64(2048u64)
+  let base_pt: u64 = r6_region_alloc_u64(512u64)
+  let pt_a: u64 = r6_region_alloc_u64(512u64)
+  let pt_r: u64 = r6_region_alloc_u64(512u64)
+  let pt_sb: u64 = r6_region_alloc_u64(512u64)
+  let pt_ka: u64 = r6_region_alloc_u64(512u64)
+  let pt_rhs: u64 = r6_region_alloc_u64(512u64)
+  let tmp_q: u64 = r6_region_alloc_u64(512u64)
+  let tmp_sum: u64 = r6_region_alloc_u64(512u64)
+  let s_sc: u64 = r6_region_alloc_u64(32u64)
+  let r_b: u64 = r6_region_alloc_u64(32u64)
+  let pub_b: u64 = r6_region_alloc_u64(32u64)
+  let khash: u64 = r6_region_alloc_u64(64u64)
+  let k_sc: u64 = r6_region_alloc_u64(32u64)
+
+  ed_init_d2(ws)
+  ed_init_base(base_pt)
+
+  let mut ok: i64 = 1i64
+  tether sig64 as sigp, sign {
+    if ed_sc_is_canonical(sigp, 32u64, sign) == 0i64 {
+      ok = 0i64
+    } else {
+      let mut i: u64 = 0u64
+      while i < 32u64 {
+        ptr_set8(r_b, i, 32u64, ptr_get8(sigp, i, sign))
+        ptr_set8(s_sc, i, 32u64, ptr_get8(sigp, 32u64 + i, sign))
+        i = i + 1u64
+      }
+    }
+  }
+  if ok == 0i64 {
+    r6_region_exit(mark)
+    return 0i64
+  }
+
+  tether pub32 as pp, pn {
+    let mut i: u64 = 0u64
+    while i < 32u64 {
+      ptr_set8(pub_b, i, 32u64, ptr_get8(pp, i, pn))
+      i = i + 1u64
+    }
+  }
+
+  if ed_ge_decode(pub_b, 32u64, pt_a, ws) == 0i64 {
+    r6_region_exit(mark)
+    return 0i64
+  }
+  if ed_ge_decode(r_b, 32u64, pt_r, ws) == 0i64 {
+    r6_region_exit(mark)
+    return 0i64
+  }
+
+  // k = SHA-512(R || A || msg) mod L
+  tether msg as mp, mn {
+    ed_sha512_parts(r_b, 32u64, 32u64, pub_b, 32u64, 32u64, mp, mn, mn, khash)
+  }
+  ed_sc_reduce_bytes(khash, 64u64, k_sc)
+
+  // Verify [S]B == R + [k]A
+  ed_ge_scalarmult(pt_sb, s_sc, base_pt, ws, tmp_q, tmp_sum)
+  ed_ge_scalarmult(pt_ka, k_sc, pt_a, ws, tmp_q, tmp_sum)
+  ed_ge_add(pt_rhs, pt_r, pt_ka, ws)
+  let valid: i64 = ed_ge_eq(pt_sb, pt_rhs, ws)
+
+  r6_region_exit(mark)
+  return valid
+}

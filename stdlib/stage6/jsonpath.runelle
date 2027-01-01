@@ -1,0 +1,802 @@
+// Runelle Stage-6d Standard Library: JSONPath Lookup & AI Agent Structured Output Schema Validator
+// Pure Stage-6c Runelle (zero-alloc RFC 8259 scanner, $.a.b[0].c lookup, required/optional schema checker)
+module s6_jsonpath
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// JSON value kind tags
+export const JP_MISSING: i64 = 0i64
+export const JP_NULL: i64 = 1i64
+export const JP_BOOL: i64 = 2i64
+export const JP_NUMBER: i64 = 3i64
+export const JP_STRING: i64 = 4i64
+export const JP_ARRAY: i64 = 5i64
+export const JP_OBJECT: i64 = 6i64
+
+const S6JP_MAX_DEPTH: i64 = 64i64
+
+// 3-field sret span for internal JSONPath resolution (kind == 0 means missing/invalid)
+struct S6JpSpan {
+  start: u64,
+  end: u64,
+  kind: i64,
+}
+
+fn s6jp_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 { return 1i64 }
+  return 0i64
+}
+
+fn s6jp_is_digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  return 0i64
+}
+
+fn s6jp_hex_val(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return c - 48i64 }
+  if c >= 65i64 && c <= 70i64 { return c - 55i64 }
+  if c >= 97i64 && c <= 102i64 { return c - 87i64 }
+  return -1i64
+}
+
+fn s6jp_skip_ws(p: u64, n: u64, start: u64) -> u64 {
+  let mut i: u64 = start
+  while i < n && s6jp_is_ws(ptr_get8(p, i, n)) != 0i64 {
+    i = i + 1u64
+  }
+  return i
+}
+
+fn s6jp_parse_hex4(p: u64, n: u64, pos: u64) -> i64 {
+  if pos >= n || n - pos < 4u64 { return -1i64 }
+  let h0: i64 = s6jp_hex_val(ptr_get8(p, pos, n))
+  let h1: i64 = s6jp_hex_val(ptr_get8(p, pos + 1u64, n))
+  let h2: i64 = s6jp_hex_val(ptr_get8(p, pos + 2u64, n))
+  let h3: i64 = s6jp_hex_val(ptr_get8(p, pos + 3u64, n))
+  if h0 < 0i64 || h1 < 0i64 || h2 < 0i64 || h3 < 0i64 { return -1i64 }
+  return shl(h0, 12u64) | shl(h1, 8u64) | shl(h2, 4u64) | h3
+}
+
+fn s6jp_scan_string(p: u64, n: u64, start: u64) -> i64 {
+  if start >= n || ptr_get8(p, start, n) != 34i64 { return -1i64 }
+  let mut i: u64 = start + 1u64
+  while i < n {
+    let c: i64 = ptr_get8(p, i, n)
+    if c == 34i64 { return i64(i + 1u64) }
+    if c < 32i64 { return -1i64 }
+    if c == 92i64 {
+      if n - i < 2u64 { return -1i64 }
+      let esc: i64 = ptr_get8(p, i + 1u64, n)
+      if esc == 34i64 || esc == 92i64 || esc == 47i64 || esc == 98i64 || esc == 102i64 || esc == 110i64 || esc == 114i64 || esc == 116i64 {
+        i = i + 2u64
+      } else if esc == 117i64 {
+        if s6jp_parse_hex4(p, n, i + 2u64) < 0i64 { return -1i64 }
+        i = i + 6u64
+      } else {
+        return -1i64
+      }
+    } else {
+      i = i + 1u64
+    }
+  }
+  return -1i64
+}
+
+fn s6jp_scan_number(p: u64, n: u64, start: u64) -> i64 {
+  let mut i: u64 = start
+  if i >= n { return -1i64 }
+  if ptr_get8(p, i, n) == 45i64 {
+    i = i + 1u64
+    if i >= n { return -1i64 }
+  }
+  let d0: i64 = ptr_get8(p, i, n)
+  if d0 == 48i64 {
+    i = i + 1u64
+    if i < n && s6jp_is_digit(ptr_get8(p, i, n)) != 0i64 { return -1i64 }
+  } else if d0 >= 49i64 && d0 <= 57i64 {
+    i = i + 1u64
+    while i < n && s6jp_is_digit(ptr_get8(p, i, n)) != 0i64 { i = i + 1u64 }
+  } else {
+    return -1i64
+  }
+  if i < n && ptr_get8(p, i, n) == 46i64 {
+    i = i + 1u64
+    if i >= n || s6jp_is_digit(ptr_get8(p, i, n)) == 0i64 { return -1i64 }
+    while i < n && s6jp_is_digit(ptr_get8(p, i, n)) != 0i64 { i = i + 1u64 }
+  }
+  if i < n && (ptr_get8(p, i, n) == 101i64 || ptr_get8(p, i, n) == 69i64) {
+    i = i + 1u64
+    if i < n && (ptr_get8(p, i, n) == 43i64 || ptr_get8(p, i, n) == 45i64) { i = i + 1u64 }
+    if i >= n || s6jp_is_digit(ptr_get8(p, i, n)) == 0i64 { return -1i64 }
+    while i < n && s6jp_is_digit(ptr_get8(p, i, n)) != 0i64 { i = i + 1u64 }
+  }
+  return i64(i)
+}
+
+fn s6jp_scan_value(p: u64, n: u64, start: u64, depth: i64) -> i64 {
+  if start >= n { return -1i64 }
+  let c: i64 = ptr_get8(p, start, n)
+  if c == 34i64 { return s6jp_scan_string(p, n, start) }
+  if c == 123i64 {
+    if depth >= S6JP_MAX_DEPTH { return -1i64 }
+    let mut pos: u64 = s6jp_skip_ws(p, n, start + 1u64)
+    if pos >= n { return -1i64 }
+    if ptr_get8(p, pos, n) == 125i64 { return i64(pos + 1u64) }
+    while pos < n {
+      let kend: i64 = s6jp_scan_string(p, n, pos)
+      if kend < 0i64 { return -1i64 }
+      pos = s6jp_skip_ws(p, n, u64(kend))
+      if pos >= n || ptr_get8(p, pos, n) != 58i64 { return -1i64 }
+      pos = s6jp_skip_ws(p, n, pos + 1u64)
+      let vend: i64 = s6jp_scan_value(p, n, pos, depth + 1i64)
+      if vend < 0i64 { return -1i64 }
+      pos = s6jp_skip_ws(p, n, u64(vend))
+      if pos >= n { return -1i64 }
+      let sep: i64 = ptr_get8(p, pos, n)
+      if sep == 125i64 { return i64(pos + 1u64) }
+      if sep != 44i64 { return -1i64 }
+      pos = s6jp_skip_ws(p, n, pos + 1u64)
+    }
+    return -1i64
+  }
+  if c == 91i64 {
+    if depth >= S6JP_MAX_DEPTH { return -1i64 }
+    let mut pos: u64 = s6jp_skip_ws(p, n, start + 1u64)
+    if pos >= n { return -1i64 }
+    if ptr_get8(p, pos, n) == 93i64 { return i64(pos + 1u64) }
+    while pos < n {
+      let vend: i64 = s6jp_scan_value(p, n, pos, depth + 1i64)
+      if vend < 0i64 { return -1i64 }
+      pos = s6jp_skip_ws(p, n, u64(vend))
+      if pos >= n { return -1i64 }
+      let sep: i64 = ptr_get8(p, pos, n)
+      if sep == 93i64 { return i64(pos + 1u64) }
+      if sep != 44i64 { return -1i64 }
+      pos = s6jp_skip_ws(p, n, pos + 1u64)
+    }
+    return -1i64
+  }
+  if c == 116i64 {
+    if n - start >= 4u64 && ptr_get8(p, start + 1u64, n) == 114i64 && ptr_get8(p, start + 2u64, n) == 117i64 && ptr_get8(p, start + 3u64, n) == 101i64 {
+      return i64(start + 4u64)
+    }
+    return -1i64
+  }
+  if c == 102i64 {
+    if n - start >= 5u64 && ptr_get8(p, start + 1u64, n) == 97i64 && ptr_get8(p, start + 2u64, n) == 108i64 && ptr_get8(p, start + 3u64, n) == 115i64 && ptr_get8(p, start + 4u64, n) == 101i64 {
+      return i64(start + 5u64)
+    }
+    return -1i64
+  }
+  if c == 110i64 {
+    if n - start >= 4u64 && ptr_get8(p, start + 1u64, n) == 117i64 && ptr_get8(p, start + 2u64, n) == 108i64 && ptr_get8(p, start + 3u64, n) == 108i64 {
+      return i64(start + 4u64)
+    }
+    return -1i64
+  }
+  if c == 45i64 || s6jp_is_digit(c) != 0i64 {
+    return s6jp_scan_number(p, n, start)
+  }
+  return -1i64
+}
+
+fn s6jp_kind_at(p: u64, n: u64, pos: u64) -> i64 {
+  if pos >= n { return JP_MISSING }
+  let c: i64 = ptr_get8(p, pos, n)
+  if c == 110i64 { return JP_NULL }
+  if c == 116i64 || c == 102i64 { return JP_BOOL }
+  if c == 45i64 || s6jp_is_digit(c) != 0i64 { return JP_NUMBER }
+  if c == 34i64 { return JP_STRING }
+  if c == 91i64 { return JP_ARRAY }
+  if c == 123i64 { return JP_OBJECT }
+  return JP_MISSING
+}
+
+fn s6jp_utf8_len_cp(cp: u64) -> u64 {
+  if cp <= 127u64 { return 1u64 }
+  if cp <= 2047u64 { return 2u64 }
+  if cp <= 65535u64 { return 3u64 }
+  return 4u64
+}
+
+fn s6jp_write_utf8_cp(dp: u64, dn: u64, pos: u64, cp: u64) -> u64 {
+  if cp <= 127u64 {
+    ptr_set8(dp, pos, dn, i64(cp))
+    return pos + 1u64
+  }
+  if cp <= 2047u64 {
+    ptr_set8(dp, pos, dn, i64(192u64 | shr(cp, 6u64)))
+    ptr_set8(dp, pos + 1u64, dn, i64(128u64 | (cp & 63u64)))
+    return pos + 2u64
+  }
+  if cp <= 65535u64 {
+    ptr_set8(dp, pos, dn, i64(224u64 | shr(cp, 12u64)))
+    ptr_set8(dp, pos + 1u64, dn, i64(128u64 | (shr(cp, 6u64) & 63u64)))
+    ptr_set8(dp, pos + 2u64, dn, i64(128u64 | (cp & 63u64)))
+    return pos + 3u64
+  }
+  ptr_set8(dp, pos, dn, i64(240u64 | shr(cp, 18u64)))
+  ptr_set8(dp, pos + 1u64, dn, i64(128u64 | (shr(cp, 12u64) & 63u64)))
+  ptr_set8(dp, pos + 2u64, dn, i64(128u64 | (shr(cp, 6u64) & 63u64)))
+  ptr_set8(dp, pos + 3u64, dn, i64(128u64 | (cp & 63u64)))
+  return pos + 4u64
+}
+
+fn s6jp_unescape_string(p: u64, n: u64, start: u64) -> String {
+  let end_i: i64 = s6jp_scan_string(p, n, start)
+  if end_i < 0i64 { return Handle(0u64) }
+  let end: u64 = u64(end_i) - 1u64
+  let mut out_len: u64 = 0u64
+  let mut i: u64 = start + 1u64
+  while i < end {
+    let c: i64 = ptr_get8(p, i, n)
+    if c == 92i64 {
+      let esc: i64 = ptr_get8(p, i + 1u64, n)
+      if esc == 117i64 {
+        let u1: i64 = s6jp_parse_hex4(p, n, i + 2u64)
+        if u1 < 0i64 { return Handle(0u64) }
+        i = i + 6u64
+        let mut cp: u64 = u64(u1)
+        if u1 >= 55296i64 && u1 <= 56319i64 {
+          if i + 6u64 <= end && ptr_get8(p, i, n) == 92i64 && ptr_get8(p, i + 1u64, n) == 117i64 {
+            let u2: i64 = s6jp_parse_hex4(p, n, i + 2u64)
+            if u2 >= 56320i64 && u2 <= 57343i64 {
+              cp = 65536u64 + shl(u64(u1 - 55296i64), 10u64) + u64(u2 - 56320i64)
+              i = i + 6u64
+            } else { return Handle(0u64) }
+          } else { return Handle(0u64) }
+        } else if u1 >= 56320i64 && u1 <= 57343i64 {
+          return Handle(0u64)
+        }
+        out_len = out_len + s6jp_utf8_len_cp(cp)
+      } else {
+        out_len = out_len + 1u64
+        i = i + 2u64
+      }
+    } else {
+      out_len = out_len + 1u64
+      i = i + 1u64
+    }
+  }
+  let out: Handle = r6_alloc(out_len)
+  if out_len == 0u64 { return out }
+  tether out as dp, dn {
+    let mut wp: u64 = 0u64
+    i = start + 1u64
+    while i < end {
+      let c: i64 = ptr_get8(p, i, n)
+      if c == 92i64 {
+        let esc: i64 = ptr_get8(p, i + 1u64, n)
+        if esc == 34i64 { ptr_set8(dp, wp, dn, 34i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 92i64 { ptr_set8(dp, wp, dn, 92i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 47i64 { ptr_set8(dp, wp, dn, 47i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 98i64 { ptr_set8(dp, wp, dn, 8i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 102i64 { ptr_set8(dp, wp, dn, 12i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 110i64 { ptr_set8(dp, wp, dn, 10i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 114i64 { ptr_set8(dp, wp, dn, 13i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 116i64 { ptr_set8(dp, wp, dn, 9i64) wp = wp + 1u64 i = i + 2u64 }
+        else {
+          let u1: i64 = s6jp_parse_hex4(p, n, i + 2u64)
+          i = i + 6u64
+          let mut cp: u64 = u64(u1)
+          if u1 >= 55296i64 && u1 <= 56319i64 {
+            let u2: i64 = s6jp_parse_hex4(p, n, i + 2u64)
+            cp = 65536u64 + shl(u64(u1 - 55296i64), 10u64) + u64(u2 - 56320i64)
+            i = i + 6u64
+          }
+          wp = s6jp_write_utf8_cp(dp, dn, wp, cp)
+        }
+      } else {
+        ptr_set8(dp, wp, dn, c)
+        wp = wp + 1u64
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+fn s6jp_key_eq_slice(p: u64, n: u64, kstart: u64, kend: u64, kp: u64, kn: u64, ks: u64, ke: u64) -> i64 {
+  let raw_s: u64 = kstart + 1u64
+  let raw_e: u64 = kend - 1u64
+  let target_len: u64 = ke - ks
+  let mut has_esc: i64 = 0i64
+  let mut i: u64 = raw_s
+  while i < raw_e {
+    if ptr_get8(p, i, n) == 92i64 { has_esc = 1i64 break }
+    i = i + 1u64
+  }
+  if has_esc == 0i64 {
+    if raw_e - raw_s != target_len { return 0i64 }
+    let mut j: u64 = 0u64
+    while j < target_len {
+      if ptr_get8(p, raw_s + j, n) != ptr_get8(kp, ks + j, kn) { return 0i64 }
+      j = j + 1u64
+    }
+    return 1i64
+  }
+  let dec: String = s6jp_unescape_string(p, n, kstart)
+  if u64(dec) == 0u64 { return 0i64 }
+  let dlen: u64 = r6_len(dec)
+  let mut eq: i64 = 0i64
+  if dlen == target_len {
+    eq = 1i64
+    if dlen > 0u64 {
+      tether dec as dp, dn {
+        let mut j: u64 = 0u64
+        while j < dn {
+          if ptr_get8(dp, j, dn) != ptr_get8(kp, ks + j, kn) { eq = 0i64 break }
+          j = j + 1u64
+        }
+      }
+    }
+  }
+  r6_free(dec)
+  return eq
+}
+
+fn s6jp_step_object(p: u64, n: u64, obj_pos: u64, kp: u64, kn: u64, ks: u64, ke: u64) -> S6JpSpan {
+  if obj_pos >= n || ptr_get8(p, obj_pos, n) != 123i64 {
+    return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+  }
+  let mut pos: u64 = s6jp_skip_ws(p, n, obj_pos + 1u64)
+  if pos >= n || ptr_get8(p, pos, n) == 125i64 {
+    return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+  }
+  while pos < n {
+    let kstart: u64 = pos
+    let kend_i: i64 = s6jp_scan_string(p, n, kstart)
+    if kend_i < 0i64 { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    let kend: u64 = u64(kend_i)
+    pos = s6jp_skip_ws(p, n, kend)
+    if pos >= n || ptr_get8(p, pos, n) != 58i64 { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    let vstart: u64 = s6jp_skip_ws(p, n, pos + 1u64)
+    let vend_i: i64 = s6jp_scan_value(p, n, vstart, 0i64)
+    if vend_i < 0i64 { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    if s6jp_key_eq_slice(p, n, kstart, kend, kp, kn, ks, ke) != 0i64 {
+      return S6JpSpan { start: vstart, end: u64(vend_i), kind: s6jp_kind_at(p, n, vstart) }
+    }
+    pos = s6jp_skip_ws(p, n, u64(vend_i))
+    if pos >= n { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    let sep: i64 = ptr_get8(p, pos, n)
+    if sep == 125i64 { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    if sep != 44i64 { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    pos = s6jp_skip_ws(p, n, pos + 1u64)
+  }
+  return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+}
+
+fn s6jp_step_array(p: u64, n: u64, arr_pos: u64, target_idx: u64) -> S6JpSpan {
+  if arr_pos >= n || ptr_get8(p, arr_pos, n) != 91i64 {
+    return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+  }
+  let mut pos: u64 = s6jp_skip_ws(p, n, arr_pos + 1u64)
+  if pos >= n || ptr_get8(p, pos, n) == 93i64 {
+    return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+  }
+  let mut idx: u64 = 0u64
+  while pos < n {
+    let vstart: u64 = pos
+    let vend_i: i64 = s6jp_scan_value(p, n, vstart, 0i64)
+    if vend_i < 0i64 { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    if idx == target_idx {
+      return S6JpSpan { start: vstart, end: u64(vend_i), kind: s6jp_kind_at(p, n, vstart) }
+    }
+    idx = idx + 1u64
+    pos = s6jp_skip_ws(p, n, u64(vend_i))
+    if pos >= n { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    let sep: i64 = ptr_get8(p, pos, n)
+    if sep == 93i64 { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    if sep != 44i64 { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+    pos = s6jp_skip_ws(p, n, pos + 1u64)
+  }
+  return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+}
+
+// Resolves a JSONPath slice pp[ps..pe) against JSON document p[0..n).
+fn s6jp_resolve_slice(p: u64, n: u64, pp: u64, pn: u64, ps: u64, pe: u64) -> S6JpSpan {
+  let root_s: u64 = s6jp_skip_ws(p, n, 0u64)
+  if root_s >= n {
+    return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+  }
+  let root_e_i: i64 = s6jp_scan_value(p, n, root_s, 0i64)
+  if root_e_i < 0i64 {
+    return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+  }
+  let mut cur: S6JpSpan = S6JpSpan { start: root_s, end: u64(root_e_i), kind: s6jp_kind_at(p, n, root_s) }
+
+  let mut i: u64 = ps
+  if i < pe && ptr_get8(pp, i, pn) == 36i64 {
+    i = i + 1u64
+  }
+  while i < pe {
+    let ch: i64 = ptr_get8(pp, i, pn)
+    if ch == 46i64 {
+      i = i + 1u64
+      if i >= pe { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+      let ks: u64 = i
+      while i < pe {
+        let kc: i64 = ptr_get8(pp, i, pn)
+        if kc == 46i64 || kc == 91i64 { break }
+        i = i + 1u64
+      }
+      if i == ks { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+      cur = s6jp_step_object(p, n, cur.start, pp, pn, ks, i)
+      if cur.kind == JP_MISSING { return cur }
+    } else if ch == 91i64 {
+      i = i + 1u64
+      if i >= pe { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+      let bc: i64 = ptr_get8(pp, i, pn)
+      if bc == 34i64 || bc == 39i64 {
+        let quote: i64 = bc
+        i = i + 1u64
+        let ks: u64 = i
+        while i < pe && ptr_get8(pp, i, pn) != quote { i = i + 1u64 }
+        if i >= pe { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+        let ke: u64 = i
+        i = i + 1u64
+        if i >= pe || ptr_get8(pp, i, pn) != 93i64 { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+        i = i + 1u64
+        cur = s6jp_step_object(p, n, cur.start, pp, pn, ks, ke)
+        if cur.kind == JP_MISSING { return cur }
+      } else {
+        let mut idx: u64 = 0u64
+        let mut saw_dig: i64 = 0i64
+        while i < pe && s6jp_is_digit(ptr_get8(pp, i, pn)) != 0i64 {
+          saw_dig = 1i64
+          idx = idx * 10u64 + u64(ptr_get8(pp, i, pn) - 48i64)
+          i = i + 1u64
+        }
+        if saw_dig == 0i64 || i >= pe || ptr_get8(pp, i, pn) != 93i64 {
+          return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+        }
+        i = i + 1u64
+        cur = s6jp_step_array(p, n, cur.start, idx)
+        if cur.kind == JP_MISSING { return cur }
+      }
+    } else {
+      // Bare leading key segment without `$` or `.`
+      let ks: u64 = i
+      while i < pe {
+        let kc: i64 = ptr_get8(pp, i, pn)
+        if kc == 46i64 || kc == 91i64 { break }
+        i = i + 1u64
+      }
+      if i == ks { return S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING } }
+      cur = s6jp_step_object(p, n, cur.start, pp, pn, ks, i)
+      if cur.kind == JP_MISSING { return cur }
+    }
+  }
+  return cur
+}
+
+// Returns 1 if `path` (e.g. `$.a.b[0].c`) resolves to a valid JSON value in `json`, else 0.
+export fn jsonpath_exists(json: str, path: str) -> i64 {
+  if r6_len(json) == 0u64 { return 0i64 }
+  tether json as p, n {
+    tether path as pp, pn {
+      let sp: S6JpSpan = s6jp_resolve_slice(p, n, pp, pn, 0u64, pn)
+      if sp.kind != JP_MISSING { return 1i64 }
+    }
+  }
+  return 0i64
+}
+
+// Returns the JSON value type tag (JP_NULL..JP_OBJECT = 1..6) at `path`, or JP_MISSING (0).
+export fn jsonpath_type(json: str, path: str) -> i64 {
+  if r6_len(json) == 0u64 { return JP_MISSING }
+  tether json as p, n {
+    tether path as pp, pn {
+      let sp: S6JpSpan = s6jp_resolve_slice(p, n, pp, pn, 0u64, pn)
+      return sp.kind
+    }
+  }
+  return JP_MISSING
+}
+
+// Returns the raw JSON substring at `path`, or Handle(0u64) if missing.
+export fn jsonpath_get_raw(json: str, path: str) -> String {
+  if r6_len(json) == 0u64 { return Handle(0u64) }
+  let mut sp: S6JpSpan = S6JpSpan { start: 0u64, end: 0u64, kind: JP_MISSING }
+  tether json as p, n {
+    tether path as pp, pn {
+      sp = s6jp_resolve_slice(p, n, pp, pn, 0u64, pn)
+    }
+  }
+  if sp.kind == JP_MISSING { return Handle(0u64) }
+  let len: u64 = sp.end - sp.start
+  let out: Handle = r6_alloc(len)
+  if len > 0u64 {
+    tether json as p, n {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < len {
+          ptr_set8(dp, i, dn, ptr_get8(p, sp.start + i, n))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+// Returns the unescaped String value at `path`, or Handle(0u64) if missing or not a JSON string.
+export fn jsonpath_get_str(json: str, path: str) -> String {
+  if r6_len(json) == 0u64 { return Handle(0u64) }
+  tether json as p, n {
+    tether path as pp, pn {
+      let sp: S6JpSpan = s6jp_resolve_slice(p, n, pp, pn, 0u64, pn)
+      if sp.kind != JP_STRING { return Handle(0u64) }
+      return s6jp_unescape_string(p, n, sp.start)
+    }
+  }
+  return Handle(0u64)
+}
+
+// Parses a signed 64-bit integer at `path`, or returns `default_val` if missing/non-integer/overflow.
+export fn jsonpath_get_i64(json: str, path: str, default_val: i64) -> i64 {
+  if r6_len(json) == 0u64 { return default_val }
+  tether json as p, n {
+    tether path as pp, pn {
+      let sp: S6JpSpan = s6jp_resolve_slice(p, n, pp, pn, 0u64, pn)
+      if sp.kind != JP_NUMBER { return default_val }
+      let mut i: u64 = sp.start
+      let mut neg: i64 = 0i64
+      if i < sp.end && ptr_get8(p, i, n) == 45i64 {
+        neg = 1i64
+        i = i + 1u64
+      }
+      if i >= sp.end { return default_val }
+      let limit: u64 = if neg != 0i64 { 9223372036854775808u64 } else { 9223372036854775807u64 }
+      let mut acc: u64 = 0u64
+      while i < sp.end {
+        let c: i64 = ptr_get8(p, i, n)
+        if s6jp_is_digit(c) == 0i64 { return default_val }
+        let d: u64 = u64(c - 48i64)
+        if acc > (limit - d) / 10u64 { return default_val }
+        acc = acc * 10u64 + d
+        i = i + 1u64
+      }
+      if neg != 0i64 {
+        if acc == 9223372036854775808u64 { return i64(0x8000000000000000u64) }
+        return -i64(acc)
+      }
+      return i64(acc)
+    }
+  }
+  return default_val
+}
+
+// Returns 1 for `true`, 0 for `false` at `path`, or `default_val` if missing/non-boolean.
+export fn jsonpath_get_bool(json: str, path: str, default_val: i64) -> i64 {
+  if r6_len(json) == 0u64 { return default_val }
+  tether json as p, n {
+    tether path as pp, pn {
+      let sp: S6JpSpan = s6jp_resolve_slice(p, n, pp, pn, 0u64, pn)
+      if sp.kind != JP_BOOL { return default_val }
+      if ptr_get8(p, sp.start, n) == 116i64 { return 1i64 }
+      return 0i64
+    }
+  }
+  return default_val
+}
+
+// Returns element count if `path` resolves to a JSON array, else -1.
+export fn jsonpath_array_len(json: str, path: str) -> i64 {
+  if r6_len(json) == 0u64 { return -1i64 }
+  tether json as p, n {
+    tether path as pp, pn {
+      let sp: S6JpSpan = s6jp_resolve_slice(p, n, pp, pn, 0u64, pn)
+      if sp.kind != JP_ARRAY { return -1i64 }
+      let mut pos: u64 = s6jp_skip_ws(p, n, sp.start + 1u64)
+      if pos >= n || ptr_get8(p, pos, n) == 93i64 { return 0i64 }
+      let mut cnt: i64 = 0i64
+      while pos < sp.end {
+        let ve: i64 = s6jp_scan_value(p, n, pos, 0i64)
+        if ve < 0i64 { return -1i64 }
+        cnt = cnt + 1i64
+        pos = s6jp_skip_ws(p, n, u64(ve))
+        if pos >= n { return -1i64 }
+        let sep: i64 = ptr_get8(p, pos, n)
+        if sep == 93i64 { return cnt }
+        if sep != 44i64 { return -1i64 }
+        pos = s6jp_skip_ws(p, n, pos + 1u64)
+      }
+      return -1i64
+    }
+  }
+  return -1i64
+}
+
+// ============================================================================
+// Structured Output Schema Validator (Required / Optional Path + Type Rules)
+// Header (32B): [0]=count, [1]=cap, [2]=paths_h, [3]=rules_h (req<<8 | expected_kind)
+// ============================================================================
+
+fn s6jp_clone(s: str) -> String {
+  let n: u64 = r6_len(s)
+  let out: Handle = r6_alloc(n)
+  if n > 0u64 {
+    tether s as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < sn {
+          ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+// Creates a new empty JSON output schema validator.
+export fn jschema_new() -> Handle {
+  let sc: Handle = r6_alloc(32u64)
+  r6_set64(sc, 0u64, 0i64)
+  r6_set64(sc, 1u64, 8i64)
+  r6_set64(sc, 2u64, i64(u64(r6_alloc(8u64 * 8u64))))
+  r6_set64(sc, 3u64, i64(u64(r6_alloc(8u64 * 8u64))))
+  return sc
+}
+
+// Frees a schema validator and all stored path rules.
+export fn jschema_free(sc: Handle) -> i64 {
+  let cnt: u64 = u64(r6_get64(sc, 0u64))
+  let paths: Handle = Handle(u64(r6_get64(sc, 2u64)))
+  let rules: Handle = Handle(u64(r6_get64(sc, 3u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    r6_free(Handle(u64(r6_get64(paths, i))))
+    i = i + 1u64
+  }
+  r6_free(rules)
+  r6_free(paths)
+  return r6_free(sc)
+}
+
+fn s6jp_schema_add(sc: Handle, path: str, expected_type: i64, required: i64) -> i64 {
+  let cnt: u64 = u64(r6_get64(sc, 0u64))
+  let mut cap: u64 = u64(r6_get64(sc, 1u64))
+  let mut paths: Handle = Handle(u64(r6_get64(sc, 2u64)))
+  let mut rules: Handle = Handle(u64(r6_get64(sc, 3u64)))
+  if cnt >= cap {
+    cap = cap * 2u64
+    paths = r6_realloc(paths, cap * 8u64)
+    rules = r6_realloc(rules, cap * 8u64)
+    r6_set64(sc, 1u64, i64(cap))
+    r6_set64(sc, 2u64, i64(u64(paths)))
+    r6_set64(sc, 3u64, i64(u64(rules)))
+  }
+  r6_set64(paths, cnt, i64(u64(s6jp_clone(path))))
+  r6_set64(rules, cnt, shl(required, 8u64) | (expected_type & 255i64))
+  r6_set64(sc, 0u64, i64(cnt + 1u64))
+  return i64(cnt + 1u64)
+}
+
+// Adds a required rule: `path` must exist and (if expected_type != 0) match JP_NULL..JP_OBJECT.
+export fn jschema_require(sc: Handle, path: str, expected_type: i64) -> i64 {
+  return s6jp_schema_add(sc, path, expected_type, 1i64)
+}
+
+// Adds an optional rule: if `path` is present, it must match expected_type (1..6).
+export fn jschema_optional(sc: Handle, path: str, expected_type: i64) -> i64 {
+  return s6jp_schema_add(sc, path, expected_type, 0i64)
+}
+
+// Checks `json` against `sc`:
+//   returns 0 if valid JSON and ALL schema rules pass;
+//   returns -1 if `json` is malformed RFC 8259 JSON;
+//   returns 1..N (1-based index) of the first failing schema rule.
+export fn jschema_check(sc: Handle, json: str) -> i64 {
+  if r6_len(json) == 0u64 { return -1i64 }
+  let cnt: u64 = u64(r6_get64(sc, 0u64))
+  let paths: Handle = Handle(u64(r6_get64(sc, 2u64)))
+  let rules: Handle = Handle(u64(r6_get64(sc, 3u64)))
+  tether json as p, n {
+    let rs: u64 = s6jp_skip_ws(p, n, 0u64)
+    let re: i64 = s6jp_scan_value(p, n, rs, 0i64)
+    if re < 0i64 || s6jp_skip_ws(p, n, u64(re)) != n {
+      return -1i64
+    }
+    let mut i: u64 = 0u64
+    while i < cnt {
+      let path_h: Handle = Handle(u64(r6_get64(paths, i)))
+      let rule: i64 = r6_get64(rules, i)
+      let req: i64 = shr(rule, 8u64) & 1i64
+      let exp_ty: i64 = rule & 255i64
+      let mut got_kind: i64 = JP_MISSING
+      tether path_h as pp, pn {
+        let sp: S6JpSpan = s6jp_resolve_slice(p, n, pp, pn, 0u64, pn)
+        got_kind = sp.kind
+      }
+      if got_kind == JP_MISSING {
+        if req != 0i64 { return i64(i + 1u64) }
+      } else if exp_ty != 0i64 && got_kind != exp_ty {
+        return i64(i + 1u64)
+      }
+      i = i + 1u64
+    }
+  }
+  return 0i64
+}
+
+// Returns 1 if `json` is valid RFC 8259 JSON satisfying every rule in `sc`, else 0.
+export fn jschema_validate(sc: Handle, json: str) -> i64 {
+  if jschema_check(sc, json) == 0i64 { return 1i64 }
+  return 0i64
+}
+
+fn s6jp_parse_type_name(sp: u64, sn: u64, s: u64, e: u64) -> i64 {
+  let len: u64 = e - s
+  if len == 3u64 {
+    let c0: i64 = ptr_get8(sp, s, sn)
+    let c1: i64 = ptr_get8(sp, s + 1u64, sn)
+    let c2: i64 = ptr_get8(sp, s + 2u64, sn)
+    if c0 == 115i64 && c1 == 116i64 && c2 == 114i64 { return JP_STRING } // str
+    if c0 == 110i64 && c1 == 117i64 && c2 == 109i64 { return JP_NUMBER } // num
+    if c0 == 97i64 && c1 == 114i64 && c2 == 114i64 { return JP_ARRAY }   // arr
+    if c0 == 111i64 && c1 == 98i64 && c2 == 106i64 { return JP_OBJECT }  // obj
+    if c0 == 97i64 && c1 == 110i64 && c2 == 121i64 { return 0i64 }       // any
+  } else if len == 4u64 {
+    let c0: i64 = ptr_get8(sp, s, sn)
+    let c1: i64 = ptr_get8(sp, s + 1u64, sn)
+    let c2: i64 = ptr_get8(sp, s + 2u64, sn)
+    let c3: i64 = ptr_get8(sp, s + 3u64, sn)
+    if c0 == 98i64 && c1 == 111i64 && c2 == 111i64 && c3 == 108i64 { return JP_BOOL } // bool
+    if c0 == 110i64 && c1 == 117i64 && c2 == 108i64 && c3 == 108i64 { return JP_NULL } // null
+  }
+  return -1i64
+}
+
+// One-shot declarative schema validation: spec is `;`-separated rules `<path>[?]:<str|num|bool|arr|obj|null|any>`.
+// Returns 1 if `json` is valid and matches every rule, else 0.
+export fn json_check_spec(json: str, spec: str) -> i64 {
+  if r6_len(json) == 0u64 { return 0i64 }
+  tether json as p, n {
+    let rs: u64 = s6jp_skip_ws(p, n, 0u64)
+    let re: i64 = s6jp_scan_value(p, n, rs, 0i64)
+    if re < 0i64 || s6jp_skip_ws(p, n, u64(re)) != n {
+      return 0i64
+    }
+    if r6_len(spec) == 0u64 { return 1i64 }
+    tether spec as sp, sn {
+      let mut pos: u64 = 0u64
+      while pos < sn {
+        let seg_s: u64 = pos
+        while pos < sn && ptr_get8(sp, pos, sn) != 59i64 { pos = pos + 1u64 }
+        let seg_e: u64 = pos
+        if pos < sn && ptr_get8(sp, pos, sn) == 59i64 { pos = pos + 1u64 }
+        if seg_e <= seg_s { continue }
+        // Find last `:` in segment
+        let mut col: i64 = -1i64
+        let mut k: u64 = seg_e
+        while k > seg_s {
+          k = k - 1u64
+          if ptr_get8(sp, k, sn) == 58i64 { col = i64(k) break }
+        }
+        if col <= i64(seg_s) { return 0i64 }
+        let mut pe: u64 = u64(col)
+        let mut req: i64 = 1i64
+        if pe > seg_s && ptr_get8(sp, pe - 1u64, sn) == 63i64 {
+          req = 0i64
+          pe = pe - 1u64
+        }
+        let exp_ty: i64 = s6jp_parse_type_name(sp, sn, u64(col) + 1u64, seg_e)
+        if exp_ty < 0i64 { return 0i64 }
+        let res: S6JpSpan = s6jp_resolve_slice(p, n, sp, sn, seg_s, pe)
+        if res.kind == JP_MISSING {
+          if req != 0i64 { return 0i64 }
+        } else if exp_ty != 0i64 && res.kind != exp_ty {
+          return 0i64
+        }
+      }
+    }
+  }
+  return 1i64
+}

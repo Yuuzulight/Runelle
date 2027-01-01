@@ -1,0 +1,465 @@
+// Runelle 2.0 (Stage-6) Stdlib: Linear-Time DP Glob Matcher (*, ?, **, [abc]) & Ignore-Rule Evaluator
+module s6_glob
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+// Compiled glob atom kinds (each atom = 4 x i64 = 32 bytes: [kind, a0, a1, a2])
+const ATOM_LIT: i64 = 1
+const ATOM_QMARK: i64 = 2
+const ATOM_STAR: i64 = 3
+const ATOM_GLOBSTAR: i64 = 4
+const ATOM_GLOBSTAR_SLASH: i64 = 5
+const ATOM_CLASS: i64 = 6
+
+fn gl_class_matches(pp: u64, pn: u64, cs: u64, ce: u64, neg: i64, ch: i64) -> i64 {
+  let mut hit: i64 = 0i64
+  let mut i: u64 = cs
+  while i < ce {
+    let c: i64 = ptr_get8(pp, i, pn)
+    if i + 2u64 < ce && ptr_get8(pp, i + 1u64, pn) == 45i64 {
+      let hi: i64 = ptr_get8(pp, i + 2u64, pn)
+      if ch >= c && ch <= hi { hit = 1i64 }
+      i = i + 3u64
+    } else {
+      if ch == c { hit = 1i64 }
+      i = i + 1u64
+    }
+  }
+  if neg != 0i64 {
+    return if hit == 0i64 { 1i64 } else { 0i64 }
+  }
+  return hit
+}
+
+// Polynomial O(P*T) non-backtracking glob matcher supporting *, ?, **, **/, [abc], [a-z], [!abc], and \ escapes.
+export fn glob_match(pattern: str, text: str) -> i64 {
+  if u64(pattern) == 0u64 || u64(text) == 0u64 { return 0i64 }
+  let pn: u64 = r6_len(pattern)
+  let tn: u64 = r6_len(text)
+
+  // Step 1: Parse pattern into flat atom table (max pn atoms)
+  let atoms: Handle = r6_alloc((pn + 1u64) * 32u64)
+  let mut acnt: u64 = 0u64
+  tether pattern as pp, plen {
+    tether atoms as ap, an {
+      let aslots: u64 = an / 8u64
+      let mut i: u64 = 0u64
+      while i < plen {
+        let c: i64 = ptr_get8(pp, i, plen)
+        if c == 42i64 {
+          // Check for '**'
+          if i + 1u64 < plen && ptr_get8(pp, i + 1u64, plen) == 42i64 {
+            // Collapse consecutive '*'
+            while i < plen && ptr_get8(pp, i, plen) == 42i64 { i = i + 1u64 }
+            if i < plen && ptr_get8(pp, i, plen) == 47i64 {
+              ptr_set64(ap, acnt * 4u64, aslots, ATOM_GLOBSTAR_SLASH)
+              ptr_set64(ap, acnt * 4u64 + 1u64, aslots, 0i64)
+              ptr_set64(ap, acnt * 4u64 + 2u64, aslots, 0i64)
+              ptr_set64(ap, acnt * 4u64 + 3u64, aslots, 0i64)
+              acnt = acnt + 1u64
+              i = i + 1u64
+            } else {
+              ptr_set64(ap, acnt * 4u64, aslots, ATOM_GLOBSTAR)
+              ptr_set64(ap, acnt * 4u64 + 1u64, aslots, 0i64)
+              ptr_set64(ap, acnt * 4u64 + 2u64, aslots, 0i64)
+              ptr_set64(ap, acnt * 4u64 + 3u64, aslots, 0i64)
+              acnt = acnt + 1u64
+            }
+          } else {
+            ptr_set64(ap, acnt * 4u64, aslots, ATOM_STAR)
+            ptr_set64(ap, acnt * 4u64 + 1u64, aslots, 0i64)
+            ptr_set64(ap, acnt * 4u64 + 2u64, aslots, 0i64)
+            ptr_set64(ap, acnt * 4u64 + 3u64, aslots, 0i64)
+            acnt = acnt + 1u64
+            i = i + 1u64
+          }
+        } else if c == 63i64 {
+          ptr_set64(ap, acnt * 4u64, aslots, ATOM_QMARK)
+          ptr_set64(ap, acnt * 4u64 + 1u64, aslots, 0i64)
+          ptr_set64(ap, acnt * 4u64 + 2u64, aslots, 0i64)
+          ptr_set64(ap, acnt * 4u64 + 3u64, aslots, 0i64)
+          acnt = acnt + 1u64
+          i = i + 1u64
+        } else if c == 91i64 {
+          // Character class [...]
+          let mut j: u64 = i + 1u64
+          let mut neg: i64 = 0i64
+          if j < plen && (ptr_get8(pp, j, plen) == 33i64 || ptr_get8(pp, j, plen) == 94i64) {
+            neg = 1i64
+            j = j + 1u64
+          }
+          let cs: u64 = j
+          if j < plen && ptr_get8(pp, j, plen) == 93i64 { j = j + 1u64 }
+          while j < plen && ptr_get8(pp, j, plen) != 93i64 { j = j + 1u64 }
+          if j < plen && ptr_get8(pp, j, plen) == 93i64 && j > cs {
+            ptr_set64(ap, acnt * 4u64, aslots, ATOM_CLASS)
+            ptr_set64(ap, acnt * 4u64 + 1u64, aslots, i64(cs))
+            ptr_set64(ap, acnt * 4u64 + 2u64, aslots, i64(j))
+            ptr_set64(ap, acnt * 4u64 + 3u64, aslots, neg)
+            acnt = acnt + 1u64
+            i = j + 1u64
+          } else {
+            ptr_set64(ap, acnt * 4u64, aslots, ATOM_LIT)
+            ptr_set64(ap, acnt * 4u64 + 1u64, aslots, c)
+            ptr_set64(ap, acnt * 4u64 + 2u64, aslots, 0i64)
+            ptr_set64(ap, acnt * 4u64 + 3u64, aslots, 0i64)
+            acnt = acnt + 1u64
+            i = i + 1u64
+          }
+        } else if c == 92i64 && i + 1u64 < plen {
+          ptr_set64(ap, acnt * 4u64, aslots, ATOM_LIT)
+          ptr_set64(ap, acnt * 4u64 + 1u64, aslots, ptr_get8(pp, i + 1u64, plen))
+          ptr_set64(ap, acnt * 4u64 + 2u64, aslots, 0i64)
+          ptr_set64(ap, acnt * 4u64 + 3u64, aslots, 0i64)
+          acnt = acnt + 1u64
+          i = i + 2u64
+        } else {
+          ptr_set64(ap, acnt * 4u64, aslots, ATOM_LIT)
+          ptr_set64(ap, acnt * 4u64 + 1u64, aslots, c)
+          ptr_set64(ap, acnt * 4u64 + 2u64, aslots, 0i64)
+          ptr_set64(ap, acnt * 4u64 + 3u64, aslots, 0i64)
+          acnt = acnt + 1u64
+          i = i + 1u64
+        }
+      }
+    }
+  }
+
+  // Step 2: Bottom-up DP over text positions [0..tn]
+  let dp_len: u64 = tn + 1u64
+  let dp_prev: Handle = r6_alloc(dp_len)
+  let dp_cur: Handle = r6_alloc(dp_len)
+  let mut matched: i64 = 0i64
+
+  tether pattern as pp, plen {
+    tether text as tp, tlen {
+      tether atoms as ap, an {
+        let aslots: u64 = an / 8u64
+        tether dp_prev as prev_p, prev_n {
+          tether dp_cur as cur_p, cur_n {
+            ptr_set8(prev_p, 0u64, prev_n, 1i64)
+            let mut ai: u64 = 0u64
+            while ai < acnt {
+              let kind: i64 = ptr_get64(ap, ai * 4u64, aslots)
+              let a0: i64 = ptr_get64(ap, ai * 4u64 + 1u64, aslots)
+              let a1: i64 = ptr_get64(ap, ai * 4u64 + 2u64, aslots)
+              let a2: i64 = ptr_get64(ap, ai * 4u64 + 3u64, aslots)
+
+              let mut z: u64 = 0u64
+              while z < dp_len { ptr_set8(cur_p, z, cur_n, 0i64) z = z + 1u64 }
+
+              if kind == ATOM_LIT {
+                let mut t: u64 = 0u64
+                while t < tlen {
+                  if ptr_get8(prev_p, t, prev_n) != 0i64 && ptr_get8(tp, t, tlen) == a0 {
+                    ptr_set8(cur_p, t + 1u64, cur_n, 1i64)
+                  }
+                  t = t + 1u64
+                }
+              } else if kind == ATOM_QMARK {
+                let mut t: u64 = 0u64
+                while t < tlen {
+                  if ptr_get8(prev_p, t, prev_n) != 0i64 && ptr_get8(tp, t, tlen) != 47i64 {
+                    ptr_set8(cur_p, t + 1u64, cur_n, 1i64)
+                  }
+                  t = t + 1u64
+                }
+              } else if kind == ATOM_CLASS {
+                let mut t: u64 = 0u64
+                while t < tlen {
+                  if ptr_get8(prev_p, t, prev_n) != 0i64 {
+                    let ch: i64 = ptr_get8(tp, t, tlen)
+                    if ch != 47i64 && gl_class_matches(pp, plen, u64(a0), u64(a1), a2, ch) != 0i64 {
+                      ptr_set8(cur_p, t + 1u64, cur_n, 1i64)
+                    }
+                  }
+                  t = t + 1u64
+                }
+              } else if kind == ATOM_STAR {
+                let mut t: u64 = 0u64
+                while t <= tlen {
+                  if ptr_get8(prev_p, t, prev_n) != 0i64 {
+                    ptr_set8(cur_p, t, cur_n, 1i64)
+                  } else if t > 0u64 && ptr_get8(cur_p, t - 1u64, cur_n) != 0i64 && ptr_get8(tp, t - 1u64, tlen) != 47i64 {
+                    ptr_set8(cur_p, t, cur_n, 1i64)
+                  }
+                  t = t + 1u64
+                }
+              } else if kind == ATOM_GLOBSTAR {
+                let mut seen: i64 = 0i64
+                let mut t: u64 = 0u64
+                while t <= tlen {
+                  if ptr_get8(prev_p, t, prev_n) != 0i64 { seen = 1i64 }
+                  if seen != 0i64 { ptr_set8(cur_p, t, cur_n, 1i64) }
+                  t = t + 1u64
+                }
+              } else if kind == ATOM_GLOBSTAR_SLASH {
+                let mut seen: i64 = 0i64
+                let mut t: u64 = 0u64
+                while t <= tlen {
+                  if t > 0u64 && ptr_get8(tp, t - 1u64, tlen) == 47i64 && seen != 0i64 {
+                    ptr_set8(cur_p, t, cur_n, 1i64)
+                  }
+                  if ptr_get8(prev_p, t, prev_n) != 0i64 {
+                    ptr_set8(cur_p, t, cur_n, 1i64)
+                    seen = 1i64
+                  }
+                  t = t + 1u64
+                }
+              }
+
+              // Copy cur -> prev
+              let mut c: u64 = 0u64
+              while c < dp_len {
+                ptr_set8(prev_p, c, prev_n, ptr_get8(cur_p, c, cur_n))
+                c = c + 1u64
+              }
+              ai = ai + 1u64
+            }
+            matched = ptr_get8(prev_p, tlen, prev_n)
+          }
+        }
+      }
+    }
+  }
+
+  r6_free(dp_cur)
+  r6_free(dp_prev)
+  r6_free(atoms)
+  return matched
+}
+
+// --- .gitignore-style Ignore Rule Evaluator ---
+// Header (24 bytes): [0]=cnt, [1]=cap, [2]=rules_h (each rule = 4 i64s: pat_h, negated, dir_only, has_slash)
+
+fn gl_slice(src: str, st: u64, en: u64) -> String {
+  let slen: u64 = if en > st { en - st } else { 0u64 }
+  let out: Handle = r6_alloc(slen)
+  if slen == 0u64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, i, dn, ptr_get8(sp, st + i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+export fn ignore_new() -> Handle {
+  let ig: Handle = r6_alloc(24u64)
+  let rules: Handle = r6_alloc(16u64 * 32u64)
+  tether ig as p, n {
+    let slots: u64 = n / 8u64
+    ptr_set64(p, 0u64, slots, 0i64)
+    ptr_set64(p, 1u64, slots, 16i64)
+    ptr_set64(p, 2u64, slots, i64(u64(rules)))
+  }
+  return ig
+}
+
+export fn ignore_free(ig: Handle) -> i64 {
+  if u64(ig) == 0u64 { return 0i64 }
+  let mut cnt: u64 = 0u64
+  let mut ru: u64 = 0u64
+  tether ig as p, n {
+    let slots: u64 = n / 8u64
+    cnt = u64(ptr_get64(p, 0u64, slots))
+    ru = u64(ptr_get64(p, 2u64, slots))
+  }
+  let rh: Handle = Handle(ru)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let mut pu: u64 = 0u64
+    tether rh as rp, rn { pu = u64(ptr_get64(rp, i * 4u64, rn / 8u64)) }
+    if pu != 0u64 { r6_free(Handle(pu)) }
+    i = i + 1u64
+  }
+  if ru != 0u64 { r6_free(rh) }
+  r6_free(ig)
+  return 0i64
+}
+
+export fn ignore_rule_count(ig: Handle) -> i64 {
+  if u64(ig) == 0u64 { return 0i64 }
+  let mut cnt: i64 = 0i64
+  tether ig as p, n { cnt = ptr_get64(p, 0u64, n / 8u64) }
+  return cnt
+}
+
+export fn ignore_add_rule(ig: Handle, line: str) -> i64 {
+  if u64(ig) == 0u64 || u64(line) == 0u64 { return 0i64 }
+  let n: u64 = r6_len(line)
+  let mut st: u64 = 0u64
+  let mut en: u64 = n
+  let mut negated: i64 = 0i64
+  let mut dir_only: i64 = 0i64
+  let mut has_slash: i64 = 0i64
+  let mut skip: i64 = 0i64
+
+  tether line as p, ln {
+    while en > st && (ptr_get8(p, en - 1u64, ln) == 13i64 || ptr_get8(p, en - 1u64, ln) == 10i64 || ptr_get8(p, en - 1u64, ln) == 32i64 || ptr_get8(p, en - 1u64, ln) == 9i64) {
+      en = en - 1u64
+    }
+    while st < en && (ptr_get8(p, st, ln) == 32i64 || ptr_get8(p, st, ln) == 9i64) {
+      st = st + 1u64
+    }
+    if st >= en || ptr_get8(p, st, ln) == 35i64 {
+      skip = 1i64
+    } else {
+      if ptr_get8(p, st, ln) == 33i64 {
+        negated = 1i64
+        st = st + 1u64
+      }
+      if st >= en {
+        skip = 1i64
+      } else {
+        if ptr_get8(p, en - 1u64, ln) == 47i64 {
+          dir_only = 1i64
+          en = en - 1u64
+        }
+        if st < en && ptr_get8(p, st, ln) == 47i64 {
+          has_slash = 1i64
+          st = st + 1u64
+        }
+        if st >= en {
+          skip = 1i64
+        } else {
+          let mut k: u64 = st
+          while k < en {
+            if ptr_get8(p, k, ln) == 47i64 { has_slash = 1i64 break }
+            k = k + 1u64
+          }
+        }
+      }
+    }
+  }
+  if skip != 0i64 { return 0i64 }
+
+  let pat: String = gl_slice(line, st, en)
+  let mut cnt: u64 = 0u64
+  let mut cap: u64 = 0u64
+  let mut ru: u64 = 0u64
+  tether ig as p, ln {
+    let slots: u64 = ln / 8u64
+    cnt = u64(ptr_get64(p, 0u64, slots))
+    cap = u64(ptr_get64(p, 1u64, slots))
+    ru = u64(ptr_get64(p, 2u64, slots))
+  }
+  let mut rh: Handle = Handle(ru)
+  if cnt >= cap {
+    let ncap: u64 = cap * 2u64
+    rh = r6_realloc(rh, ncap * 32u64)
+    tether ig as p, ln {
+      let slots: u64 = ln / 8u64
+      ptr_set64(p, 1u64, slots, i64(ncap))
+      ptr_set64(p, 2u64, slots, i64(u64(rh)))
+    }
+  }
+  tether rh as rp, rn {
+    let slots: u64 = rn / 8u64
+    ptr_set64(rp, cnt * 4u64, slots, i64(u64(pat)))
+    ptr_set64(rp, cnt * 4u64 + 1u64, slots, negated)
+    ptr_set64(rp, cnt * 4u64 + 2u64, slots, dir_only)
+    ptr_set64(rp, cnt * 4u64 + 3u64, slots, has_slash)
+  }
+  tether ig as p, ln {
+    ptr_set64(p, 0u64, ln / 8u64, i64(cnt + 1u64))
+  }
+  return 1i64
+}
+
+export fn ignore_parse(ig: Handle, rules_text: str) -> i64 {
+  if u64(ig) == 0u64 || u64(rules_text) == 0u64 { return 0i64 }
+  let n: u64 = r6_len(rules_text)
+  let mut added: i64 = 0i64
+  let mut pos: u64 = 0u64
+  while pos < n {
+    let mut en: u64 = pos
+    tether rules_text as p, ln {
+      while en < ln && ptr_get8(p, en, ln) != 10i64 { en = en + 1u64 }
+    }
+    let line: String = gl_slice(rules_text, pos, en)
+    added = added + ignore_add_rule(ig, line)
+    r6_free(line)
+    pos = if en < n { en + 1u64 } else { n }
+  }
+  return added
+}
+
+fn gl_rule_matches_path(pat: str, has_slash: i64, rel_path: str) -> i64 {
+  if has_slash != 0i64 {
+    return glob_match(pat, rel_path)
+  }
+  // Unanchored rule: match full path OR basename after last '/'
+  if glob_match(pat, rel_path) != 0i64 { return 1i64 }
+  let n: u64 = r6_len(rel_path)
+  let mut last_slash: i64 = -1i64
+  tether rel_path as p, ln {
+    let mut i: u64 = 0u64
+    while i < ln {
+      if ptr_get8(p, i, ln) == 47i64 { last_slash = i64(i) }
+      i = i + 1u64
+    }
+  }
+  if last_slash >= 0i64 {
+    let base: String = gl_slice(rel_path, u64(last_slash) + 1u64, n)
+    let hit: i64 = glob_match(pat, base)
+    r6_free(base)
+    return hit
+  }
+  return 0i64
+}
+
+// Evaluate ignore rules in order (last matching rule wins; '!' negates; trailing '/' matches dirs only).
+export fn ignore_is_ignored(ig: Handle, rel_path: str, is_dir: i64) -> i64 {
+  if u64(ig) == 0u64 || u64(rel_path) == 0u64 { return 0i64 }
+  // Strip optional leading "./" or "/"
+  let plen: u64 = r6_len(rel_path)
+  let mut st: u64 = 0u64
+  tether rel_path as p, n {
+    if n >= 2u64 && ptr_get8(p, 0u64, n) == 46i64 && ptr_get8(p, 1u64, n) == 47i64 {
+      st = 2u64
+    } else if n >= 1u64 && ptr_get8(p, 0u64, n) == 47i64 {
+      st = 1u64
+    }
+  }
+  let norm: String = gl_slice(rel_path, st, plen)
+
+  let mut cnt: u64 = 0u64
+  let mut ru: u64 = 0u64
+  tether ig as p, ln {
+    let slots: u64 = ln / 8u64
+    cnt = u64(ptr_get64(p, 0u64, slots))
+    ru = u64(ptr_get64(p, 2u64, slots))
+  }
+  let rh: Handle = Handle(ru)
+  let mut ignored: i64 = 0i64
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let mut pat_u: u64 = 0u64
+    let mut neg: i64 = 0i64
+    let mut dir_only: i64 = 0i64
+    let mut has_slash: i64 = 0i64
+    tether rh as rp, rn {
+      let slots: u64 = rn / 8u64
+      pat_u = u64(ptr_get64(rp, i * 4u64, slots))
+      neg = ptr_get64(rp, i * 4u64 + 1u64, slots)
+      dir_only = ptr_get64(rp, i * 4u64 + 2u64, slots)
+      has_slash = ptr_get64(rp, i * 4u64 + 3u64, slots)
+    }
+    if dir_only == 0i64 || is_dir != 0i64 {
+      if gl_rule_matches_path(Handle(pat_u), has_slash, norm) != 0i64 {
+        ignored = if neg != 0i64 { 0i64 } else { 1i64 }
+      }
+    }
+    i = i + 1u64
+  }
+  r6_free(norm)
+  return ignored
+}

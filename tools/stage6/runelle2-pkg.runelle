@@ -1,0 +1,775 @@
+program
+
+// ============================================================================
+// Runelle 2.0 Stage-6 Native Package Manifest & Lockfile Tool (`runelle2-pkg`)
+//
+// Pure Stage-6c native executable compiled with `rc6_3` + `runtime-stage6-vheap.o`.
+// Zero Node.js dependency, zero Stage-4 runtime dependency, libc.so.6 only.
+//
+// Commands:
+//   runelle2-pkg --version
+//   runelle2-pkg --help
+//   runelle2-pkg init <dir> <name>
+//   runelle2-pkg hash <file>
+//   runelle2-pkg lock <manifest_or_dir> <file1> [file2...]
+//   runelle2-pkg verify <lockfile>
+// ============================================================================
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_file_read(path_h: Handle) -> Handle
+extern fn r6_file_write(path_h: Handle, data_h: Handle) -> i64
+extern fn r6_file_exists(path_h: Handle) -> i64
+extern fn r6_mkdir(path_h: Handle) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_write_handle(data_h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+const FNV64_OFFSET: u64 = 0xcbf29ce484222325u64
+const FNV64_PRIME: u64 = 0x00000100000001b3u64
+
+// ----------------------------------------------------------------------------
+// 1. Ownership & String Helpers (zero leaked handles)
+// ----------------------------------------------------------------------------
+
+fn free_opt(h: Handle) -> i64 {
+  if u64(h) != 0u64 { r6_free(h) }
+  return 0i64
+}
+
+fn print_lit(s: str) -> i64 {
+  let rc: i64 = r6_print_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_lit(s: str) -> i64 {
+  let rc: i64 = r6_eprint_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_pair(prefix: str, detail: Handle) -> i64 {
+  if u64(detail) == 0u64 {
+    r6_eprint_str(prefix)
+    r6_free(prefix)
+    return 0i64
+  }
+  let full: Handle = r6_str_concat(prefix, detail)
+  r6_free(prefix)
+  r6_eprint_str(full)
+  r6_free(full)
+  return 0i64
+}
+
+fn eq_lit(a: Handle, lit: str) -> i64 {
+  if u64(a) == 0u64 {
+    r6_free(lit)
+    return 0i64
+  }
+  let r: i64 = r6_str_eq(a, lit)
+  r6_free(lit)
+  return r
+}
+
+fn str_slice(s: Handle, start: u64, end_pos: u64) -> Handle {
+  let n: u64 = r6_len(s)
+  let mut st: u64 = start
+  let mut en: u64 = end_pos
+  if st > n { st = n }
+  if en > n { en = n }
+  if en < st { en = st }
+  let out_len: u64 = en - st
+  let out: Handle = r6_alloc(out_len)
+  if out_len > 0u64 {
+    r6_copy(out, 0u64, s, st, out_len)
+  }
+  return out
+}
+
+fn str_clone(s: Handle) -> Handle {
+  if u64(s) == 0u64 { return Handle(0u64) }
+  return str_slice(s, 0u64, r6_len(s))
+}
+
+fn str_cmp(a: Handle, b: Handle) -> i64 {
+  let na: u64 = r6_len(a)
+  let nb: u64 = r6_len(b)
+  let lim: u64 = if na < nb { na } else { nb }
+  tether a as pa, la {
+    tether b as pb, lb {
+      let mut i: u64 = 0u64
+      while i < lim {
+        let ca: i64 = ptr_get8(pa, i, la)
+        let cb: i64 = ptr_get8(pb, i, lb)
+        if ca < cb { return -1i64 }
+        if ca > cb { return 1i64 }
+        i = i + 1u64
+      }
+    }
+  }
+  if na < nb { return -1i64 }
+  if na > nb { return 1i64 }
+  return 0i64
+}
+
+fn str_ends_with(s: Handle, suf: Handle) -> i64 {
+  let slen: u64 = r6_len(s)
+  let flen: u64 = r6_len(suf)
+  if flen > slen { return 0i64 }
+  let base: u64 = slen - flen
+  tether s as sp, sn {
+    tether suf as fp, fn_len {
+      let mut i: u64 = 0u64
+      while i < flen {
+        if ptr_get8(sp, base + i, sn) != ptr_get8(fp, i, fn_len) {
+          return 0i64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return 1i64
+}
+
+fn ends_with_lit(s: Handle, lit: str) -> i64 {
+  let r: i64 = str_ends_with(s, lit)
+  r6_free(lit)
+  return r
+}
+
+fn path_dirname(p: Handle) -> Handle {
+  let n: u64 = r6_len(p)
+  let mut i: u64 = n
+  while i > 0u64 {
+    i = i - 1u64
+    let ch: i64 = r6_get8(p, i)
+    if ch == 47i64 || ch == 92i64 {
+      if i == 0u64 { return "/" }
+      return str_slice(p, 0u64, i)
+    }
+  }
+  return "."
+}
+
+fn path_join(dir: Handle, name: Handle) -> Handle {
+  let dl: u64 = r6_len(dir)
+  if dl == 0u64 { return str_clone(name) }
+  let last: i64 = r6_get8(dir, dl - 1u64)
+  if last == 47i64 || last == 92i64 {
+    return r6_str_concat(dir, name)
+  }
+  let slash: Handle = "/"
+  let mid: Handle = r6_str_concat(dir, slash)
+  r6_free(slash)
+  let out: Handle = r6_str_concat(mid, name)
+  r6_free(mid)
+  return out
+}
+
+fn path_join_lit(dir: Handle, name: str) -> Handle {
+  let out: Handle = path_join(dir, name)
+  r6_free(name)
+  return out
+}
+
+fn mkdir_p(dir: Handle) -> i64 {
+  let n: u64 = r6_len(dir)
+  if n == 0u64 { return -1i64 }
+  let mut i: u64 = 1u64
+  while i < n {
+    let ch: i64 = r6_get8(dir, i)
+    if ch == 47i64 || ch == 92i64 {
+      let sub: Handle = str_slice(dir, 0u64, i)
+      let rc: i64 = r6_mkdir(sub)
+      r6_free(sub)
+      if rc != 0i64 { return -1i64 }
+    }
+    i = i + 1u64
+  }
+  return r6_mkdir(dir)
+}
+
+// ----------------------------------------------------------------------------
+// 2. Growable Byte Buffer (24-byte header: [data_h, len, cap])
+// ----------------------------------------------------------------------------
+
+fn buf_new(init_cap: u64) -> Handle {
+  let cap: u64 = if init_cap < 64u64 { 64u64 } else { init_cap }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(cap)
+  r6_set64(hdr, 0u64, i64(u64(data)))
+  r6_set64(hdr, 1u64, 0i64)
+  r6_set64(hdr, 2u64, i64(cap))
+  return hdr
+}
+
+fn buf_ensure(hdr: Handle, extra: u64) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  let mut cap: u64 = u64(r6_get64(hdr, 2u64))
+  let need: u64 = cur_len + extra
+  if need <= cap { return 0i64 }
+  while cap < need {
+    cap = cap * 2u64
+  }
+  r6_realloc(data, cap)
+  r6_set64(hdr, 2u64, i64(cap))
+  return 0i64
+}
+
+fn buf_push_byte(hdr: Handle, b: i64) -> i64 {
+  buf_ensure(hdr, 1u64)
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_set8(data, cur_len, b)
+  r6_set64(hdr, 1u64, i64(cur_len + 1u64))
+  return 0i64
+}
+
+fn buf_push_handle(hdr: Handle, s: Handle) -> i64 {
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 { return 0i64 }
+  buf_ensure(hdr, slen)
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_copy(data, cur_len, s, 0u64, slen)
+  r6_set64(hdr, 1u64, i64(cur_len + slen))
+  return 0i64
+}
+
+fn buf_push_lit(hdr: Handle, lit: str) -> i64 {
+  buf_push_handle(hdr, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn buf_finish(hdr: Handle) -> Handle {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_realloc(data, cur_len)
+  r6_free(hdr)
+  return data
+}
+
+// ----------------------------------------------------------------------------
+// 3. FNV-1a 64-bit Content Hash & Hex/Decimal Formatting
+// ----------------------------------------------------------------------------
+
+fn fnv1a64_bytes(buf: Handle) -> u64 {
+  let n: u64 = r6_len(buf)
+  let mut h: u64 = FNV64_OFFSET
+  if n == 0u64 { return h }
+  tether buf as p, plen {
+    let mut i: u64 = 0u64
+    while i < plen {
+      let b: u64 = u64(ptr_get8(p, i, plen))
+      h = (h ^ b) * FNV64_PRIME
+      i = i + 1u64
+    }
+  }
+  return h
+}
+
+fn hex_nibble(v: u64) -> i64 {
+  let d: u64 = v & 15u64
+  if d < 10u64 { return 48i64 + i64(d) }
+  return 87i64 + i64(d)
+}
+
+fn u64_to_hex16(val: u64) -> Handle {
+  let out: Handle = r6_alloc(16u64)
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let shift: u64 = (15u64 - i) * 4u64
+    let nib: u64 = (val >> shift) & 15u64
+    r6_set8(out, i, hex_nibble(nib))
+    i = i + 1u64
+  }
+  return out
+}
+
+fn u64_to_dec(val: u64) -> Handle {
+  if val == 0u64 { return "0" }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut v: u64 = val
+  let mut cnt: u64 = 0u64
+  while v > 0u64 {
+    let d: u64 = v % 10u64
+    r6_set8(tmp, cnt, 48i64 + i64(d))
+    v = v / 10u64
+    cnt = cnt + 1u64
+  }
+  let out: Handle = r6_alloc(cnt)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    r6_set8(out, i, r6_get8(tmp, cnt - 1u64 - i))
+    i = i + 1u64
+  }
+  r6_free(tmp)
+  return out
+}
+
+fn is_hex_lower(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  if c >= 97i64 && c <= 102i64 { return 1i64 }
+  return 0i64
+}
+
+fn parse_u64_dec(s: Handle, start: u64, end_pos: u64) -> i64 {
+  if end_pos <= start { return -1i64 }
+  let mut acc: u64 = 0u64
+  let mut i: u64 = start
+  while i < end_pos {
+    let c: i64 = r6_get8(s, i)
+    if c < 48i64 || c > 57i64 { return -1i64 }
+    let d: u64 = u64(c - 48i64)
+    if acc > 922337203685477580u64 { return -1i64 }
+    acc = acc * 10u64 + d
+    i = i + 1u64
+  }
+  return i64(acc)
+}
+
+// ----------------------------------------------------------------------------
+// 4. Subcommands: init, hash, lock, verify
+// ----------------------------------------------------------------------------
+
+fn print_help() -> i64 {
+  print_lit("Usage:")
+  print_lit("  runelle2-pkg --version")
+  print_lit("  runelle2-pkg --help")
+  print_lit("  runelle2-pkg init <dir> <name>")
+  print_lit("  runelle2-pkg hash <file>")
+  print_lit("  runelle2-pkg lock <manifest_or_dir> <file1> [file2...]")
+  print_lit("  runelle2-pkg verify <lockfile>")
+  return 0i64
+}
+
+fn cmd_init(argc: i64) -> i64 {
+  if argc < 4i64 {
+    eprint_lit("runelle2-pkg: init requires <dir> <name>")
+    return 1i64
+  }
+  let dir: Handle = r6_argv(2i64)
+  let name: Handle = r6_argv(3i64)
+  if r6_len(dir) == 0u64 || r6_len(name) == 0u64 {
+    r6_free(dir)
+    r6_free(name)
+    eprint_lit("runelle2-pkg: init <dir> and <name> must be non-empty")
+    return 1i64
+  }
+
+  let src_dir: Handle = path_join_lit(dir, "src")
+  if mkdir_p(src_dir) != 0i64 {
+    eprint_pair("runelle2-pkg: failed to create directory: ", src_dir)
+    r6_free(src_dir)
+    r6_free(dir)
+    r6_free(name)
+    return 1i64
+  }
+
+  // Build runelle.toml
+  let toml_path: Handle = path_join_lit(dir, "runelle.toml")
+  let tb: Handle = buf_new(256u64)
+  buf_push_lit(tb, "[package]\nname = \"")
+  buf_push_handle(tb, name)
+  buf_push_lit(tb, "\"\nversion = \"0.1.0\"\nedition = \"2.0\"\nentry = \"src/main.runelle\"\n")
+  let toml_bytes: Handle = buf_finish(tb)
+  let rc1: i64 = r6_file_write(toml_path, toml_bytes)
+  r6_free(toml_bytes)
+  if rc1 != 0i64 {
+    eprint_pair("runelle2-pkg: failed to write: ", toml_path)
+    r6_free(toml_path)
+    r6_free(src_dir)
+    r6_free(dir)
+    r6_free(name)
+    return 1i64
+  }
+
+  // Build src/main.runelle (valid Stage-6 hello world)
+  let main_path: Handle = path_join_lit(src_dir, "main.runelle")
+  let mb: Handle = buf_new(512u64)
+  buf_push_lit(mb, "program\n\nextern fn r6_print_str(s: str) -> i64\nextern fn r6_free(h: Handle) -> i64\n\nfn main() -> i64 {\n    let msg: Handle = \"Hello from ")
+  buf_push_handle(mb, name)
+  buf_push_lit(mb, "!\"\n    r6_print_str(msg)\n    r6_free(msg)\n    return 0i64\n}\n")
+  let main_bytes: Handle = buf_finish(mb)
+  let rc2: i64 = r6_file_write(main_path, main_bytes)
+  r6_free(main_bytes)
+  if rc2 != 0i64 {
+    eprint_pair("runelle2-pkg: failed to write: ", main_path)
+    r6_free(main_path)
+    r6_free(toml_path)
+    r6_free(src_dir)
+    r6_free(dir)
+    r6_free(name)
+    return 1i64
+  }
+
+  let outb: Handle = buf_new(128u64)
+  buf_push_lit(outb, "initialized ")
+  buf_push_handle(outb, name)
+  buf_push_lit(outb, " in ")
+  buf_push_handle(outb, dir)
+  let out_msg: Handle = buf_finish(outb)
+  r6_print_str(out_msg)
+  r6_free(out_msg)
+
+  r6_free(main_path)
+  r6_free(toml_path)
+  r6_free(src_dir)
+  r6_free(dir)
+  r6_free(name)
+  return 0i64
+}
+
+fn cmd_hash(argc: i64) -> i64 {
+  if argc < 3i64 {
+    eprint_lit("runelle2-pkg: hash requires <file>")
+    return 1i64
+  }
+  let file_path: Handle = r6_argv(2i64)
+  let data: Handle = r6_file_read(file_path)
+  if u64(data) == 0u64 {
+    eprint_pair("runelle2-pkg: failed to read file: ", file_path)
+    r6_free(file_path)
+    return 1i64
+  }
+  let hval: u64 = fnv1a64_bytes(data)
+  let flen: u64 = r6_len(data)
+  r6_free(data)
+
+  let hex_s: Handle = u64_to_hex16(hval)
+  let len_s: Handle = u64_to_dec(flen)
+  let ob: Handle = buf_new(64u64)
+  buf_push_handle(ob, hex_s)
+  buf_push_byte(ob, 58i64)
+  buf_push_handle(ob, len_s)
+  let line: Handle = buf_finish(ob)
+  r6_print_str(line)
+
+  r6_free(line)
+  r6_free(hex_s)
+  r6_free(len_s)
+  r6_free(file_path)
+  return 0i64
+}
+
+fn resolve_lock_target(target_arg: Handle) -> Handle {
+  if ends_with_lit(target_arg, "runelle.lock") != 0i64 {
+    return str_clone(target_arg)
+  }
+  if ends_with_lit(target_arg, "runelle.toml") != 0i64 {
+    let parent: Handle = path_dirname(target_arg)
+    let out: Handle = path_join_lit(parent, "runelle.lock")
+    r6_free(parent)
+    return out
+  }
+  return path_join_lit(target_arg, "runelle.lock")
+}
+
+fn free_handle_array(arr: Handle, cnt: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let elem: Handle = Handle(u64(r6_get64(arr, i)))
+    free_opt(elem)
+    i = i + 1u64
+  }
+  r6_free(arr)
+  return 0i64
+}
+
+fn cmd_lock(argc: i64) -> i64 {
+  if argc < 4i64 {
+    eprint_lit("runelle2-pkg: lock requires <manifest_or_dir> <file1> [file2...]")
+    return 1i64
+  }
+  let target_arg: Handle = r6_argv(2i64)
+  let lock_path: Handle = resolve_lock_target(target_arg)
+  r6_free(target_arg)
+
+  let n_files: u64 = u64(argc - 3i64)
+  let files: Handle = r6_alloc(n_files * 8u64)
+  let mut i: u64 = 0u64
+  while i < n_files {
+    let f: Handle = r6_argv(3i64 + i64(i))
+    r6_set64(files, i, i64(u64(f)))
+    i = i + 1u64
+  }
+
+  // Deterministic lexicographical sort (no handle pointer duplication)
+  let mut a: u64 = 0u64
+  while a < n_files {
+    let mut b: u64 = a + 1u64
+    while b < n_files {
+      let ha: Handle = Handle(u64(r6_get64(files, a)))
+      let hb: Handle = Handle(u64(r6_get64(files, b)))
+      if str_cmp(ha, hb) > 0i64 {
+        r6_set64(files, a, i64(u64(hb)))
+        r6_set64(files, b, i64(u64(ha)))
+      }
+      b = b + 1u64
+    }
+    a = a + 1u64
+  }
+
+  let lb: Handle = buf_new(512u64)
+  buf_push_lit(lb, "RLOCK2\n")
+
+  let mut locked_cnt: u64 = 0u64
+  let mut idx: u64 = 0u64
+  while idx < n_files {
+    let fp: Handle = Handle(u64(r6_get64(files, idx)))
+    // Deduplicate identical consecutive paths after sorting
+    let mut skip_dup: i64 = 0i64
+    if idx > 0u64 {
+      let prev_fp: Handle = Handle(u64(r6_get64(files, idx - 1u64)))
+      if r6_str_eq(prev_fp, fp) != 0i64 {
+        skip_dup = 1i64
+      }
+    }
+    if skip_dup == 0i64 {
+      let data: Handle = r6_file_read(fp)
+      if u64(data) == 0u64 {
+        eprint_pair("runelle2-pkg: lock failed, cannot read: ", fp)
+        let discard: Handle = buf_finish(lb)
+        r6_free(discard)
+        free_handle_array(files, n_files)
+        r6_free(lock_path)
+        return 1i64
+      }
+      let hval: u64 = fnv1a64_bytes(data)
+      let flen: u64 = r6_len(data)
+      r6_free(data)
+
+      let hex_s: Handle = u64_to_hex16(hval)
+      let len_s: Handle = u64_to_dec(flen)
+      buf_push_handle(lb, hex_s)
+      buf_push_byte(lb, 32i64)
+      buf_push_handle(lb, len_s)
+      buf_push_byte(lb, 32i64)
+      buf_push_handle(lb, fp)
+      buf_push_byte(lb, 10i64)
+      r6_free(hex_s)
+      r6_free(len_s)
+      locked_cnt = locked_cnt + 1u64
+    }
+    idx = idx + 1u64
+  }
+
+  let lock_bytes: Handle = buf_finish(lb)
+  let wrc: i64 = r6_file_write(lock_path, lock_bytes)
+  r6_free(lock_bytes)
+  free_handle_array(files, n_files)
+  if wrc != 0i64 {
+    eprint_pair("runelle2-pkg: failed to write lockfile: ", lock_path)
+    r6_free(lock_path)
+    return 1i64
+  }
+
+  let ob: Handle = buf_new(128u64)
+  let cnt_s: Handle = u64_to_dec(locked_cnt)
+  buf_push_lit(ob, "locked ")
+  buf_push_handle(ob, cnt_s)
+  buf_push_lit(ob, " files -> ")
+  buf_push_handle(ob, lock_path)
+  let msg: Handle = buf_finish(ob)
+  r6_print_str(msg)
+  r6_free(msg)
+  r6_free(cnt_s)
+  r6_free(lock_path)
+  return 0i64
+}
+
+fn verify_entry_line(buf: Handle, line_start: u64, line_end: u64) -> i64 {
+  let line_len: u64 = line_end - line_start
+  // Format: <16-hex> <dec-len> <path>
+  if line_len < 20u64 {
+    eprint_lit("runelle2-pkg: verify failed: malformed lockfile entry")
+    return 1i64
+  }
+  let mut hi: u64 = 0u64
+  while hi < 16u64 {
+    if is_hex_lower(r6_get8(buf, line_start + hi)) == 0i64 {
+      eprint_lit("runelle2-pkg: verify failed: invalid hex hash in lockfile")
+      return 1i64
+    }
+    hi = hi + 1u64
+  }
+  if r6_get8(buf, line_start + 16u64) != 32i64 {
+    eprint_lit("runelle2-pkg: verify failed: missing delimiter after hash")
+    return 1i64
+  }
+  let len_start: u64 = line_start + 17u64
+  let mut sp2: u64 = len_start
+  while sp2 < line_end && r6_get8(buf, sp2) != 32i64 {
+    sp2 = sp2 + 1u64
+  }
+  if sp2 == len_start || sp2 + 1u64 >= line_end {
+    eprint_lit("runelle2-pkg: verify failed: missing length or file path")
+    return 1i64
+  }
+  let exp_len: i64 = parse_u64_dec(buf, len_start, sp2)
+  if exp_len < 0i64 {
+    eprint_lit("runelle2-pkg: verify failed: invalid byte length in lockfile")
+    return 1i64
+  }
+
+  let exp_hex: Handle = str_slice(buf, line_start, line_start + 16u64)
+  let file_path: Handle = str_slice(buf, sp2 + 1u64, line_end)
+
+  let data: Handle = r6_file_read(file_path)
+  if u64(data) == 0u64 {
+    eprint_pair("runelle2-pkg: verify failed: missing file: ", file_path)
+    r6_free(exp_hex)
+    r6_free(file_path)
+    return 1i64
+  }
+  let actual_len: u64 = r6_len(data)
+  let actual_hash: u64 = fnv1a64_bytes(data)
+  r6_free(data)
+
+  let actual_hex: Handle = u64_to_hex16(actual_hash)
+  let ok_len: i64 = if actual_len == u64(exp_len) { 1i64 } else { 0i64 }
+  let ok_hex: i64 = r6_str_eq(exp_hex, actual_hex)
+  r6_free(exp_hex)
+  r6_free(actual_hex)
+
+  if ok_len == 0i64 || ok_hex == 0i64 {
+    eprint_pair("runelle2-pkg: verify failed: digest mismatch: ", file_path)
+    r6_free(file_path)
+    return 1i64
+  }
+
+  r6_free(file_path)
+  return 0i64
+}
+
+fn cmd_verify(argc: i64) -> i64 {
+  if argc < 3i64 {
+    eprint_lit("runelle2-pkg: verify requires <lockfile>")
+    return 1i64
+  }
+  let lock_arg: Handle = r6_argv(2i64)
+  let mut content: Handle = r6_file_read(lock_arg)
+  if u64(content) == 0u64 {
+    let alt: Handle = path_join_lit(lock_arg, "runelle.lock")
+    content = r6_file_read(alt)
+    r6_free(alt)
+    if u64(content) == 0u64 {
+      eprint_pair("runelle2-pkg: failed to read lockfile: ", lock_arg)
+      r6_free(lock_arg)
+      return 1i64
+    }
+  }
+  r6_free(lock_arg)
+
+  let n: u64 = r6_len(content)
+  let mut pos: u64 = 0u64
+  let mut header_end: u64 = 0u64
+  while header_end < n && r6_get8(content, header_end) != 10i64 {
+    header_end = header_end + 1u64
+  }
+  let mut hdr_trim: u64 = header_end
+  if hdr_trim > 0u64 && r6_get8(content, hdr_trim - 1u64) == 13i64 {
+    hdr_trim = hdr_trim - 1u64
+  }
+  let header: Handle = str_slice(content, 0u64, hdr_trim)
+  let valid_hdr: i64 = eq_lit(header, "RLOCK2")
+  r6_free(header)
+  if valid_hdr == 0i64 {
+    eprint_lit("runelle2-pkg: verify failed: invalid lockfile header (expected RLOCK2)")
+    r6_free(content)
+    return 1i64
+  }
+
+  pos = if header_end < n { header_end + 1u64 } else { n }
+  let mut checked: u64 = 0u64
+  while pos < n {
+    let line_start: u64 = pos
+    let mut line_end: u64 = pos
+    while line_end < n && r6_get8(content, line_end) != 10i64 {
+      line_end = line_end + 1u64
+    }
+    let next_pos: u64 = if line_end < n { line_end + 1u64 } else { n }
+    let mut trim_end: u64 = line_end
+    if trim_end > line_start && r6_get8(content, trim_end - 1u64) == 13i64 {
+      trim_end = trim_end - 1u64
+    }
+    if trim_end > line_start {
+      let rc: i64 = verify_entry_line(content, line_start, trim_end)
+      if rc != 0i64 {
+        r6_free(content)
+        return 1i64
+      }
+      checked = checked + 1u64
+    }
+    pos = next_pos
+  }
+  r6_free(content)
+
+  let ob: Handle = buf_new(64u64)
+  let cnt_s: Handle = u64_to_dec(checked)
+  buf_push_lit(ob, "verified ")
+  buf_push_handle(ob, cnt_s)
+  buf_push_lit(ob, " files OK")
+  let msg: Handle = buf_finish(ob)
+  r6_print_str(msg)
+  r6_free(msg)
+  r6_free(cnt_s)
+  return 0i64
+}
+
+fn run_cli() -> i64 {
+  let argc: i64 = r6_argc()
+  if argc < 2i64 {
+    return print_help()
+  }
+  let cmd: Handle = r6_argv(1i64)
+  if eq_lit(cmd, "--version") != 0i64 || eq_lit(cmd, "-V") != 0i64 {
+    r6_free(cmd)
+    print_lit("runelle2-pkg 2.0.0-stage6")
+    return 0i64
+  }
+  if eq_lit(cmd, "--help") != 0i64 || eq_lit(cmd, "-h") != 0i64 || eq_lit(cmd, "help") != 0i64 {
+    r6_free(cmd)
+    return print_help()
+  }
+  if eq_lit(cmd, "init") != 0i64 {
+    r6_free(cmd)
+    return cmd_init(argc)
+  }
+  if eq_lit(cmd, "hash") != 0i64 {
+    r6_free(cmd)
+    return cmd_hash(argc)
+  }
+  if eq_lit(cmd, "lock") != 0i64 {
+    r6_free(cmd)
+    return cmd_lock(argc)
+  }
+  if eq_lit(cmd, "verify") != 0i64 {
+    r6_free(cmd)
+    return cmd_verify(argc)
+  }
+  eprint_pair("runelle2-pkg: unknown command: ", cmd)
+  r6_free(cmd)
+  return 1i64
+}
+
+fn main() -> i64 {
+  let rc: i64 = run_cli()
+  geis r6_vheap_live_handles() == 0u64
+  return rc
+}

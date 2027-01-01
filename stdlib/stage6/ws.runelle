@@ -1,0 +1,233 @@
+module s6_ws
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// ---------------------------------------------------------------------------
+// RFC 6455 WebSocket Wire Framing (7-bit, 16-bit, 64-bit lengths + 4B XOR mask)
+//
+// Decoded frame Handle layout (40 bytes = 5 x i64):
+//   [0] opcode         (0..15: 0=cont, 1=text, 2=bin, 8=close, 9=ping, 10=pong)
+//   [1] fin            (0 or 1)
+//   [2] masked         (0 or 1)
+//   [3] payload_handle (owned Handle; freed by ws_frame_free)
+//   [4] consumed_bytes (total wire bytes consumed from input frame)
+// ---------------------------------------------------------------------------
+
+fn ws_priv_mask_byte(mask_key: u64, lane: u64) -> i64 {
+  let k: u64 = lane & 3u64
+  if k == 0u64 { return i64(shr(mask_key, 24u64) & 255u64) }
+  if k == 1u64 { return i64(shr(mask_key, 16u64) & 255u64) }
+  if k == 2u64 { return i64(shr(mask_key, 8u64) & 255u64) }
+  return i64(mask_key & 255u64)
+}
+
+export fn ws_encode_frame(opcode: i64, fin: i64, masked: i64, mask_key: u64, payload: Handle) -> Handle {
+  let plen: u64 = if u64(payload) != 0u64 { r6_len(payload) } else { 0u64 }
+  let is_masked: i64 = if masked != 0i64 { 1i64 } else { 0i64 }
+
+  let ext_len_bytes: u64 = if plen <= 125u64 {
+    0u64
+  } else if plen <= 65535u64 {
+    2u64
+  } else {
+    8u64
+  }
+  let mask_bytes: u64 = if is_masked != 0i64 { 4u64 } else { 0u64 }
+  let hdr_len: u64 = 2u64 + ext_len_bytes + mask_bytes
+  let total_len: u64 = hdr_len + plen
+
+  let out: Handle = r6_alloc(total_len)
+
+  let b0: i64 = (if fin != 0i64 { 128i64 } else { 0i64 }) | (opcode & 15i64)
+  let len7: i64 = if plen <= 125u64 {
+    i64(plen)
+  } else if plen <= 65535u64 {
+    126i64
+  } else {
+    127i64
+  }
+  let b1: i64 = (if is_masked != 0i64 { 128i64 } else { 0i64 }) | len7
+
+  let m0: i64 = ws_priv_mask_byte(mask_key, 0u64)
+  let m1: i64 = ws_priv_mask_byte(mask_key, 1u64)
+  let m2: i64 = ws_priv_mask_byte(mask_key, 2u64)
+  let m3: i64 = ws_priv_mask_byte(mask_key, 3u64)
+
+  tether out as op, on {
+    ptr_set8(op, 0u64, on, b0)
+    ptr_set8(op, 1u64, on, b1)
+    let mut pos: u64 = 2u64
+    if ext_len_bytes == 2u64 {
+      ptr_set8(op, pos, on, i64(shr(plen, 8u64) & 255u64))
+      ptr_set8(op, pos + 1u64, on, i64(plen & 255u64))
+      pos = pos + 2u64
+    } else if ext_len_bytes == 8u64 {
+      ptr_set8(op, pos + 0u64, on, i64(shr(plen, 56u64) & 255u64))
+      ptr_set8(op, pos + 1u64, on, i64(shr(plen, 48u64) & 255u64))
+      ptr_set8(op, pos + 2u64, on, i64(shr(plen, 40u64) & 255u64))
+      ptr_set8(op, pos + 3u64, on, i64(shr(plen, 32u64) & 255u64))
+      ptr_set8(op, pos + 4u64, on, i64(shr(plen, 24u64) & 255u64))
+      ptr_set8(op, pos + 5u64, on, i64(shr(plen, 16u64) & 255u64))
+      ptr_set8(op, pos + 6u64, on, i64(shr(plen, 8u64) & 255u64))
+      ptr_set8(op, pos + 7u64, on, i64(plen & 255u64))
+      pos = pos + 8u64
+    }
+    if is_masked != 0i64 {
+      ptr_set8(op, pos + 0u64, on, m0)
+      ptr_set8(op, pos + 1u64, on, m1)
+      ptr_set8(op, pos + 2u64, on, m2)
+      ptr_set8(op, pos + 3u64, on, m3)
+      pos = pos + 4u64
+    }
+    if plen > 0u64 {
+      tether payload as pp, pn {
+        let mut i: u64 = 0u64
+        if is_masked != 0i64 {
+          while i < plen {
+            let lane: u64 = i & 3u64
+            let mk: i64 = if lane == 0u64 { m0 } else if lane == 1u64 { m1 } else if lane == 2u64 { m2 } else { m3 }
+            let pv: i64 = ptr_get8(pp, i, pn)
+            ptr_set8(op, pos + i, on, (pv ^ mk) & 255i64)
+            i = i + 1u64
+          }
+        } else {
+          while i < plen {
+            ptr_set8(op, pos + i, on, ptr_get8(pp, i, pn))
+            i = i + 1u64
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+export fn ws_decode_frame(frame: Handle) -> Handle {
+  if u64(frame) == 0u64 { return Handle(0u64) }
+  let flen: u64 = r6_len(frame)
+  if flen < 2u64 { return Handle(0u64) }
+
+  let b0: i64 = r6_get8(frame, 0u64)
+  let b1: i64 = r6_get8(frame, 1u64)
+
+  // RFC 6455: RSV1..RSV3 must be 0 when no extension is negotiated
+  if (b0 & 112i64) != 0i64 { return Handle(0u64) }
+
+  let fin: i64 = if (b0 & 128i64) != 0i64 { 1i64 } else { 0i64 }
+  let opcode: i64 = b0 & 15i64
+  let masked: i64 = if (b1 & 128i64) != 0i64 { 1i64 } else { 0i64 }
+  let len7: u64 = u64(b1 & 127i64)
+
+  let mut pos: u64 = 2u64
+  let mut plen: u64 = 0u64
+
+  if len7 <= 125u64 {
+    plen = len7
+  } else if len7 == 126u64 {
+    if flen < pos + 2u64 { return Handle(0u64) }
+    let hi: u64 = u64(r6_get8(frame, pos))
+    let lo: u64 = u64(r6_get8(frame, pos + 1u64))
+    plen = shl(hi, 8u64) | lo
+    pos = pos + 2u64
+  } else {
+    if flen < pos + 8u64 { return Handle(0u64) }
+    let msb: i64 = r6_get8(frame, pos)
+    // RFC 6455: most significant bit of 64-bit length MUST be 0
+    if (msb & 128i64) != 0i64 { return Handle(0u64) }
+    plen = shl(u64(r6_get8(frame, pos + 0u64)), 56u64) |
+           shl(u64(r6_get8(frame, pos + 1u64)), 48u64) |
+           shl(u64(r6_get8(frame, pos + 2u64)), 40u64) |
+           shl(u64(r6_get8(frame, pos + 3u64)), 32u64) |
+           shl(u64(r6_get8(frame, pos + 4u64)), 24u64) |
+           shl(u64(r6_get8(frame, pos + 5u64)), 16u64) |
+           shl(u64(r6_get8(frame, pos + 6u64)), 8u64) |
+           u64(r6_get8(frame, pos + 7u64))
+    pos = pos + 8u64
+  }
+
+  let mut m0: i64 = 0i64
+  let mut m1: i64 = 0i64
+  let mut m2: i64 = 0i64
+  let mut m3: i64 = 0i64
+  if masked != 0i64 {
+    if flen < pos + 4u64 { return Handle(0u64) }
+    m0 = r6_get8(frame, pos + 0u64)
+    m1 = r6_get8(frame, pos + 1u64)
+    m2 = r6_get8(frame, pos + 2u64)
+    m3 = r6_get8(frame, pos + 3u64)
+    pos = pos + 4u64
+  }
+
+  if plen > flen - pos { return Handle(0u64) }
+
+  let payload_h: Handle = r6_alloc(plen)
+  if plen > 0u64 {
+    tether frame as fp, fn_len {
+      tether payload_h as pp, pn_len {
+        let mut i: u64 = 0u64
+        if masked != 0i64 {
+          while i < plen {
+            let lane: u64 = i & 3u64
+            let mk: i64 = if lane == 0u64 { m0 } else if lane == 1u64 { m1 } else if lane == 2u64 { m2 } else { m3 }
+            let fv: i64 = ptr_get8(fp, pos + i, fn_len)
+            ptr_set8(pp, i, pn_len, (fv ^ mk) & 255i64)
+            i = i + 1u64
+          }
+        } else {
+          while i < plen {
+            ptr_set8(pp, i, pn_len, ptr_get8(fp, pos + i, fn_len))
+            i = i + 1u64
+          }
+        }
+      }
+    }
+  }
+
+  let consumed: i64 = i64(pos + plen)
+  let desc: Handle = r6_alloc(40u64)
+  r6_set64(desc, 0u64, opcode)
+  r6_set64(desc, 1u64, fin)
+  r6_set64(desc, 2u64, masked)
+  r6_set64(desc, 3u64, i64(u64(payload_h)))
+  r6_set64(desc, 4u64, consumed)
+  return desc
+}
+
+export fn ws_frame_opcode(f: Handle) -> i64 {
+  if u64(f) == 0u64 { return -1i64 }
+  return r6_get64(f, 0u64)
+}
+
+export fn ws_frame_fin(f: Handle) -> i64 {
+  if u64(f) == 0u64 { return 0i64 }
+  return r6_get64(f, 1u64)
+}
+
+export fn ws_frame_masked(f: Handle) -> i64 {
+  if u64(f) == 0u64 { return 0i64 }
+  return r6_get64(f, 2u64)
+}
+
+export fn ws_frame_payload(f: Handle) -> Handle {
+  if u64(f) == 0u64 { return Handle(0u64) }
+  return Handle(u64(r6_get64(f, 3u64)))
+}
+
+export fn ws_frame_consumed(f: Handle) -> i64 {
+  if u64(f) == 0u64 { return 0i64 }
+  return r6_get64(f, 4u64)
+}
+
+export fn ws_frame_free(f: Handle) -> i64 {
+  if u64(f) == 0u64 { return 0i64 }
+  let ph: Handle = Handle(u64(r6_get64(f, 3u64)))
+  if u64(ph) != 0u64 { r6_free(ph) }
+  r6_free(f)
+  return 0i64
+}

@@ -1,0 +1,547 @@
+// Runelle Stage-6d Standard Library: MIME Lookup, Content-Type Parameters & HTTP Multipart/Form-Data Parser
+// Pure Stage-6c Runelle (RFC 9110 / RFC 7578, pinned tether scanning, zero-leak ownership)
+module s6_mime
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+
+fn s6mi_lower(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c + 32i64 }
+  return c
+}
+
+fn s6mi_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 { return 1i64 }
+  return 0i64
+}
+
+fn s6mi_clone(s: Handle) -> Handle {
+  let n: u64 = r6_len(s)
+  let out: Handle = r6_alloc(n)
+  if n > 0u64 {
+    tether s as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < sn {
+          ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn s6mi_slice(sp: u64, sn: u64, start: u64, end: u64) -> Handle {
+  if end <= start { return r6_alloc(0u64) }
+  let len: u64 = end - start
+  let out: Handle = r6_alloc(len)
+  tether out as dp, dn {
+    let mut i: u64 = 0u64
+    while i < len {
+      ptr_set8(dp, i, dn, ptr_get8(sp, start + i, sn))
+      i = i + 1u64
+    }
+  }
+  return out
+}
+
+fn s6mi_eq_ci_slice(sp: u64, sn: u64, s: u64, e: u64, lit: str) -> i64 {
+  let l_len: u64 = r6_len(lit)
+  let mut eq: i64 = 0i64
+  if e - s == l_len {
+    eq = 1i64
+    if l_len > 0u64 {
+      tether lit as lp, ln {
+        let mut i: u64 = 0u64
+        while i < ln {
+          if s6mi_lower(ptr_get8(sp, s + i, sn)) != s6mi_lower(ptr_get8(lp, i, ln)) {
+            eq = 0i64
+            break
+          }
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  r6_free(lit)
+  return eq
+}
+
+// ============================================================================
+// 1. MIME Type Lookup by Extension / Path
+// ============================================================================
+
+// Returns canonical MIME type String for extension `ext` (case-insensitive, with or without leading `.`).
+export fn mime_from_ext(ext: str) -> String {
+  let elen: u64 = r6_len(ext)
+  if elen == 0u64 { return "application/octet-stream" }
+  tether ext as sp, sn {
+    let mut s: u64 = 0u64
+    if ptr_get8(sp, 0u64, sn) == 46i64 { s = 1u64 }
+    if s >= sn { return "application/octet-stream" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "html") != 0i64 || s6mi_eq_ci_slice(sp, sn, s, sn, "htm") != 0i64 { return "text/html; charset=utf-8" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "css") != 0i64 { return "text/css; charset=utf-8" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "js") != 0i64 || s6mi_eq_ci_slice(sp, sn, s, sn, "mjs") != 0i64 { return "application/javascript; charset=utf-8" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "json") != 0i64 { return "application/json" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "xml") != 0i64 { return "application/xml" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "txt") != 0i64 || s6mi_eq_ci_slice(sp, sn, s, sn, "log") != 0i64 || s6mi_eq_ci_slice(sp, sn, s, sn, "runelle") != 0i64 { return "text/plain; charset=utf-8" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "md") != 0i64 { return "text/markdown; charset=utf-8" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "csv") != 0i64 { return "text/csv; charset=utf-8" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "yaml") != 0i64 || s6mi_eq_ci_slice(sp, sn, s, sn, "yml") != 0i64 { return "application/yaml" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "toml") != 0i64 { return "application/toml" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "wasm") != 0i64 { return "application/wasm" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "pdf") != 0i64 { return "application/pdf" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "zip") != 0i64 { return "application/zip" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "gz") != 0i64 { return "application/gzip" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "png") != 0i64 { return "image/png" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "jpg") != 0i64 || s6mi_eq_ci_slice(sp, sn, s, sn, "jpeg") != 0i64 { return "image/jpeg" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "gif") != 0i64 { return "image/gif" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "webp") != 0i64 { return "image/webp" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "svg") != 0i64 { return "image/svg+xml" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "ico") != 0i64 { return "image/x-icon" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "wav") != 0i64 { return "audio/wav" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "mp3") != 0i64 { return "audio/mpeg" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "mp4") != 0i64 { return "video/mp4" }
+    if s6mi_eq_ci_slice(sp, sn, s, sn, "woff2") != 0i64 { return "font/woff2" }
+  }
+  return "application/octet-stream"
+}
+
+// Extracts the extension from POSIX/Windows file path `path` and returns its MIME type String.
+export fn mime_from_path(path: str) -> String {
+  let plen: u64 = r6_len(path)
+  if plen == 0u64 { return "application/octet-stream" }
+  let mut dot: i64 = -1i64
+  tether path as sp, sn {
+    let mut base_start: u64 = 0u64
+    let mut i: u64 = sn
+    while i > 0u64 {
+      i = i - 1u64
+      let c: i64 = ptr_get8(sp, i, sn)
+      if c == 47i64 || c == 92i64 {
+        base_start = i + 1u64
+        break
+      }
+    }
+    let mut k: u64 = sn
+    while k > base_start + 1u64 {
+      k = k - 1u64
+      if ptr_get8(sp, k, sn) == 46i64 {
+        dot = i64(k)
+        break
+      }
+    }
+  }
+  if dot < 0i64 { return "application/octet-stream" }
+  let mut ext_h: Handle = Handle(0u64)
+  tether path as sp, sn {
+    ext_h = s6mi_slice(sp, sn, u64(dot), sn)
+  }
+  let res: String = mime_from_ext(ext_h)
+  r6_free(ext_h)
+  return res
+}
+
+// ============================================================================
+// 2. Content-Type & Parameter Parser (RFC 9110 / RFC 2045)
+// ============================================================================
+
+// Extracts normalized lowercase MIME essence (`type/subtype` before `;`) from a Content-Type header.
+export fn ct_essence(header: str) -> String {
+  let hlen: u64 = r6_len(header)
+  if hlen == 0u64 { return r6_alloc(0u64) }
+  let mut s: u64 = 0u64
+  let mut e: u64 = hlen
+  tether header as sp, sn {
+    let mut i: u64 = 0u64
+    while i < sn && ptr_get8(sp, i, sn) != 59i64 { i = i + 1u64 }
+    e = i
+    while s < e && s6mi_is_ws(ptr_get8(sp, s, sn)) != 0i64 { s = s + 1u64 }
+    while e > s && s6mi_is_ws(ptr_get8(sp, e - 1u64, sn)) != 0i64 { e = e - 1u64 }
+  }
+  let out: Handle = r6_alloc(e - s)
+  if e > s {
+    tether header as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < dn {
+          ptr_set8(dp, i, dn, s6mi_lower(ptr_get8(sp, s + i, sn)))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+// Returns 1 if Content-Type header `ct` represents a UTF-8/textual media type, else 0.
+export fn mime_is_text(ct: str) -> i64 {
+  let ess: String = ct_essence(ct)
+  let elen: u64 = r6_len(ess)
+  let mut is_t: i64 = 0i64
+  if elen > 0u64 {
+    tether ess as sp, sn {
+      if sn >= 5u64 && ptr_get8(sp, 0u64, sn) == 116i64 && ptr_get8(sp, 1u64, sn) == 101i64 && ptr_get8(sp, 2u64, sn) == 120i64 && ptr_get8(sp, 3u64, sn) == 116i64 && ptr_get8(sp, 4u64, sn) == 47i64 {
+        is_t = 1i64
+      } else if s6mi_eq_ci_slice(sp, sn, 0u64, sn, "application/json") != 0i64 || s6mi_eq_ci_slice(sp, sn, 0u64, sn, "application/javascript") != 0i64 || s6mi_eq_ci_slice(sp, sn, 0u64, sn, "application/xml") != 0i64 || s6mi_eq_ci_slice(sp, sn, 0u64, sn, "application/yaml") != 0i64 || s6mi_eq_ci_slice(sp, sn, 0u64, sn, "application/toml") != 0i64 || s6mi_eq_ci_slice(sp, sn, 0u64, sn, "image/svg+xml") != 0i64 {
+        is_t = 1i64
+      }
+    }
+  }
+  r6_free(ess)
+  return is_t
+}
+
+fn s6mi_ct_param_slice(sp: u64, sn: u64, hs: u64, he: u64, param_name: str) -> String {
+  let pname_len: u64 = r6_len(param_name)
+  if pname_len == 0u64 || hs >= he { return Handle(0u64) }
+  let mut pos: u64 = hs
+  // Advance past primary value before first `;`
+  while pos < he && ptr_get8(sp, pos, sn) != 59i64 { pos = pos + 1u64 }
+  while pos < he {
+    if ptr_get8(sp, pos, sn) == 59i64 { pos = pos + 1u64 }
+    while pos < he && s6mi_is_ws(ptr_get8(sp, pos, sn)) != 0i64 { pos = pos + 1u64 }
+    if pos >= he { break }
+    let ks: u64 = pos
+    while pos < he && ptr_get8(sp, pos, sn) != 61i64 && ptr_get8(sp, pos, sn) != 59i64 { pos = pos + 1u64 }
+    let mut ke: u64 = pos
+    while ke > ks && s6mi_is_ws(ptr_get8(sp, ke - 1u64, sn)) != 0i64 { ke = ke - 1u64 }
+    if pos >= he || ptr_get8(sp, pos, sn) != 61i64 { continue }
+    pos = pos + 1u64
+    while pos < he && s6mi_is_ws(ptr_get8(sp, pos, sn)) != 0i64 { pos = pos + 1u64 }
+    let mut is_quoted: i64 = 0i64
+    let mut vs: u64 = pos
+    let mut ve: u64 = pos
+    if pos < he && ptr_get8(sp, pos, sn) == 34i64 {
+      is_quoted = 1i64
+      pos = pos + 1u64
+      vs = pos
+      while pos < he {
+        let c: i64 = ptr_get8(sp, pos, sn)
+        if c == 92i64 && pos + 1u64 < he { pos = pos + 2u64 continue }
+        if c == 34i64 { break }
+        pos = pos + 1u64
+      }
+      ve = pos
+      if pos < he && ptr_get8(sp, pos, sn) == 34i64 { pos = pos + 1u64 }
+      while pos < he && ptr_get8(sp, pos, sn) != 59i64 { pos = pos + 1u64 }
+    } else {
+      vs = pos
+      while pos < he && ptr_get8(sp, pos, sn) != 59i64 { pos = pos + 1u64 }
+      ve = pos
+      while ve > vs && s6mi_is_ws(ptr_get8(sp, ve - 1u64, sn)) != 0i64 { ve = ve - 1u64 }
+    }
+
+    // Compare parameter name case-insensitively
+    let mut matched: i64 = 0i64
+    if ke - ks == pname_len {
+      matched = 1i64
+      tether param_name as pp, pn {
+        let mut j: u64 = 0u64
+        while j < pn {
+          if s6mi_lower(ptr_get8(sp, ks + j, sn)) != s6mi_lower(ptr_get8(pp, j, pn)) {
+            matched = 0i64
+            break
+          }
+          j = j + 1u64
+        }
+      }
+    }
+    if matched != 0i64 {
+      if is_quoted == 0i64 {
+        return s6mi_slice(sp, sn, vs, ve)
+      }
+      let mut out_len: u64 = 0u64
+      let mut r: u64 = vs
+      while r < ve {
+        if ptr_get8(sp, r, sn) == 92i64 && r + 1u64 < ve { r = r + 2u64 } else { r = r + 1u64 }
+        out_len = out_len + 1u64
+      }
+      let out: Handle = r6_alloc(out_len)
+      if out_len > 0u64 {
+        tether out as dp, dn {
+          let mut wp: u64 = 0u64
+          r = vs
+          while r < ve {
+            let c: i64 = ptr_get8(sp, r, sn)
+            if c == 92i64 && r + 1u64 < ve {
+              ptr_set8(dp, wp, dn, ptr_get8(sp, r + 1u64, sn))
+              r = r + 2u64
+            } else {
+              ptr_set8(dp, wp, dn, c)
+              r = r + 1u64
+            }
+            wp = wp + 1u64
+          }
+        }
+      }
+      return out
+    }
+  }
+  return Handle(0u64)
+}
+
+// Extracts parameter `param_name` (case-insensitive, quoted or unquoted) from a Content-Type
+// or Content-Disposition header value, or returns Handle(0u64) if absent.
+export fn ct_param(header: str, param_name: str) -> String {
+  let hlen: u64 = r6_len(header)
+  if hlen == 0u64 { return Handle(0u64) }
+  tether header as sp, sn {
+    return s6mi_ct_param_slice(sp, sn, 0u64, sn, param_name)
+  }
+  return Handle(0u64)
+}
+
+// ============================================================================
+// 3. HTTP multipart/form-data Boundary Parser (RFC 7578)
+// Header (48B): [0]=count, [1]=cap, [2]=names_h, [3]=filenames_h, [4]=cts_h, [5]=bodies_h
+// ============================================================================
+
+fn s6mi_mp_new() -> Handle {
+  let mp: Handle = r6_alloc(48u64)
+  r6_set64(mp, 0u64, 0i64)
+  r6_set64(mp, 1u64, 8i64)
+  r6_set64(mp, 2u64, i64(u64(r6_alloc(8u64 * 8u64))))
+  r6_set64(mp, 3u64, i64(u64(r6_alloc(8u64 * 8u64))))
+  r6_set64(mp, 4u64, i64(u64(r6_alloc(8u64 * 8u64))))
+  r6_set64(mp, 5u64, i64(u64(r6_alloc(8u64 * 8u64))))
+  return mp
+}
+
+fn s6mi_mp_push(mp: Handle, name_h: Handle, file_h: Handle, ct_h: Handle, body_h: Handle) -> i64 {
+  let cnt: u64 = u64(r6_get64(mp, 0u64))
+  let mut cap: u64 = u64(r6_get64(mp, 1u64))
+  let mut names: Handle = Handle(u64(r6_get64(mp, 2u64)))
+  let mut files: Handle = Handle(u64(r6_get64(mp, 3u64)))
+  let mut cts: Handle = Handle(u64(r6_get64(mp, 4u64)))
+  let mut bodies: Handle = Handle(u64(r6_get64(mp, 5u64)))
+  if cnt >= cap {
+    cap = cap * 2u64
+    names = r6_realloc(names, cap * 8u64)
+    files = r6_realloc(files, cap * 8u64)
+    cts = r6_realloc(cts, cap * 8u64)
+    bodies = r6_realloc(bodies, cap * 8u64)
+    r6_set64(mp, 1u64, i64(cap))
+    r6_set64(mp, 2u64, i64(u64(names)))
+    r6_set64(mp, 3u64, i64(u64(files)))
+    r6_set64(mp, 4u64, i64(u64(cts)))
+    r6_set64(mp, 5u64, i64(u64(bodies)))
+  }
+  r6_set64(names, cnt, i64(u64(name_h)))
+  r6_set64(files, cnt, i64(u64(file_h)))
+  r6_set64(cts, cnt, i64(u64(ct_h)))
+  r6_set64(bodies, cnt, i64(u64(body_h)))
+  r6_set64(mp, 0u64, i64(cnt + 1u64))
+  return i64(cnt + 1u64)
+}
+
+fn s6mi_match_delim(sp: u64, sn: u64, pos: u64, bp: u64, bn: u64) -> i64 {
+  if pos >= sn || sn - pos < bn + 2u64 { return 0i64 }
+  if ptr_get8(sp, pos, sn) != 45i64 || ptr_get8(sp, pos + 1u64, sn) != 45i64 { return 0i64 }
+  let mut i: u64 = 0u64
+  while i < bn {
+    if ptr_get8(sp, pos + 2u64 + i, sn) != ptr_get8(bp, i, bn) { return 0i64 }
+    i = i + 1u64
+  }
+  return 1i64
+}
+
+fn s6mi_find_delim(sp: u64, sn: u64, start: u64, bp: u64, bn: u64) -> i64 {
+  let dlen: u64 = bn + 2u64
+  if start >= sn || sn - start < dlen { return -1i64 }
+  let limit: u64 = sn - dlen
+  let mut i: u64 = start
+  while i <= limit {
+    if ptr_get8(sp, i, sn) == 45i64 && s6mi_match_delim(sp, sn, i, bp, bn) != 0i64 {
+      return i64(i)
+    }
+    i = i + 1u64
+  }
+  return -1i64
+}
+
+// Frees a parsed multipart handle and all owned part strings/bodies.
+export fn multipart_free(mp: Handle) -> i64 {
+  let cnt: u64 = u64(r6_get64(mp, 0u64))
+  let names: Handle = Handle(u64(r6_get64(mp, 2u64)))
+  let files: Handle = Handle(u64(r6_get64(mp, 3u64)))
+  let cts: Handle = Handle(u64(r6_get64(mp, 4u64)))
+  let bodies: Handle = Handle(u64(r6_get64(mp, 5u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    r6_free(Handle(u64(r6_get64(names, i))))
+    r6_free(Handle(u64(r6_get64(files, i))))
+    r6_free(Handle(u64(r6_get64(cts, i))))
+    r6_free(Handle(u64(r6_get64(bodies, i))))
+    i = i + 1u64
+  }
+  r6_free(bodies)
+  r6_free(cts)
+  r6_free(files)
+  r6_free(names)
+  return r6_free(mp)
+}
+
+// Parses an HTTP `multipart/form-data` payload `body` using `boundary` (without leading `--`).
+// Returns a multipart handle (release via multipart_free), or Handle(0u64) if malformed.
+export fn multipart_parse(body: Handle, boundary: str) -> Handle {
+  let blen: u64 = r6_len(boundary)
+  let slen: u64 = r6_len(body)
+  if blen == 0u64 || slen < blen + 4u64 {
+    return Handle(0u64)
+  }
+  let mp: Handle = s6mi_mp_new()
+  let mut closed: i64 = 0i64
+
+  tether body as sp, sn {
+    tether boundary as bp, bn {
+      let first_i: i64 = s6mi_find_delim(sp, sn, 0u64, bp, bn)
+      if first_i >= 0i64 {
+        let mut pos: u64 = u64(first_i) + bn + 2u64
+        while pos < sn {
+          // Check closing `--`
+          if sn - pos >= 2u64 && ptr_get8(sp, pos, sn) == 45i64 && ptr_get8(sp, pos + 1u64, sn) == 45i64 {
+            closed = 1i64
+            break
+          }
+          // Skip CRLF or LF after boundary
+          if sn - pos >= 2u64 && ptr_get8(sp, pos, sn) == 13i64 && ptr_get8(sp, pos + 1u64, sn) == 10i64 {
+            pos = pos + 2u64
+          } else if pos < sn && ptr_get8(sp, pos, sn) == 10i64 {
+            pos = pos + 1u64
+          } else {
+            break
+          }
+
+          // Parse part headers until empty line
+          let mut name_h: Handle = r6_alloc(0u64)
+          let mut file_h: Handle = r6_alloc(0u64)
+          let mut ct_h: Handle = r6_alloc(0u64)
+          let mut hdr_ok: i64 = 0i64
+
+          while pos < sn {
+            let ls: u64 = pos
+            while pos < sn && ptr_get8(sp, pos, sn) != 10i64 { pos = pos + 1u64 }
+            let mut le: u64 = pos
+            if le > ls && ptr_get8(sp, le - 1u64, sn) == 13i64 { le = le - 1u64 }
+            if pos < sn && ptr_get8(sp, pos, sn) == 10i64 { pos = pos + 1u64 }
+            if le == ls {
+              hdr_ok = 1i64
+              break
+            }
+            // Find `:` in header line
+            let mut col: i64 = -1i64
+            let mut k: u64 = ls
+            while k < le {
+              if ptr_get8(sp, k, sn) == 58i64 { col = i64(k) break }
+              k = k + 1u64
+            }
+            if col > i64(ls) {
+              let mut vs: u64 = u64(col) + 1u64
+              let mut ve: u64 = le
+              while vs < ve && s6mi_is_ws(ptr_get8(sp, vs, sn)) != 0i64 { vs = vs + 1u64 }
+              while ve > vs && s6mi_is_ws(ptr_get8(sp, ve - 1u64, sn)) != 0i64 { ve = ve - 1u64 }
+              if s6mi_eq_ci_slice(sp, sn, ls, u64(col), "content-disposition") != 0i64 {
+                let p_name: str = "name"
+                let p_file: str = "filename"
+                let dn: Handle = s6mi_ct_param_slice(sp, sn, vs, ve, p_name)
+                let df: Handle = s6mi_ct_param_slice(sp, sn, vs, ve, p_file)
+                r6_free(p_file)
+                r6_free(p_name)
+                if u64(dn) != 0u64 { r6_free(name_h) name_h = dn }
+                if u64(df) != 0u64 { r6_free(file_h) file_h = df }
+              } else if s6mi_eq_ci_slice(sp, sn, ls, u64(col), "content-type") != 0i64 {
+                r6_free(ct_h)
+                ct_h = s6mi_slice(sp, sn, vs, ve)
+              }
+            }
+          }
+
+          if hdr_ok == 0i64 {
+            r6_free(ct_h) r6_free(file_h) r6_free(name_h)
+            break
+          }
+          let body_s: u64 = pos
+          let next_i: i64 = s6mi_find_delim(sp, sn, body_s, bp, bn)
+          if next_i < 0i64 {
+            r6_free(ct_h) r6_free(file_h) r6_free(name_h)
+            break
+          }
+          // Strip single preceding CRLF or LF before boundary delimiter
+          let mut body_e: u64 = u64(next_i)
+          if body_e >= body_s + 2u64 && ptr_get8(sp, body_e - 2u64, sn) == 13i64 && ptr_get8(sp, body_e - 1u64, sn) == 10i64 {
+            body_e = body_e - 2u64
+          } else if body_e >= body_s + 1u64 && ptr_get8(sp, body_e - 1u64, sn) == 10i64 {
+            body_e = body_e - 1u64
+          }
+          let body_h: Handle = s6mi_slice(sp, sn, body_s, body_e)
+          s6mi_mp_push(mp, name_h, file_h, ct_h, body_h)
+          pos = u64(next_i) + bn + 2u64
+        }
+      }
+    }
+  }
+
+  if closed == 0i64 {
+    multipart_free(mp)
+    return Handle(0u64)
+  }
+  return mp
+}
+
+// Returns the number of parts in parsed multipart handle `mp`.
+export fn multipart_count(mp: Handle) -> i64 {
+  return r6_get64(mp, 0u64)
+}
+
+// Returns cloned `name` of part `idx`, or Handle(0u64) if out of range.
+export fn multipart_part_name(mp: Handle, idx: i64) -> String {
+  let cnt: i64 = r6_get64(mp, 0u64)
+  if idx < 0i64 || idx >= cnt { return Handle(0u64) }
+  let arr: Handle = Handle(u64(r6_get64(mp, 2u64)))
+  return s6mi_clone(Handle(u64(r6_get64(arr, u64(idx)))))
+}
+
+// Returns cloned `filename` of part `idx` (empty String if none), or Handle(0u64) if out of range.
+export fn multipart_part_filename(mp: Handle, idx: i64) -> String {
+  let cnt: i64 = r6_get64(mp, 0u64)
+  if idx < 0i64 || idx >= cnt { return Handle(0u64) }
+  let arr: Handle = Handle(u64(r6_get64(mp, 3u64)))
+  return s6mi_clone(Handle(u64(r6_get64(arr, u64(idx)))))
+}
+
+// Returns cloned `Content-Type` header of part `idx` (empty String if none), or Handle(0u64) if OOB.
+export fn multipart_part_content_type(mp: Handle, idx: i64) -> String {
+  let cnt: i64 = r6_get64(mp, 0u64)
+  if idx < 0i64 || idx >= cnt { return Handle(0u64) }
+  let arr: Handle = Handle(u64(r6_get64(mp, 4u64)))
+  return s6mi_clone(Handle(u64(r6_get64(arr, u64(idx)))))
+}
+
+// Returns cloned binary body bytes of part `idx`, or Handle(0u64) if out of range.
+export fn multipart_part_body(mp: Handle, idx: i64) -> Handle {
+  let cnt: i64 = r6_get64(mp, 0u64)
+  if idx < 0i64 || idx >= cnt { return Handle(0u64) }
+  let arr: Handle = Handle(u64(r6_get64(mp, 5u64)))
+  return s6mi_clone(Handle(u64(r6_get64(arr, u64(idx)))))
+}
+
+// Returns 0-based index of the first part whose `name` equals `name`, or -1 if absent.
+export fn multipart_find_by_name(mp: Handle, name: str) -> i64 {
+  let cnt: u64 = u64(r6_get64(mp, 0u64))
+  let names: Handle = Handle(u64(r6_get64(mp, 2u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    if r6_str_eq(Handle(u64(r6_get64(names, i))), name) != 0i64 {
+      return i64(i)
+    }
+    i = i + 1u64
+  }
+  return -1i64
+}

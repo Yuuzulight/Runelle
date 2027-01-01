@@ -1,0 +1,697 @@
+// Runelle Stage-6d Standard Library: RFC 4648 Base32, Base58 & Query-String Codec
+// Pure Stage-6c Runelle (pinned tether scanning, zero-leak handle hygiene)
+module s6_encoding
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+
+// --- Shared internal helpers ---
+
+fn s6en_hex_val(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return c - 48i64 }
+  if c >= 65i64 && c <= 70i64 { return c - 55i64 }
+  if c >= 97i64 && c <= 102i64 { return c - 87i64 }
+  return -1i64
+}
+
+fn s6en_hex_upper(v: u64) -> i64 {
+  if v < 10u64 { return 48i64 + i64(v) }
+  return 55i64 + i64(v)
+}
+
+fn s6en_clone(s: str) -> String {
+  let n: u64 = r6_len(s)
+  let out: Handle = r6_alloc(n)
+  if n > 0u64 {
+    tether s as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < sn {
+          ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+// ============================================================================
+// 1. RFC 4648 Section 6 — Base32
+// ============================================================================
+
+fn s6en_b32_char(v: u64) -> i64 {
+  if v < 26u64 { return 65i64 + i64(v) }
+  return 50i64 + i64(v - 26u64)
+}
+
+fn s6en_b32_val(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c - 65i64 }
+  if c >= 97i64 && c <= 122i64 { return c - 97i64 }
+  if c >= 50i64 && c <= 55i64 { return 26i64 + (c - 50i64) }
+  return -1i64
+}
+
+// Encodes raw bytes in `src` as canonical RFC 4648 Base32 (uppercase with `=` padding).
+export fn base32_encode(src: Handle) -> String {
+  let slen: u64 = r6_len(src)
+  if slen == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let blocks: u64 = (slen + 4u64) / 5u64
+  let out: Handle = r6_alloc(blocks * 8u64)
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut ri: u64 = 0u64
+      let mut wi: u64 = 0u64
+      while ri < sn {
+        let rem: u64 = sn - ri
+        let b0: u64 = u64(ptr_get8(sp, ri, sn)) & 255u64
+        let b1: u64 = if rem > 1u64 { u64(ptr_get8(sp, ri + 1u64, sn)) & 255u64 } else { 0u64 }
+        let b2: u64 = if rem > 2u64 { u64(ptr_get8(sp, ri + 2u64, sn)) & 255u64 } else { 0u64 }
+        let b3: u64 = if rem > 3u64 { u64(ptr_get8(sp, ri + 3u64, sn)) & 255u64 } else { 0u64 }
+        let b4: u64 = if rem > 4u64 { u64(ptr_get8(sp, ri + 4u64, sn)) & 255u64 } else { 0u64 }
+
+        let v0: u64 = shr(b0, 3u64) & 31u64
+        let v1: u64 = (shl(b0 & 7u64, 2u64) | shr(b1, 6u64)) & 31u64
+        let v2: u64 = shr(b1, 1u64) & 31u64
+        let v3: u64 = (shl(b1 & 1u64, 4u64) | shr(b2, 4u64)) & 31u64
+        let v4: u64 = (shl(b2 & 15u64, 1u64) | shr(b3, 7u64)) & 31u64
+        let v5: u64 = shr(b3, 2u64) & 31u64
+        let v6: u64 = (shl(b3 & 3u64, 3u64) | shr(b4, 5u64)) & 31u64
+        let v7: u64 = b4 & 31u64
+
+        ptr_set8(dp, wi, dn, s6en_b32_char(v0))
+        ptr_set8(dp, wi + 1u64, dn, s6en_b32_char(v1))
+        ptr_set8(dp, wi + 2u64, dn, if rem >= 2u64 { s6en_b32_char(v2) } else { 61i64 })
+        ptr_set8(dp, wi + 3u64, dn, if rem >= 2u64 { s6en_b32_char(v3) } else { 61i64 })
+        ptr_set8(dp, wi + 4u64, dn, if rem >= 3u64 { s6en_b32_char(v4) } else { 61i64 })
+        ptr_set8(dp, wi + 5u64, dn, if rem >= 4u64 { s6en_b32_char(v5) } else { 61i64 })
+        ptr_set8(dp, wi + 6u64, dn, if rem >= 4u64 { s6en_b32_char(v6) } else { 61i64 })
+        ptr_set8(dp, wi + 7u64, dn, if rem >= 5u64 { s6en_b32_char(v7) } else { 61i64 })
+
+        ri = ri + 5u64
+        wi = wi + 8u64
+      }
+    }
+  }
+  return out
+}
+
+// Decodes RFC 4648 Base32 (case-insensitive, padded or unpadded) into a raw byte Handle.
+// Returns Handle(0u64) if malformed or if non-zero canonical pad bits are detected.
+export fn base32_decode(s: str) -> Handle {
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let mut data_len: u64 = slen
+  let mut has_pad: i64 = 0i64
+  let mut valid: i64 = 1i64
+
+  tether s as sp, sn {
+    while data_len > 0u64 && ptr_get8(sp, data_len - 1u64, sn) == 61i64 {
+      data_len = data_len - 1u64
+      has_pad = 1i64
+    }
+    if has_pad != 0i64 && (sn % 8u64) != 0u64 {
+      valid = 0i64
+    }
+    let pad_cnt: u64 = sn - data_len
+    let tail: u64 = data_len % 8u64
+    if tail == 1u64 || tail == 3u64 || tail == 6u64 {
+      valid = 0i64
+    }
+    if has_pad != 0i64 {
+      if (tail == 0u64 && pad_cnt != 0u64) || (tail == 2u64 && pad_cnt != 6u64) || (tail == 4u64 && pad_cnt != 4u64) || (tail == 5u64 && pad_cnt != 3u64) || (tail == 7u64 && pad_cnt != 1u64) {
+        valid = 0i64
+      }
+    }
+    if valid != 0i64 {
+      let mut i: u64 = 0u64
+      while i < data_len {
+        if s6en_b32_val(ptr_get8(sp, i, sn)) < 0i64 {
+          valid = 0i64
+          break
+        }
+        i = i + 1u64
+      }
+    }
+  }
+
+  if valid == 0i64 {
+    return Handle(0u64)
+  }
+  let out_len: u64 = (data_len * 5u64) / 8u64
+  let out: Handle = r6_alloc(out_len)
+  let mut canon_ok: i64 = 1i64
+  tether s as sp, sn {
+    tether out as dp, dn {
+      let mut acc: u64 = 0u64
+      let mut bits: u64 = 0u64
+      let mut wp: u64 = 0u64
+      let mut i: u64 = 0u64
+      while i < data_len {
+        let v: u64 = u64(s6en_b32_val(ptr_get8(sp, i, sn)))
+        acc = shl(acc, 5u64) | v
+        bits = bits + 5u64
+        if bits >= 8u64 {
+          bits = bits - 8u64
+          ptr_set8(dp, wp, dn, i64(shr(acc, bits) & 255u64))
+          wp = wp + 1u64
+        }
+        i = i + 1u64
+      }
+      if bits > 0u64 {
+        let rem_mask: u64 = shl(1u64, bits) - 1u64
+        if (acc & rem_mask) != 0u64 {
+          canon_ok = 0i64
+        }
+      }
+    }
+  }
+  if canon_ok == 0i64 {
+    r6_free(out)
+    return Handle(0u64)
+  }
+  return out
+}
+
+// ============================================================================
+// 2. Bitcoin Base58 (Alphabet: 123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz)
+// ============================================================================
+
+fn s6en_b58_char(v: u64) -> i64 {
+  if v < 9u64 { return 49i64 + i64(v) }            // '1'..'9' (0..8)
+  if v < 17u64 { return 65i64 + i64(v - 9u64) }    // 'A'..'H' (9..16)
+  if v < 22u64 { return 74i64 + i64(v - 17u64) }   // 'J'..'N' (17..21)
+  if v < 33u64 { return 80i64 + i64(v - 22u64) }   // 'P'..'Z' (22..32)
+  if v < 44u64 { return 97i64 + i64(v - 33u64) }   // 'a'..'k' (33..43)
+  return 109i64 + i64(v - 44u64)                   // 'm'..'z' (44..57)
+}
+
+fn s6en_b58_val(c: i64) -> i64 {
+  if c >= 49i64 && c <= 57i64 { return c - 49i64 }
+  if c >= 65i64 && c <= 72i64 { return 9i64 + (c - 65i64) }
+  if c >= 74i64 && c <= 78i64 { return 17i64 + (c - 74i64) }
+  if c >= 80i64 && c <= 90i64 { return 22i64 + (c - 80i64) }
+  if c >= 97i64 && c <= 107i64 { return 33i64 + (c - 97i64) }
+  if c >= 109i64 && c <= 122i64 { return 44i64 + (c - 109i64) }
+  return -1i64
+}
+
+// Encodes raw bytes in `src` into Bitcoin Base58 (preserving leading 0x00 bytes as '1').
+export fn base58_encode(src: Handle) -> String {
+  let slen: u64 = r6_len(src)
+  if slen == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let mut zeros: u64 = 0u64
+  tether src as sp, sn {
+    while zeros < sn && ptr_get8(sp, zeros, sn) == 0i64 {
+      zeros = zeros + 1u64
+    }
+  }
+  let rem_len: u64 = slen - zeros
+  if rem_len == 0u64 {
+    let out: Handle = r6_alloc(zeros)
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < dn {
+        ptr_set8(dp, i, dn, 49i64)
+        i = i + 1u64
+      }
+    }
+    return out
+  }
+
+  let cap: u64 = (rem_len * 138u64) / 100u64 + 2u64
+  let buf: Handle = r6_alloc(cap)
+  let mut digits_used: u64 = 0u64
+
+  tether src as sp, sn {
+    tether buf as bp, bn {
+      let mut si: u64 = zeros
+      while si < sn {
+        let mut carry: u64 = u64(ptr_get8(sp, si, sn)) & 255u64
+        let mut j: u64 = 0u64
+        while j < digits_used || carry > 0u64 {
+          let cur: u64 = if j < digits_used { u64(ptr_get8(bp, j, bn)) & 255u64 } else { 0u64 }
+          let acc: u64 = cur * 256u64 + carry
+          ptr_set8(bp, j, bn, i64(acc % 58u64))
+          carry = acc / 58u64
+          j = j + 1u64
+        }
+        digits_used = j
+        si = si + 1u64
+      }
+    }
+  }
+
+  let out_len: u64 = zeros + digits_used
+  let out: Handle = r6_alloc(out_len)
+  tether buf as bp, bn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < zeros {
+        ptr_set8(dp, i, dn, 49i64)
+        i = i + 1u64
+      }
+      let mut k: u64 = 0u64
+      while k < digits_used {
+        let dval: u64 = u64(ptr_get8(bp, digits_used - 1u64 - k, bn)) & 255u64
+        ptr_set8(dp, zeros + k, dn, s6en_b58_char(dval))
+        k = k + 1u64
+      }
+    }
+  }
+  r6_free(buf)
+  return out
+}
+
+// Decodes a Bitcoin Base58 string into a raw byte Handle, or Handle(0u64) on invalid characters.
+export fn base58_decode(s: str) -> Handle {
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let mut zeros: u64 = 0u64
+  let mut valid: i64 = 1i64
+  tether s as sp, sn {
+    let mut i: u64 = 0u64
+    while i < sn {
+      if s6en_b58_val(ptr_get8(sp, i, sn)) < 0i64 {
+        valid = 0i64
+        break
+      }
+      i = i + 1u64
+    }
+    if valid != 0i64 {
+      while zeros < sn && ptr_get8(sp, zeros, sn) == 49i64 {
+        zeros = zeros + 1u64
+      }
+    }
+  }
+  if valid == 0i64 {
+    return Handle(0u64)
+  }
+  let rem_len: u64 = slen - zeros
+  if rem_len == 0u64 {
+    return r6_alloc(zeros)
+  }
+
+  let cap: u64 = (rem_len * 733u64) / 1000u64 + 2u64
+  let buf: Handle = r6_alloc(cap)
+  let mut bytes_used: u64 = 0u64
+
+  tether s as sp, sn {
+    tether buf as bp, bn {
+      let mut si: u64 = zeros
+      while si < sn {
+        let mut carry: u64 = u64(s6en_b58_val(ptr_get8(sp, si, sn)))
+        let mut j: u64 = 0u64
+        while j < bytes_used || carry > 0u64 {
+          let cur: u64 = if j < bytes_used { u64(ptr_get8(bp, j, bn)) & 255u64 } else { 0u64 }
+          let acc: u64 = cur * 58u64 + carry
+          ptr_set8(bp, j, bn, i64(acc & 255u64))
+          carry = shr(acc, 8u64)
+          j = j + 1u64
+        }
+        bytes_used = j
+        si = si + 1u64
+      }
+    }
+  }
+
+  let out_len: u64 = zeros + bytes_used
+  let out: Handle = r6_alloc(out_len)
+  tether buf as bp, bn {
+    tether out as dp, dn {
+      // r6_alloc zero-initializes the leading `zeros` bytes
+      let mut k: u64 = 0u64
+      while k < bytes_used {
+        ptr_set8(dp, zeros + k, dn, ptr_get8(bp, bytes_used - 1u64 - k, bn))
+        k = k + 1u64
+      }
+    }
+  }
+  r6_free(buf)
+  return out
+}
+
+// ============================================================================
+// 3. Query-String Form Codec (application/x-www-form-urlencoded)
+// ============================================================================
+
+fn s6en_is_unreserved(c: i64) -> i64 {
+  if (c >= 65i64 && c <= 90i64) || (c >= 97i64 && c <= 122i64) || (c >= 48i64 && c <= 57i64) {
+    return 1i64
+  }
+  if c == 45i64 || c == 95i64 || c == 46i64 || c == 126i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+// Encodes a query-string component (` ` -> `+`, non-unreserved -> `%XX`).
+export fn qs_encode_component(s: str) -> String {
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let mut out_len: u64 = 0u64
+  tether s as sp, sn {
+    let mut i: u64 = 0u64
+    while i < sn {
+      let c: i64 = ptr_get8(sp, i, sn)
+      if s6en_is_unreserved(c) != 0i64 || c == 32i64 {
+        out_len = out_len + 1u64
+      } else {
+        out_len = out_len + 3u64
+      }
+      i = i + 1u64
+    }
+  }
+  let out: Handle = r6_alloc(out_len)
+  tether s as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      let mut wp: u64 = 0u64
+      while i < sn {
+        let c: i64 = ptr_get8(sp, i, sn)
+        if s6en_is_unreserved(c) != 0i64 {
+          ptr_set8(dp, wp, dn, c)
+          wp = wp + 1u64
+        } else if c == 32i64 {
+          ptr_set8(dp, wp, dn, 43i64)
+          wp = wp + 1u64
+        } else {
+          let cu: u64 = u64(c) & 255u64
+          ptr_set8(dp, wp, dn, 37i64)
+          ptr_set8(dp, wp + 1u64, dn, s6en_hex_upper(shr(cu, 4u64) & 15u64))
+          ptr_set8(dp, wp + 2u64, dn, s6en_hex_upper(cu & 15u64))
+          wp = wp + 3u64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+fn s6en_qs_decode_slice(sp: u64, sn: u64, start: u64, end: u64) -> String {
+  if start >= end {
+    return r6_alloc(0u64)
+  }
+  let mut out_len: u64 = 0u64
+  let mut i: u64 = start
+  while i < end {
+    let c: i64 = ptr_get8(sp, i, sn)
+    if c == 37i64 && end - i >= 3u64 {
+      let h1: i64 = s6en_hex_val(ptr_get8(sp, i + 1u64, sn))
+      let h2: i64 = s6en_hex_val(ptr_get8(sp, i + 2u64, sn))
+      if h1 >= 0i64 && h2 >= 0i64 {
+        out_len = out_len + 1u64
+        i = i + 3u64
+      } else {
+        out_len = out_len + 1u64
+        i = i + 1u64
+      }
+    } else {
+      out_len = out_len + 1u64
+      i = i + 1u64
+    }
+  }
+  let out: Handle = r6_alloc(out_len)
+  tether out as dp, dn {
+    let mut wp: u64 = 0u64
+    i = start
+    while i < end {
+      let c: i64 = ptr_get8(sp, i, sn)
+      if c == 43i64 {
+        ptr_set8(dp, wp, dn, 32i64)
+        wp = wp + 1u64
+        i = i + 1u64
+      } else if c == 37i64 && end - i >= 3u64 {
+        let h1: i64 = s6en_hex_val(ptr_get8(sp, i + 1u64, sn))
+        let h2: i64 = s6en_hex_val(ptr_get8(sp, i + 2u64, sn))
+        if h1 >= 0i64 && h2 >= 0i64 {
+          ptr_set8(dp, wp, dn, shl(h1, 4u64) | h2)
+          wp = wp + 1u64
+          i = i + 3u64
+        } else {
+          ptr_set8(dp, wp, dn, c)
+          wp = wp + 1u64
+          i = i + 1u64
+        }
+      } else {
+        ptr_set8(dp, wp, dn, c)
+        wp = wp + 1u64
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// Decodes a query-string component (`+` -> ` `, `%XX` -> raw byte).
+export fn qs_decode_component(s: str) -> String {
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 {
+    return r6_alloc(0u64)
+  }
+  tether s as sp, sn {
+    return s6en_qs_decode_slice(sp, sn, 0u64, sn)
+  }
+  return r6_alloc(0u64)
+}
+
+// Query-string map header (32B): [0]=count, [1]=cap, [2]=keys_h, [3]=vals_h
+
+// Allocates an empty query-string key/value list.
+export fn qs_new() -> Handle {
+  let q: Handle = r6_alloc(32u64)
+  let keys: Handle = r6_alloc(8u64 * 8u64)
+  let vals: Handle = r6_alloc(8u64 * 8u64)
+  r6_set64(q, 0u64, 0i64)
+  r6_set64(q, 1u64, 8i64)
+  r6_set64(q, 2u64, i64(u64(keys)))
+  r6_set64(q, 3u64, i64(u64(vals)))
+  return q
+}
+
+fn s6en_qs_push_owned(q: Handle, kh: Handle, vh: Handle) -> i64 {
+  let cnt: u64 = u64(r6_get64(q, 0u64))
+  let mut cap: u64 = u64(r6_get64(q, 1u64))
+  let mut keys: Handle = Handle(u64(r6_get64(q, 2u64)))
+  let mut vals: Handle = Handle(u64(r6_get64(q, 3u64)))
+  if cnt >= cap {
+    cap = cap * 2u64
+    keys = r6_realloc(keys, cap * 8u64)
+    vals = r6_realloc(vals, cap * 8u64)
+    r6_set64(q, 1u64, i64(cap))
+    r6_set64(q, 2u64, i64(u64(keys)))
+    r6_set64(q, 3u64, i64(u64(vals)))
+  }
+  r6_set64(keys, cnt, i64(u64(kh)))
+  r6_set64(vals, cnt, i64(u64(vh)))
+  r6_set64(q, 0u64, i64(cnt + 1u64))
+  return i64(cnt + 1u64)
+}
+
+// Frees a query-string map and all owned keys/values.
+export fn qs_free(q: Handle) -> i64 {
+  let cnt: u64 = u64(r6_get64(q, 0u64))
+  let keys: Handle = Handle(u64(r6_get64(q, 2u64)))
+  let vals: Handle = Handle(u64(r6_get64(q, 3u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    r6_free(Handle(u64(r6_get64(keys, i))))
+    r6_free(Handle(u64(r6_get64(vals, i))))
+    i = i + 1u64
+  }
+  r6_free(keys)
+  r6_free(vals)
+  return r6_free(q)
+}
+
+// Returns the number of key/value pairs in query-string map `q`.
+export fn qs_count(q: Handle) -> i64 {
+  return r6_get64(q, 0u64)
+}
+
+// Appends a cloned `(key, val)` pair to `q` (preserving insertion order and duplicate keys).
+export fn qs_append(q: Handle, key: str, val: str) -> i64 {
+  return s6en_qs_push_owned(q, s6en_clone(key), s6en_clone(val))
+}
+
+// Sets `key` to `val` (updating the first matching entry or appending if absent).
+export fn qs_set(q: Handle, key: str, val: str) -> i64 {
+  let cnt: u64 = u64(r6_get64(q, 0u64))
+  let keys: Handle = Handle(u64(r6_get64(q, 2u64)))
+  let vals: Handle = Handle(u64(r6_get64(q, 3u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let kh: Handle = Handle(u64(r6_get64(keys, i)))
+    if r6_str_eq(kh, key) != 0i64 {
+      let old_v: Handle = Handle(u64(r6_get64(vals, i)))
+      r6_free(old_v)
+      r6_set64(vals, i, i64(u64(s6en_clone(val))))
+      return i64(cnt)
+    }
+    i = i + 1u64
+  }
+  return qs_append(q, key, val)
+}
+
+// Returns 1 if `key` is present in `q`, else 0.
+export fn qs_has(q: Handle, key: str) -> i64 {
+  let cnt: u64 = u64(r6_get64(q, 0u64))
+  let keys: Handle = Handle(u64(r6_get64(q, 2u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let kh: Handle = Handle(u64(r6_get64(keys, i)))
+    if r6_str_eq(kh, key) != 0i64 {
+      return 1i64
+    }
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+// Returns a newly allocated String value for the first occurrence of `key`, or Handle(0u64) if absent.
+export fn qs_get(q: Handle, key: str) -> String {
+  let cnt: u64 = u64(r6_get64(q, 0u64))
+  let keys: Handle = Handle(u64(r6_get64(q, 2u64)))
+  let vals: Handle = Handle(u64(r6_get64(q, 3u64)))
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let kh: Handle = Handle(u64(r6_get64(keys, i)))
+    if r6_str_eq(kh, key) != 0i64 {
+      return s6en_clone(Handle(u64(r6_get64(vals, i))))
+    }
+    i = i + 1u64
+  }
+  return Handle(0u64)
+}
+
+// Parses a URL query string (optional leading `?`, `&`-delimited `k=v` pairs) into a qs map Handle.
+export fn qs_parse(raw: str) -> Handle {
+  let q: Handle = qs_new()
+  let slen: u64 = r6_len(raw)
+  if slen == 0u64 {
+    return q
+  }
+  tether raw as sp, sn {
+    let mut pos: u64 = 0u64
+    if ptr_get8(sp, 0u64, sn) == 63i64 {
+      pos = 1u64
+    }
+    while pos < sn {
+      let start: u64 = pos
+      let mut eq_pos: i64 = -1i64
+      while pos < sn && ptr_get8(sp, pos, sn) != 38i64 {
+        if eq_pos < 0i64 && ptr_get8(sp, pos, sn) == 61i64 {
+          eq_pos = i64(pos)
+        }
+        pos = pos + 1u64
+      }
+      let seg_end: u64 = pos
+      if seg_end > start {
+        if eq_pos >= 0i64 {
+          let kh: Handle = s6en_qs_decode_slice(sp, sn, start, u64(eq_pos))
+          let vh: Handle = s6en_qs_decode_slice(sp, sn, u64(eq_pos) + 1u64, seg_end)
+          s6en_qs_push_owned(q, kh, vh)
+        } else {
+          let kh: Handle = s6en_qs_decode_slice(sp, sn, start, seg_end)
+          let vh: Handle = r6_alloc(0u64)
+          s6en_qs_push_owned(q, kh, vh)
+        }
+      }
+      if pos < sn && ptr_get8(sp, pos, sn) == 38i64 {
+        pos = pos + 1u64
+      }
+    }
+  }
+  return q
+}
+
+// Serializes all pairs in `q` into an `application/x-www-form-urlencoded` String.
+export fn qs_serialize(q: Handle) -> String {
+  let cnt: u64 = u64(r6_get64(q, 0u64))
+  if cnt == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let keys: Handle = Handle(u64(r6_get64(q, 2u64)))
+  let vals: Handle = Handle(u64(r6_get64(q, 3u64)))
+  let ek_arr: Handle = r6_alloc(cnt * 8u64)
+  let ev_arr: Handle = r6_alloc(cnt * 8u64)
+
+  let mut total_len: u64 = 0u64
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let ek: Handle = qs_encode_component(Handle(u64(r6_get64(keys, i))))
+    let ev: Handle = qs_encode_component(Handle(u64(r6_get64(vals, i))))
+    r6_set64(ek_arr, i, i64(u64(ek)))
+    r6_set64(ev_arr, i, i64(u64(ev)))
+    if i > 0u64 {
+      total_len = total_len + 1u64
+    }
+    total_len = total_len + r6_len(ek) + 1u64 + r6_len(ev)
+    i = i + 1u64
+  }
+
+  let out: Handle = r6_alloc(total_len)
+  tether out as dp, dn {
+    let mut wp: u64 = 0u64
+    i = 0u64
+    while i < cnt {
+      if i > 0u64 {
+        ptr_set8(dp, wp, dn, 38i64)
+        wp = wp + 1u64
+      }
+      let ek: Handle = Handle(u64(r6_get64(ek_arr, i)))
+      let ek_len: u64 = r6_len(ek)
+      if ek_len > 0u64 {
+        tether ek as kp, kn {
+          let mut j: u64 = 0u64
+          while j < kn {
+            ptr_set8(dp, wp + j, dn, ptr_get8(kp, j, kn))
+            j = j + 1u64
+          }
+        }
+        wp = wp + ek_len
+      }
+      ptr_set8(dp, wp, dn, 61i64)
+      wp = wp + 1u64
+      let ev: Handle = Handle(u64(r6_get64(ev_arr, i)))
+      let ev_len: u64 = r6_len(ev)
+      if ev_len > 0u64 {
+        tether ev as vp, vn {
+          let mut j: u64 = 0u64
+          while j < vn {
+            ptr_set8(dp, wp + j, dn, ptr_get8(vp, j, vn))
+            j = j + 1u64
+          }
+        }
+        wp = wp + ev_len
+      }
+      i = i + 1u64
+    }
+  }
+
+  i = 0u64
+  while i < cnt {
+    r6_free(Handle(u64(r6_get64(ek_arr, i))))
+    r6_free(Handle(u64(r6_get64(ev_arr, i))))
+    i = i + 1u64
+  }
+  r6_free(ek_arr)
+  r6_free(ev_arr)
+  return out
+}

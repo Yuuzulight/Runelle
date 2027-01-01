@@ -1,0 +1,200 @@
+// Runelle Stage-6 Standard Library: Hybrid Logical Clock (HLC)
+// Kulkarni et al. (2014) Hybrid Logical Clock with native 64-bit timestamps,
+// lexical HlcClock service injection, bounded clock-drift verification,
+// 64-bit order-preserving packing, and 24-byte big-endian wire serialization.
+module s6_hlc
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+const HLC_MAX_PHYS_48: u64 = 0xFFFFFFFFFFFFu64
+const HLC_MAX_LOG_16: u64 = 0xFFFFu64
+const HLC_MAX_PHYS_44: u64 = 0xFFFFFFFFFFFu64
+const HLC_MAX_LOG_12: u64 = 0xFFFu64
+const HLC_MAX_NODE_8: u64 = 0xFFu64
+
+// Injectable lexical physical wall-clock service (ms since epoch) for DST & testing.
+export service HlcClock {
+  fn now_ms() -> u64
+}
+
+// 3-field Hybrid Logical Clock timestamp (returned by value via Stage-6 sret ABI).
+export struct Hlc {
+  physical: u64,
+  logical: u64,
+  node_id: u64,
+}
+
+// Checked HLC receive result supporting exhaustive match and '?' propagation.
+export enum HlcRes {
+  Ok(u64),
+  ErrDrift(u64),
+  ErrOverflow(u64),
+}
+
+export fn hlc_new(physical: u64, logical: u64, node_id: u64) -> Hlc {
+  return Hlc { physical: physical, logical: logical, node_id: node_id }
+}
+
+export fn hlc_zero(node_id: u64) -> Hlc {
+  return Hlc { physical: 0u64, logical: 0u64, node_id: node_id }
+}
+
+// Strict total order over (physical, logical, node_id): returns -1, 0, or 1.
+export fn hlc_compare(a: Hlc, b: Hlc) -> i64 {
+  if a.physical < b.physical { return -1i64 }
+  if a.physical > b.physical { return 1i64 }
+  if a.logical < b.logical { return -1i64 }
+  if a.logical > b.logical { return 1i64 }
+  if a.node_id < b.node_id { return -1i64 }
+  if a.node_id > b.node_id { return 1i64 }
+  return 0i64
+}
+
+export fn hlc_eq(a: Hlc, b: Hlc) -> Bool {
+  return a.physical == b.physical && a.logical == b.logical && a.node_id == b.node_id
+}
+
+export fn hlc_max(a: Hlc, b: Hlc) -> Hlc {
+  if hlc_compare(a, b) >= 0i64 {
+    return a
+  }
+  return b
+}
+
+// Local / send event transition given current physical time phys_ms.
+// Guarantees hlc_compare(result, cur) > 0 strictly.
+export fn hlc_tick(cur: Hlc, phys_ms: u64) -> Hlc {
+  if phys_ms > cur.physical {
+    return Hlc { physical: phys_ms, logical: 0u64, node_id: cur.node_id }
+  }
+  return Hlc { physical: cur.physical, logical: cur.logical + 1u64, node_id: cur.node_id }
+}
+
+// Message receive transition merging local clock, remote message HLC, and phys_ms.
+// Guarantees result > local and result > remote even under backwards clock jumps.
+export fn hlc_recv(local: Hlc, remote: Hlc, phys_ms: u64) -> Hlc {
+  let mut l_next: u64 = local.physical
+  if remote.physical > l_next {
+    l_next = remote.physical
+  }
+  if phys_ms > l_next {
+    l_next = phys_ms
+  }
+
+  let mut c_next: u64 = 0u64
+  if l_next == local.physical && l_next == remote.physical {
+    let hi_c: u64 = if local.logical >= remote.logical { local.logical } else { remote.logical }
+    c_next = hi_c + 1u64
+  } else if l_next == local.physical {
+    c_next = local.logical + 1u64
+  } else if l_next == remote.physical {
+    c_next = remote.logical + 1u64
+  } else {
+    c_next = 0u64
+  }
+  return Hlc { physical: l_next, logical: c_next, node_id: local.node_id }
+}
+
+// Service-injected tick/recv using the active lexical HlcClock provider.
+export fn hlc_tick_clock(cur: Hlc) -> Hlc {
+  return hlc_tick(cur, HlcClock::now_ms())
+}
+
+export fn hlc_recv_clock(local: Hlc, remote: Hlc) -> Hlc {
+  return hlc_recv(local, remote, HlcClock::now_ms())
+}
+
+// Pack (48-bit physical ms | 16-bit logical counter) into an order-preserving u64.
+// Unsigned integer ordering matches (physical, logical) lexicographic order.
+export fn hlc_pack_u64(ts: Hlc) -> u64 {
+  geis ts.physical <= HLC_MAX_PHYS_48
+  geis ts.logical <= HLC_MAX_LOG_16
+  return (ts.physical << 16u64) | ts.logical
+}
+
+export fn hlc_unpack_u64(packed: u64, node_id: u64) -> Hlc {
+  return Hlc {
+    physical: packed >> 16u64,
+    logical: packed & HLC_MAX_LOG_16,
+    node_id: node_id,
+  }
+}
+
+// Pack full 3-tuple (44-bit physical ms | 12-bit logical | 8-bit node_id) into a single u64.
+// Unsigned integer ordering matches full hlc_compare(a, b) total order.
+export fn hlc_pack_with_node_u64(ts: Hlc) -> u64 {
+  geis ts.physical <= HLC_MAX_PHYS_44
+  geis ts.logical <= HLC_MAX_LOG_12
+  geis ts.node_id <= HLC_MAX_NODE_8
+  return (ts.physical << 20u64) | (ts.logical << 8u64) | ts.node_id
+}
+
+export fn hlc_unpack_with_node_u64(packed: u64) -> Hlc {
+  return Hlc {
+    physical: packed >> 20u64,
+    logical: (packed >> 8u64) & HLC_MAX_LOG_12,
+    node_id: packed & HLC_MAX_NODE_8,
+  }
+}
+
+// Checked receive enforcing max_drift_ms ahead of phys_ms and 48/16-bit packability.
+export fn hlc_recv_checked(local: Hlc, remote: Hlc, phys_ms: u64, max_drift_ms: u64) -> HlcRes {
+  if remote.physical > phys_ms {
+    let skew: u64 = remote.physical - phys_ms
+    if skew > max_drift_ms {
+      return HlcRes::ErrDrift(skew)
+    }
+  }
+  let next: Hlc = hlc_recv(local, remote, phys_ms)
+  if next.physical > HLC_MAX_PHYS_48 || next.logical > HLC_MAX_LOG_16 {
+    return HlcRes::ErrOverflow(next.logical)
+  }
+  return HlcRes::Ok(hlc_pack_u64(next))
+}
+
+fn hlc_store_be64(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 8u64 {
+    let shift: u64 = (7u64 - i) * 8u64
+    ptr_set8(p, off + i, cap, i64((v >> shift) & 0xFFu64))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn hlc_load_be64(p: u64, off: u64, cap: u64) -> u64 {
+  let mut v: u64 = 0u64
+  let mut i: u64 = 0u64
+  while i < 8u64 {
+    let b: u64 = u64(ptr_get8(p, off + i, cap)) & 0xFFu64
+    v = (v << 8u64) | b
+    i = i + 1u64
+  }
+  return v
+}
+
+// Big-endian 24-byte wire encoding whose lexicographic byte order matches hlc_compare.
+export fn hlc_encode_bytes(ts: Hlc) -> Handle {
+  let out: Handle = r6_alloc(24u64)
+  tether out as p, n {
+    hlc_store_be64(p, 0u64, n, ts.physical)
+    hlc_store_be64(p, 8u64, n, ts.logical)
+    hlc_store_be64(p, 16u64, n, ts.node_id)
+  }
+  return out
+}
+
+export fn hlc_decode_bytes(buf: Handle) -> Hlc {
+  let mut phys: u64 = 0u64
+  let mut log: u64 = 0u64
+  let mut nid: u64 = 0u64
+  tether buf as p, n {
+    geis n >= 24u64
+    phys = hlc_load_be64(p, 0u64, n)
+    log = hlc_load_be64(p, 8u64, n)
+    nid = hlc_load_be64(p, 16u64, n)
+  }
+  return Hlc { physical: phys, logical: log, node_id: nid }
+}

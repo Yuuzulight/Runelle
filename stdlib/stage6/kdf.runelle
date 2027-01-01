@@ -1,0 +1,596 @@
+// Runelle Stage-6 Standard Library: Key Derivation & OTP (HKDF, PBKDF2, HOTP/TOTP)
+// Pure Stage-6c implementation: RFC 5869 HKDF-SHA256 extract/expand,
+// RFC 8018 / RFC 6070 PBKDF2-HMAC-SHA256 (with precomputed HMAC midstates),
+// and RFC 4226 / RFC 6238 HOTP/TOTP-SHA256.
+module s6_kdf
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+
+const KD_M32: u64 = 0xFFFFFFFFu64
+
+fn kd_rotr32(x: u64, n: u64) -> u64 {
+  let v: u64 = x & KD_M32
+  return ((v >> n) | (v << (32u64 - n))) & KD_M32
+}
+
+fn kd_load_be32(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap))
+  return (b0 << 24u64) | (b1 << 16u64) | (b2 << 8u64) | b3
+}
+
+fn kd_store_be32(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64((v >> 24u64) & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64(v & 0xFFu64))
+  return 0i64
+}
+
+fn kd_sha256_init_k(kp: u64) -> i64 {
+  ptr_set64(kp, 0u64, 64u64, i64(0x428a2f98u64))
+  ptr_set64(kp, 1u64, 64u64, i64(0x71374491u64))
+  ptr_set64(kp, 2u64, 64u64, i64(0xb5c0fbcfu64))
+  ptr_set64(kp, 3u64, 64u64, i64(0xe9b5dba5u64))
+  ptr_set64(kp, 4u64, 64u64, i64(0x3956c25bu64))
+  ptr_set64(kp, 5u64, 64u64, i64(0x59f111f1u64))
+  ptr_set64(kp, 6u64, 64u64, i64(0x923f82a4u64))
+  ptr_set64(kp, 7u64, 64u64, i64(0xab1c5ed5u64))
+  ptr_set64(kp, 8u64, 64u64, i64(0xd807aa98u64))
+  ptr_set64(kp, 9u64, 64u64, i64(0x12835b01u64))
+  ptr_set64(kp, 10u64, 64u64, i64(0x243185beu64))
+  ptr_set64(kp, 11u64, 64u64, i64(0x550c7dc3u64))
+  ptr_set64(kp, 12u64, 64u64, i64(0x72be5d74u64))
+  ptr_set64(kp, 13u64, 64u64, i64(0x80deb1feu64))
+  ptr_set64(kp, 14u64, 64u64, i64(0x9bdc06a7u64))
+  ptr_set64(kp, 15u64, 64u64, i64(0xc19bf174u64))
+  ptr_set64(kp, 16u64, 64u64, i64(0xe49b69c1u64))
+  ptr_set64(kp, 17u64, 64u64, i64(0xefbe4786u64))
+  ptr_set64(kp, 18u64, 64u64, i64(0x0fc19dc6u64))
+  ptr_set64(kp, 19u64, 64u64, i64(0x240ca1ccu64))
+  ptr_set64(kp, 20u64, 64u64, i64(0x2de92c6fu64))
+  ptr_set64(kp, 21u64, 64u64, i64(0x4a7484aau64))
+  ptr_set64(kp, 22u64, 64u64, i64(0x5cb0a9dcu64))
+  ptr_set64(kp, 23u64, 64u64, i64(0x76f988dau64))
+  ptr_set64(kp, 24u64, 64u64, i64(0x983e5152u64))
+  ptr_set64(kp, 25u64, 64u64, i64(0xa831c66du64))
+  ptr_set64(kp, 26u64, 64u64, i64(0xb00327c8u64))
+  ptr_set64(kp, 27u64, 64u64, i64(0xbf597fc7u64))
+  ptr_set64(kp, 28u64, 64u64, i64(0xc6e00bf3u64))
+  ptr_set64(kp, 29u64, 64u64, i64(0xd5a79147u64))
+  ptr_set64(kp, 30u64, 64u64, i64(0x06ca6351u64))
+  ptr_set64(kp, 31u64, 64u64, i64(0x14292967u64))
+  ptr_set64(kp, 32u64, 64u64, i64(0x27b70a85u64))
+  ptr_set64(kp, 33u64, 64u64, i64(0x2e1b2138u64))
+  ptr_set64(kp, 34u64, 64u64, i64(0x4d2c6dfcu64))
+  ptr_set64(kp, 35u64, 64u64, i64(0x53380d13u64))
+  ptr_set64(kp, 36u64, 64u64, i64(0x650a7354u64))
+  ptr_set64(kp, 37u64, 64u64, i64(0x766a0abbu64))
+  ptr_set64(kp, 38u64, 64u64, i64(0x81c2c92eu64))
+  ptr_set64(kp, 39u64, 64u64, i64(0x92722c85u64))
+  ptr_set64(kp, 40u64, 64u64, i64(0xa2bfe8a1u64))
+  ptr_set64(kp, 41u64, 64u64, i64(0xa81a664bu64))
+  ptr_set64(kp, 42u64, 64u64, i64(0xc24b8b70u64))
+  ptr_set64(kp, 43u64, 64u64, i64(0xc76c51a3u64))
+  ptr_set64(kp, 44u64, 64u64, i64(0xd192e819u64))
+  ptr_set64(kp, 45u64, 64u64, i64(0xd6990624u64))
+  ptr_set64(kp, 46u64, 64u64, i64(0xf40e3585u64))
+  ptr_set64(kp, 47u64, 64u64, i64(0x106aa070u64))
+  ptr_set64(kp, 48u64, 64u64, i64(0x19a4c116u64))
+  ptr_set64(kp, 49u64, 64u64, i64(0x1e376c08u64))
+  ptr_set64(kp, 50u64, 64u64, i64(0x2748774cu64))
+  ptr_set64(kp, 51u64, 64u64, i64(0x34b0bcb5u64))
+  ptr_set64(kp, 52u64, 64u64, i64(0x391c0cb3u64))
+  ptr_set64(kp, 53u64, 64u64, i64(0x4ed8aa4au64))
+  ptr_set64(kp, 54u64, 64u64, i64(0x5b9cca4fu64))
+  ptr_set64(kp, 55u64, 64u64, i64(0x682e6ff3u64))
+  ptr_set64(kp, 56u64, 64u64, i64(0x748f82eeu64))
+  ptr_set64(kp, 57u64, 64u64, i64(0x78a5636fu64))
+  ptr_set64(kp, 58u64, 64u64, i64(0x84c87814u64))
+  ptr_set64(kp, 59u64, 64u64, i64(0x8cc70208u64))
+  ptr_set64(kp, 60u64, 64u64, i64(0x90befffau64))
+  ptr_set64(kp, 61u64, 64u64, i64(0xa4506cebu64))
+  ptr_set64(kp, 62u64, 64u64, i64(0xbef9a3f7u64))
+  ptr_set64(kp, 63u64, 64u64, i64(0xc67178f2u64))
+  return 0i64
+}
+
+fn kd_sha256_init_h(hp: u64) -> i64 {
+  ptr_set64(hp, 0u64, 8u64, i64(0x6a09e667u64))
+  ptr_set64(hp, 1u64, 8u64, i64(0xbb67ae85u64))
+  ptr_set64(hp, 2u64, 8u64, i64(0x3c6ef372u64))
+  ptr_set64(hp, 3u64, 8u64, i64(0xa54ff53au64))
+  ptr_set64(hp, 4u64, 8u64, i64(0x510e527fu64))
+  ptr_set64(hp, 5u64, 8u64, i64(0x9b05688cu64))
+  ptr_set64(hp, 6u64, 8u64, i64(0x1f83d9abu64))
+  ptr_set64(hp, 7u64, 8u64, i64(0x5be0cd19u64))
+  return 0i64
+}
+
+fn kd_copy_h(dst: u64, src: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 8u64 {
+    ptr_set64(dst, i, 8u64, ptr_get64(src, i, 8u64))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn kd_sha256_compress(hp: u64, kp: u64, wp: u64, bp: u64, boff: u64, bcap: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let w: u64 = kd_load_be32(bp, boff + i * 4u64, bcap)
+    ptr_set64(wp, i, 64u64, i64(w))
+    i = i + 1u64
+  }
+  while i < 64u64 {
+    let w15: u64 = u64(ptr_get64(wp, i - 15u64, 64u64))
+    let w2: u64 = u64(ptr_get64(wp, i - 2u64, 64u64))
+    let w16: u64 = u64(ptr_get64(wp, i - 16u64, 64u64))
+    let w7: u64 = u64(ptr_get64(wp, i - 7u64, 64u64))
+    let s0: u64 = kd_rotr32(w15, 7u64) ^ kd_rotr32(w15, 18u64) ^ (w15 >> 3u64)
+    let s1: u64 = kd_rotr32(w2, 17u64) ^ kd_rotr32(w2, 19u64) ^ (w2 >> 10u64)
+    let wi: u64 = (w16 + s0 + w7 + s1) & KD_M32
+    ptr_set64(wp, i, 64u64, i64(wi))
+    i = i + 1u64
+  }
+
+  let mut a: u64 = u64(ptr_get64(hp, 0u64, 8u64))
+  let mut b: u64 = u64(ptr_get64(hp, 1u64, 8u64))
+  let mut c: u64 = u64(ptr_get64(hp, 2u64, 8u64))
+  let mut d: u64 = u64(ptr_get64(hp, 3u64, 8u64))
+  let mut e: u64 = u64(ptr_get64(hp, 4u64, 8u64))
+  let mut f: u64 = u64(ptr_get64(hp, 5u64, 8u64))
+  let mut g: u64 = u64(ptr_get64(hp, 6u64, 8u64))
+  let mut h: u64 = u64(ptr_get64(hp, 7u64, 8u64))
+
+  i = 0u64
+  while i < 64u64 {
+    let big_s1: u64 = kd_rotr32(e, 6u64) ^ kd_rotr32(e, 11u64) ^ kd_rotr32(e, 25u64)
+    let ch: u64 = (e & f) ^ ((e ^ KD_M32) & g)
+    let ki: u64 = u64(ptr_get64(kp, i, 64u64))
+    let wi: u64 = u64(ptr_get64(wp, i, 64u64))
+    let temp1: u64 = (h + big_s1 + ch + ki + wi) & KD_M32
+    let big_s0: u64 = kd_rotr32(a, 2u64) ^ kd_rotr32(a, 13u64) ^ kd_rotr32(a, 22u64)
+    let maj: u64 = (a & b) ^ (a & c) ^ (b & c)
+    let temp2: u64 = (big_s0 + maj) & KD_M32
+
+    h = g
+    g = f
+    f = e
+    e = (d + temp1) & KD_M32
+    d = c
+    c = b
+    b = a
+    a = (temp1 + temp2) & KD_M32
+    i = i + 1u64
+  }
+
+  ptr_set64(hp, 0u64, 8u64, i64((u64(ptr_get64(hp, 0u64, 8u64)) + a) & KD_M32))
+  ptr_set64(hp, 1u64, 8u64, i64((u64(ptr_get64(hp, 1u64, 8u64)) + b) & KD_M32))
+  ptr_set64(hp, 2u64, 8u64, i64((u64(ptr_get64(hp, 2u64, 8u64)) + c) & KD_M32))
+  ptr_set64(hp, 3u64, 8u64, i64((u64(ptr_get64(hp, 3u64, 8u64)) + d) & KD_M32))
+  ptr_set64(hp, 4u64, 8u64, i64((u64(ptr_get64(hp, 4u64, 8u64)) + e) & KD_M32))
+  ptr_set64(hp, 5u64, 8u64, i64((u64(ptr_get64(hp, 5u64, 8u64)) + f) & KD_M32))
+  ptr_set64(hp, 6u64, 8u64, i64((u64(ptr_get64(hp, 6u64, 8u64)) + g) & KD_M32))
+  ptr_set64(hp, 7u64, 8u64, i64((u64(ptr_get64(hp, 7u64, 8u64)) + h) & KD_M32))
+  return 0i64
+}
+
+fn kd_sha256_feed(hp: u64, kp: u64, wp: u64, blk: u64, blen_in: u64, p: u64, cap: u64, n: u64) -> u64 {
+  let mut blen: u64 = blen_in
+  let mut off: u64 = 0u64
+  if blen > 0u64 {
+    while off < n && blen < 64u64 {
+      ptr_set8(blk, blen, 64u64, ptr_get8(p, off, cap))
+      blen = blen + 1u64
+      off = off + 1u64
+    }
+    if blen == 64u64 {
+      kd_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+      blen = 0u64
+    }
+  }
+  while off + 64u64 <= n {
+    kd_sha256_compress(hp, kp, wp, p, off, cap)
+    off = off + 64u64
+  }
+  while off < n {
+    ptr_set8(blk, blen, 64u64, ptr_get8(p, off, cap))
+    blen = blen + 1u64
+    off = off + 1u64
+  }
+  return blen
+}
+
+fn kd_sha256_final(hp: u64, kp: u64, wp: u64, blk: u64, blen_in: u64, total_bytes: u64, outp: u64) -> i64 {
+  let mut blen: u64 = blen_in
+  let total_bits: u64 = total_bytes << 3u64
+  ptr_set8(blk, blen, 64u64, 0x80i64)
+  blen = blen + 1u64
+  if blen > 56u64 {
+    while blen < 64u64 {
+      ptr_set8(blk, blen, 64u64, 0i64)
+      blen = blen + 1u64
+    }
+    kd_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+    blen = 0u64
+  }
+  while blen < 56u64 {
+    ptr_set8(blk, blen, 64u64, 0i64)
+    blen = blen + 1u64
+  }
+  kd_store_be32(blk, 56u64, 64u64, total_bits >> 32u64)
+  kd_store_be32(blk, 60u64, 64u64, total_bits & KD_M32)
+  kd_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+  let mut wi: u64 = 0u64
+  while wi < 8u64 {
+    kd_store_be32(outp, wi * 4u64, 32u64, u64(ptr_get64(hp, wi, 8u64)))
+    wi = wi + 1u64
+  }
+  return 0i64
+}
+
+// Precompute SHA-256 midstates after absorbing ipad (64B) and opad (64B)
+fn kd_hmac_prep(kp: u64, wp: u64, blk: u64, keyp: u64, key_cap: u64, keyn: u64, hp_in: u64, hp_out: u64, kblk: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 64u64 {
+    ptr_set8(kblk, i, 64u64, 0i64)
+    i = i + 1u64
+  }
+  if keyn > 64u64 {
+    kd_sha256_init_h(hp_in)
+    let blen: u64 = kd_sha256_feed(hp_in, kp, wp, blk, 0u64, keyp, key_cap, keyn)
+    kd_sha256_final(hp_in, kp, wp, blk, blen, keyn, kblk)
+  } else {
+    i = 0u64
+    while i < keyn {
+      ptr_set8(kblk, i, 64u64, ptr_get8(keyp, i, key_cap))
+      i = i + 1u64
+    }
+  }
+
+  // ipad midstate
+  i = 0u64
+  while i < 64u64 {
+    ptr_set8(blk, i, 64u64, i64(u64(ptr_get8(kblk, i, 64u64)) ^ 0x36u64))
+    i = i + 1u64
+  }
+  kd_sha256_init_h(hp_in)
+  kd_sha256_compress(hp_in, kp, wp, blk, 0u64, 64u64)
+
+  // opad midstate
+  i = 0u64
+  while i < 64u64 {
+    ptr_set8(blk, i, 64u64, i64(u64(ptr_get8(kblk, i, 64u64)) ^ 0x5cu64))
+    i = i + 1u64
+  }
+  kd_sha256_init_h(hp_out)
+  kd_sha256_compress(hp_out, kp, wp, blk, 0u64, 64u64)
+  return 0i64
+}
+
+// Fast HMAC-SHA256 of a 32-byte input using precomputed ipad/opad midstates (only 2 SHA-256 blocks!)
+fn kd_hmac_fast32(kp: u64, wp: u64, hp_in: u64, hp_out: u64, htmp: u64, blk: u64, in32: u64, out32: u64) -> i64 {
+  // Inner hash: midstate(ipad) + 32 bytes + padding (total = 96 bytes = 768 bits)
+  kd_copy_h(htmp, hp_in)
+  let mut i: u64 = 0u64
+  while i < 32u64 {
+    ptr_set8(blk, i, 64u64, ptr_get8(in32, i, 32u64))
+    i = i + 1u64
+  }
+  ptr_set8(blk, 32u64, 64u64, 0x80i64)
+  i = 33u64
+  while i < 60u64 {
+    ptr_set8(blk, i, 64u64, 0i64)
+    i = i + 1u64
+  }
+  kd_store_be32(blk, 60u64, 64u64, 768u64)
+  kd_sha256_compress(htmp, kp, wp, blk, 0u64, 64u64)
+
+  // Outer hash: midstate(opad) + 32-byte inner digest + padding (total = 96 bytes = 768 bits)
+  let mut wi: u64 = 0u64
+  while wi < 8u64 {
+    kd_store_be32(blk, wi * 4u64, 64u64, u64(ptr_get64(htmp, wi, 8u64)))
+    wi = wi + 1u64
+  }
+  ptr_set8(blk, 32u64, 64u64, 0x80i64)
+  i = 33u64
+  while i < 60u64 {
+    ptr_set8(blk, i, 64u64, 0i64)
+    i = i + 1u64
+  }
+  kd_store_be32(blk, 60u64, 64u64, 768u64)
+  kd_copy_h(htmp, hp_out)
+  kd_sha256_compress(htmp, kp, wp, blk, 0u64, 64u64)
+
+  wi = 0u64
+  while wi < 8u64 {
+    kd_store_be32(out32, wi * 4u64, 32u64, u64(ptr_get64(htmp, wi, 8u64)))
+    wi = wi + 1u64
+  }
+  return 0i64
+}
+
+// HMAC-SHA256 of up to 3 concatenated slices using precomputed ipad/opad midstates
+fn kd_hmac_parts(kp: u64, wp: u64, hp_in: u64, hp_out: u64, htmp: u64, blk: u64, inner32: u64, p1: u64, c1: u64, n1: u64, p2: u64, c2: u64, n2: u64, p3: u64, c3: u64, n3: u64, out32: u64) -> i64 {
+  kd_copy_h(htmp, hp_in)
+  let mut blen: u64 = 0u64
+  if n1 > 0u64 { blen = kd_sha256_feed(htmp, kp, wp, blk, blen, p1, c1, n1) }
+  if n2 > 0u64 { blen = kd_sha256_feed(htmp, kp, wp, blk, blen, p2, c2, n2) }
+  if n3 > 0u64 { blen = kd_sha256_feed(htmp, kp, wp, blk, blen, p3, c3, n3) }
+  kd_sha256_final(htmp, kp, wp, blk, blen, 64u64 + n1 + n2 + n3, inner32)
+
+  // Outer hash
+  kd_copy_h(htmp, hp_out)
+  let mut i: u64 = 0u64
+  while i < 32u64 {
+    ptr_set8(blk, i, 64u64, ptr_get8(inner32, i, 32u64))
+    i = i + 1u64
+  }
+  ptr_set8(blk, 32u64, 64u64, 0x80i64)
+  i = 33u64
+  while i < 60u64 {
+    ptr_set8(blk, i, 64u64, 0i64)
+    i = i + 1u64
+  }
+  kd_store_be32(blk, 60u64, 64u64, 768u64)
+  kd_sha256_compress(htmp, kp, wp, blk, 0u64, 64u64)
+  let mut wi: u64 = 0u64
+  while wi < 8u64 {
+    kd_store_be32(out32, wi * 4u64, 32u64, u64(ptr_get64(htmp, wi, 8u64)))
+    wi = wi + 1u64
+  }
+  return 0i64
+}
+
+// ============================================================================
+// 1. RFC 5869 HKDF-SHA256 (Extract, Expand, One-Shot)
+// ============================================================================
+
+export fn hkdf_extract(salt: Handle, ikm: Handle) -> Handle {
+  let out: Handle = r6_alloc(32u64)
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp_in: u64 = r6_region_alloc_u64(64u64)
+  let hp_out: u64 = r6_region_alloc_u64(64u64)
+  let htmp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  let kblk: u64 = r6_region_alloc_u64(64u64)
+  let inner32: u64 = r6_region_alloc_u64(32u64)
+  let z32: u64 = r6_region_alloc_u64(32u64)
+
+  kd_sha256_init_k(kp)
+  let sn_raw: u64 = r6_len(salt)
+  if sn_raw == 0u64 {
+    let mut i: u64 = 0u64
+    while i < 32u64 {
+      ptr_set8(z32, i, 32u64, 0i64)
+      i = i + 1u64
+    }
+    kd_hmac_prep(kp, wp, blk, z32, 32u64, 32u64, hp_in, hp_out, kblk)
+  } else {
+    tether salt as sp, sn {
+      kd_hmac_prep(kp, wp, blk, sp, sn, sn, hp_in, hp_out, kblk)
+    }
+  }
+
+  tether ikm as ip, in_len {
+    tether out as op, on {
+      let _on: u64 = on
+      kd_hmac_parts(kp, wp, hp_in, hp_out, htmp, blk, inner32, ip, in_len, in_len, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, op)
+    }
+  }
+
+  r6_region_exit(mark)
+  return out
+}
+
+export fn hkdf_expand(prk: Handle, info: Handle, out_len: u64) -> Handle {
+  // RFC 5869 Section 2.3: L <= 255 * HashLen (8160 for SHA-256)
+  if out_len > 8160u64 {
+    return Handle(0u64)
+  }
+  let out: Handle = r6_alloc(out_len)
+  if out_len == 0u64 {
+    return out
+  }
+
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp_in: u64 = r6_region_alloc_u64(64u64)
+  let hp_out: u64 = r6_region_alloc_u64(64u64)
+  let htmp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  let kblk: u64 = r6_region_alloc_u64(64u64)
+  let inner32: u64 = r6_region_alloc_u64(32u64)
+  let tprev: u64 = r6_region_alloc_u64(32u64)
+  let tcur: u64 = r6_region_alloc_u64(32u64)
+  let cbuf: u64 = r6_region_alloc_u64(8u64)
+
+  kd_sha256_init_k(kp)
+  tether prk as pp, pn {
+    kd_hmac_prep(kp, wp, blk, pp, pn, pn, hp_in, hp_out, kblk)
+  }
+
+  let n_blocks: u64 = (out_len + 31u64) / 32u64
+  tether info as infp, infn {
+    tether out as op, on {
+      let mut ctr: u64 = 1u64
+      let mut written: u64 = 0u64
+      while ctr <= n_blocks {
+        ptr_set8(cbuf, 0u64, 8u64, i64(ctr))
+        let prev_len: u64 = if ctr == 1u64 { 0u64 } else { 32u64 }
+        kd_hmac_parts(kp, wp, hp_in, hp_out, htmp, blk, inner32, tprev, 32u64, prev_len, infp, infn, infn, cbuf, 8u64, 1u64, tcur)
+        let mut rem: u64 = out_len - written
+        if rem > 32u64 { rem = 32u64 }
+        let mut j: u64 = 0u64
+        while j < rem {
+          ptr_set8(op, written + j, on, ptr_get8(tcur, j, 32u64))
+          j = j + 1u64
+        }
+        j = 0u64
+        while j < 32u64 {
+          ptr_set8(tprev, j, 32u64, ptr_get8(tcur, j, 32u64))
+          j = j + 1u64
+        }
+        written = written + rem
+        ctr = ctr + 1u64
+      }
+    }
+  }
+
+  r6_region_exit(mark)
+  return out
+}
+
+export fn hkdf_sha256(salt: Handle, ikm: Handle, info: Handle, out_len: u64) -> Handle {
+  if out_len > 8160u64 {
+    return Handle(0u64)
+  }
+  let prk: Handle = hkdf_extract(salt, ikm)
+  let okm: Handle = hkdf_expand(prk, info, out_len)
+  r6_free(prk)
+  return okm
+}
+
+// ============================================================================
+// 2. RFC 8018 / RFC 6070 PBKDF2-HMAC-SHA256
+// ============================================================================
+
+export fn pbkdf2_sha256(password: Handle, salt: Handle, iterations: u64, dk_len: u64) -> Handle {
+  if iterations == 0u64 {
+    return Handle(0u64)
+  }
+  let out: Handle = r6_alloc(dk_len)
+  if dk_len == 0u64 {
+    return out
+  }
+
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp_in: u64 = r6_region_alloc_u64(64u64)
+  let hp_out: u64 = r6_region_alloc_u64(64u64)
+  let htmp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  let kblk: u64 = r6_region_alloc_u64(64u64)
+  let inner32: u64 = r6_region_alloc_u64(32u64)
+  let u_buf: u64 = r6_region_alloc_u64(32u64)
+  let t_buf: u64 = r6_region_alloc_u64(32u64)
+  let be4: u64 = r6_region_alloc_u64(8u64)
+
+  kd_sha256_init_k(kp)
+  tether password as pp, pn {
+    kd_hmac_prep(kp, wp, blk, pp, pn, pn, hp_in, hp_out, kblk)
+  }
+
+  let n_blocks: u64 = (dk_len + 31u64) / 32u64
+  tether salt as sp, sn {
+    tether out as op, on {
+      let mut bidx: u64 = 1u64
+      let mut written: u64 = 0u64
+      while bidx <= n_blocks {
+        kd_store_be32(be4, 0u64, 8u64, bidx)
+        // U_1 = HMAC(password, salt || BE32(bidx))
+        kd_hmac_parts(kp, wp, hp_in, hp_out, htmp, blk, inner32, sp, sn, sn, be4, 8u64, 4u64, 0u64, 0u64, 0u64, u_buf)
+        let mut j: u64 = 0u64
+        while j < 32u64 {
+          ptr_set8(t_buf, j, 32u64, ptr_get8(u_buf, j, 32u64))
+          j = j + 1u64
+        }
+
+        // U_2 .. U_iterations
+        let mut it: u64 = 1u64
+        while it < iterations {
+          kd_hmac_fast32(kp, wp, hp_in, hp_out, htmp, blk, u_buf, u_buf)
+          j = 0u64
+          while j < 32u64 {
+            let tb: u64 = u64(ptr_get8(t_buf, j, 32u64))
+            let ub: u64 = u64(ptr_get8(u_buf, j, 32u64))
+            ptr_set8(t_buf, j, 32u64, i64(tb ^ ub))
+            j = j + 1u64
+          }
+          it = it + 1u64
+        }
+
+        let mut rem: u64 = dk_len - written
+        if rem > 32u64 { rem = 32u64 }
+        j = 0u64
+        while j < rem {
+          ptr_set8(op, written + j, on, ptr_get8(t_buf, j, 32u64))
+          j = j + 1u64
+        }
+        written = written + rem
+        bidx = bidx + 1u64
+      }
+    }
+  }
+
+  r6_region_exit(mark)
+  return out
+}
+
+// ============================================================================
+// 3. RFC 4226 HOTP-SHA256 & RFC 6238 TOTP-SHA256
+// ============================================================================
+
+export fn hotp_sha256(key: Handle, counter: u64, digits: u64) -> i64 {
+  if digits == 0u64 || digits > 9u64 {
+    return -1i64
+  }
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp_in: u64 = r6_region_alloc_u64(64u64)
+  let hp_out: u64 = r6_region_alloc_u64(64u64)
+  let htmp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  let kblk: u64 = r6_region_alloc_u64(64u64)
+  let inner32: u64 = r6_region_alloc_u64(32u64)
+  let mac32: u64 = r6_region_alloc_u64(32u64)
+  let ctr8: u64 = r6_region_alloc_u64(8u64)
+
+  kd_sha256_init_k(kp)
+  tether key as keyp, keyn {
+    kd_hmac_prep(kp, wp, blk, keyp, keyn, keyn, hp_in, hp_out, kblk)
+  }
+
+  kd_store_be32(ctr8, 0u64, 8u64, (counter >> 32u64) & KD_M32)
+  kd_store_be32(ctr8, 4u64, 8u64, counter & KD_M32)
+  kd_hmac_parts(kp, wp, hp_in, hp_out, htmp, blk, inner32, ctr8, 8u64, 8u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, mac32)
+
+  // Dynamic truncation (RFC 4226 Section 5.3 / RFC 6238)
+  let off: u64 = u64(ptr_get8(mac32, 31u64, 32u64)) & 0x0Fu64
+  let b0: u64 = u64(ptr_get8(mac32, off, 32u64)) & 0x7Fu64
+  let b1: u64 = u64(ptr_get8(mac32, off + 1u64, 32u64))
+  let b2: u64 = u64(ptr_get8(mac32, off + 2u64, 32u64))
+  let b3: u64 = u64(ptr_get8(mac32, off + 3u64, 32u64))
+  let bin_code: u64 = (b0 << 24u64) | (b1 << 16u64) | (b2 << 8u64) | b3
+
+  let mut mod_v: u64 = 1u64
+  let mut di: u64 = 0u64
+  while di < digits {
+    mod_v = mod_v * 10u64
+    di = di + 1u64
+  }
+  let otp: i64 = i64(bin_code % mod_v)
+  r6_region_exit(mark)
+  return otp
+}
+
+export fn totp_sha256(key: Handle, unix_time: u64, step: u64, digits: u64) -> i64 {
+  if step == 0u64 || digits == 0u64 || digits > 9u64 {
+    return -1i64
+  }
+  return hotp_sha256(key, unix_time / step, digits)
+}

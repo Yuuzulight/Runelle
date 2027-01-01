@@ -177,7 +177,7 @@
         },
         {
           "name": "keyword.other.unit.runelle",
-          "match": "\\b(program|system|wards|weaves|input|strings)\\b"
+          "match": "\\b(program|system|spell|wards|weaves|input|strings)\\b"
         }
       ]
     },
@@ -232,7 +232,7 @@
           }
         },
         {
-          "match": "\\b(export)\\s+(fn|art)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "match": "\\b(export|pub|grant|manifest)\\s+(fn|art)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": { "name": "storage.modifier.export.runelle" },
             "2": { "name": "storage.type.function.runelle" },
@@ -245,6 +245,13 @@
             "1": { "name": "storage.modifier.sealed.runelle" },
             "2": { "name": "storage.type.runelle" },
             "3": { "name": "entity.name.type.runelle" }
+          }
+        },
+        {
+          "match": "\\b(service|foundation)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "storage.type.interface.runelle" },
+            "2": { "name": "entity.name.type.interface.runelle" }
           }
         },
         {
@@ -347,15 +354,15 @@
       "patterns": [
         {
           "name": "keyword.control.runelle",
-          "match": "\\b(if|else|match|return|repeat|for|in|trace|while|break|continue|await|parallel)\\b"
+          "match": "\\b(if|else|match|return|repeat|for|in|trace|while|break|continue|await|parallel|provide|channel|tether|anchor)\\b"
         },
         {
           "name": "keyword.other.spell.runelle",
-          "match": "\\b(generate|project|from|invoke|cast|into|grant|access|art|form|element|aspect|sigil|attune|with|seal|incantation|rune|bind|set|release|authority|domain|system)\\b"
+          "match": "\\b(spell|foundation|channel|anchor|manifest|generate|project|from|invoke|cast|into|grant|access|art|form|element|aspect|sigil|attune|with|seal|incantation|rune|bind|set|release|authority|domain|system)\\b"
         },
         {
           "name": "keyword.other.standard.runelle",
-          "match": "\\b(fn|struct|enum|trait|impl|sealed|as|const|let|mut|extern|kernel|export|import|collection|drop|move|limit|job|program|module)\\b"
+          "match": "\\b(fn|struct|enum|service|provide|tether|trait|impl|sealed|as|const|let|mut|extern|kernel|export|pub|import|collection|drop|move|limit|job|program|module)\\b"
         }
       ]
     },
@@ -363,7 +370,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.runelle",
-          "match": "\\b(Int|Bool|Bytes|String|i32|u32|u64|f32|f64|bool)\\b"
+          "match": "\\b(Int|Bool|Bytes|String|str|Handle|i32|i64|u32|u64|f32|f64|v2f64|v4f32|bool)\\b"
         },
         {
           "name": "support.type.host.runelle",
@@ -379,11 +386,11 @@
       "patterns": [
         {
           "name": "support.function.builtin.runelle",
-          "match": "\\b(add|sub|mul|div|rem|mod|lt|eq|not|band|bor|bxor|shl|shr|read|write|get|put|abort|length|byte|size|push|at|fold|map|filter|any|all)\\b"
+          "match": "\\b(add|sub|mul|div|rem|mod|lt|eq|not|band|bor|bxor|shl|shr|read|write|get|put|abort|length|byte|size|push|at|fold|map|filter|any|all|sqrt|write_byte|ptr_get8|ptr_set8|ptr_get64|ptr_set64|ptr_getf64|ptr_setf64|v2f64_splat|v2f64_make|v2f64_lo|v2f64_hi|v2f64_sqrt|v2f64_hsum|v4f32_splat|v4f32_make|v4f32_sqrt|v4f32_hsum|f64_from_i64|f64_from_u64|f64_from_i32|f32_from_f64|f64_from_f32|i64_from_f64)\\b"
         },
         {
           "name": "support.function.runtime.runelle",
-          "match": "\\br4_[A-Za-z0-9_]+\\b"
+          "match": "\\b(?:r4|r6)_[A-Za-z0-9_]+\\b"
         }
       ]
     },
@@ -399,11 +406,15 @@
       "patterns": [
         {
           "name": "constant.numeric.hex.runelle",
-          "match": "\\b0[xX][0-9a-fA-F]+\\b"
+          "match": "\\b0[xX][0-9a-fA-F]+(?:i32|u32|i64|u64)?\\b"
+        },
+        {
+          "name": "constant.numeric.float.runelle",
+          "match": "(?<![A-Za-z0-9_])-?[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?(?:f32|f64)?\\b"
         },
         {
           "name": "constant.numeric.unit.runelle",
-          "match": "\\b[0-9]+(?:ms|s|KiB|MiB|B|tok)\\b"
+          "match": "\\b[0-9]+(?:ms|s|KiB|MiB|B|tok|i32|u32|i64|u64|f32|f64)\\b"
         },
         {
           "name": "constant.numeric.integer.runelle",
@@ -425,7 +436,7 @@
       "patterns": [
         {
           "name": "keyword.operator.arrow.runelle",
-          "match": "->"
+          "match": "->|=>"
         },
         {
           "name": "punctuation.separator.namespace.runelle",

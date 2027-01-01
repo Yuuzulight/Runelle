@@ -1,0 +1,312 @@
+// Runelle Stage-6 Standard Library: Exponential Backoff w/ Jitter, Deadline Budget
+// & Lock-Free Thread-Safe Counting Semaphore / Bulkhead
+module s6_retry
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_clock_ns() -> u64
+extern fn r6_sleep_ms(ms: i64) -> i64
+extern fn r6_yield() -> i64
+
+extern fn r6_atomic_new(init: i64) -> Handle
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_add(h: Handle, delta: i64) -> i64
+extern fn r6_atomic_cas(h: Handle, expected: i64, desired: i64) -> i64
+
+// ============================================================================
+// 1. Deadline Budget (Logical & Monotonic Clock)
+// ============================================================================
+// Layout (16 bytes = 2 x i64): [0]=start_ms, [1]=deadline_ms
+
+fn retry_priv_now_ms() -> i64 {
+  return i64(r6_clock_ns() / 1000000u64)
+}
+
+export fn deadline_from_ms(now_ms: i64, budget_ms: i64) -> Handle {
+  geis budget_ms >= 0i64
+  let d: Handle = r6_alloc(16u64)
+  r6_set64(d, 0u64, now_ms)
+  r6_set64(d, 1u64, now_ms + budget_ms)
+  return d
+}
+
+export fn deadline_after_ms(budget_ms: i64) -> Handle {
+  let b: i64 = budget_ms
+  let now: i64 = retry_priv_now_ms()
+  return deadline_from_ms(now, b)
+}
+
+export fn deadline_remaining_at(d: Handle, now_ms: i64) -> i64 {
+  let end_ms: i64 = r6_get64(d, 1u64)
+  if now_ms >= end_ms { return 0i64 }
+  return end_ms - now_ms
+}
+
+export fn deadline_remaining_ms(d: Handle) -> i64 {
+  let h: Handle = d
+  let now: i64 = retry_priv_now_ms()
+  return deadline_remaining_at(h, now)
+}
+
+export fn deadline_is_expired_at(d: Handle, now_ms: i64) -> i64 {
+  return if now_ms >= r6_get64(d, 1u64) { 1i64 } else { 0i64 }
+}
+
+export fn deadline_is_expired(d: Handle) -> i64 {
+  let h: Handle = d
+  let now: i64 = retry_priv_now_ms()
+  return deadline_is_expired_at(h, now)
+}
+
+export fn deadline_free(d: Handle) -> i64 {
+  return r6_free(d)
+}
+
+// ============================================================================
+// 2. Exponential Backoff with Deterministic SplitMix64 Jitter
+// ============================================================================
+// RetryPolicy layout (40 bytes = 5 x i64):
+//   [0] base_ms      (i64 >= 1)
+//   [1] max_ms       (i64 >= base_ms)
+//   [2] max_attempts (i64 >= 1)
+//   [3] jitter_pct   (0..100: 0=none, 50=equal jitter [raw/2..raw], 100=full jitter [0..raw])
+//   [4] rng_state    (u64 stored as i64)
+
+fn retry_priv_next_u64(p: Handle) -> u64 {
+  let mut x: u64 = u64(r6_get64(p, 4u64)) + 0x9E3779B97F4A7C15u64
+  r6_set64(p, 4u64, i64(x))
+  x = (x ^ shr(x, 30u64)) * 0xBF58476D1CE4E5B9u64
+  x = (x ^ shr(x, 27u64)) * 0x94D049BB133111EBu64
+  return x ^ shr(x, 31u64)
+}
+
+export fn retry_policy_new(base_ms: i64, max_ms: i64, max_attempts: i64, jitter_pct: i64, seed: u64) -> Handle {
+  geis base_ms >= 1i64 && max_ms >= base_ms && max_attempts >= 1i64
+  geis jitter_pct >= 0i64 && jitter_pct <= 100i64
+  let p: Handle = r6_alloc(40u64)
+  r6_set64(p, 0u64, base_ms)
+  r6_set64(p, 1u64, max_ms)
+  r6_set64(p, 2u64, max_attempts)
+  r6_set64(p, 3u64, jitter_pct)
+  r6_set64(p, 4u64, i64(seed))
+  return p
+}
+
+export fn retry_policy_free(p: Handle) -> i64 {
+  return r6_free(p)
+}
+
+// Computes capped exponential backoff delay for 0-based `attempt`, applying configured jitter.
+export fn retry_next_delay_ms(p: Handle, attempt: i64) -> i64 {
+  geis attempt >= 0i64
+  let base_ms: i64 = r6_get64(p, 0u64)
+  let max_ms: i64 = r6_get64(p, 1u64)
+  let jitter_pct: i64 = r6_get64(p, 3u64)
+
+  // Overflow-safe capped doubling: min(max_ms, base_ms * 2^attempt)
+  let mut raw: i64 = base_ms
+  let mut i: i64 = 0i64
+  while i < attempt && raw < max_ms {
+    if raw > max_ms / 2i64 {
+      raw = max_ms
+      break
+    }
+    raw = raw * 2i64
+    i = i + 1i64
+  }
+  if raw > max_ms { raw = max_ms }
+  if jitter_pct == 0i64 {
+    return raw
+  }
+  let span: i64 = (raw * jitter_pct) / 100i64
+  let floor_ms: i64 = raw - span
+  let rnd: u64 = retry_priv_next_u64(p)
+  let add: i64 = i64(rnd % u64(span + 1i64))
+  let out: i64 = floor_ms + add
+  return if out > max_ms { max_ms } else { out }
+}
+
+// Executes op_fn(attempt, ctx) up to max_attempts respecting optional deadline_h (Handle(0u64) = none).
+// op_fn returns 0 on success or non-zero error code to retry. Returns 0 or last non-zero error code.
+export fn retry_run(p: Handle, deadline_h: Handle, op_fn: fn(i64, i64) -> i64, ctx: i64) -> i64 {
+  let max_attempts: i64 = r6_get64(p, 2u64)
+  let has_dl: i64 = if u64(deadline_h) != 0u64 { 1i64 } else { 0i64 }
+  let mut attempt: i64 = 0i64
+  let mut last_rc: i64 = 0i64
+  while attempt < max_attempts {
+    if has_dl != 0i64 && deadline_is_expired(deadline_h) != 0i64 {
+      return if last_rc != 0i64 { last_rc } else { -1i64 }
+    }
+    last_rc = op_fn(attempt, ctx)
+    if last_rc == 0i64 {
+      return 0i64
+    }
+    if attempt + 1i64 >= max_attempts {
+      break
+    }
+    let delay: i64 = retry_next_delay_ms(p, attempt)
+    if has_dl != 0i64 {
+      let rem: i64 = deadline_remaining_ms(deadline_h)
+      if rem <= 0i64 || delay >= rem {
+        return last_rc
+      }
+    }
+    if delay > 0i64 {
+      r6_sleep_ms(delay)
+    }
+    attempt = attempt + 1i64
+  }
+  return last_rc
+}
+
+// ============================================================================
+// 3. Thread-Safe Lock-Free Counting Semaphore / Bulkhead
+// ============================================================================
+// Layout (40 bytes = 5 x i64):
+//   [0] max_permits (i64 >= 1)
+//   [1] avail_a     (Handle, atomic available permits)
+//   [2] active_a    (Handle, atomic active permit holders)
+//   [3] peak_a      (Handle, atomic max observed concurrent active holders)
+//   [4] rejected_a  (Handle, atomic count of rejected try_acquire attempts)
+
+export fn sem_new(max_permits: i64) -> Handle {
+  geis max_permits >= 1i64
+  let s: Handle = r6_alloc(40u64)
+  r6_set64(s, 0u64, max_permits)
+  r6_set64(s, 1u64, i64(u64(r6_atomic_new(max_permits))))
+  r6_set64(s, 2u64, i64(u64(r6_atomic_new(0i64))))
+  r6_set64(s, 3u64, i64(u64(r6_atomic_new(0i64))))
+  r6_set64(s, 4u64, i64(u64(r6_atomic_new(0i64))))
+  return s
+}
+
+export fn sem_free(s: Handle) -> i64 {
+  r6_atomic_free(Handle(u64(r6_get64(s, 1u64))))
+  r6_atomic_free(Handle(u64(r6_get64(s, 2u64))))
+  r6_atomic_free(Handle(u64(r6_get64(s, 3u64))))
+  r6_atomic_free(Handle(u64(r6_get64(s, 4u64))))
+  r6_free(s)
+  return 0i64
+}
+
+fn retry_priv_track_active_inc(s: Handle) -> i64 {
+  let active_a: Handle = Handle(u64(r6_get64(s, 2u64)))
+  let peak_a: Handle = Handle(u64(r6_get64(s, 3u64)))
+  let now_active: i64 = r6_atomic_add(active_a, 1i64) + 1i64
+  while true {
+    let cur_peak: i64 = r6_atomic_load(peak_a)
+    if now_active <= cur_peak { break }
+    if r6_atomic_cas(peak_a, cur_peak, now_active) != 0i64 { break }
+  }
+  return now_active
+}
+
+// Non-blocking permit acquisition: returns 1 if acquired, 0 if exhausted.
+export fn sem_try_acquire(s: Handle) -> i64 {
+  let avail_a: Handle = Handle(u64(r6_get64(s, 1u64)))
+  while true {
+    let cur: i64 = r6_atomic_load(avail_a)
+    if cur <= 0i64 {
+      r6_atomic_add(Handle(u64(r6_get64(s, 4u64))), 1i64)
+      return 0i64
+    }
+    if r6_atomic_cas(avail_a, cur, cur - 1i64) != 0i64 {
+      retry_priv_track_active_inc(s)
+      return 1i64
+    }
+  }
+  return 0i64
+}
+
+// Blocking permit acquisition with yield/sleep backoff.
+export fn sem_acquire(s: Handle) -> i64 {
+  let avail_a: Handle = Handle(u64(r6_get64(s, 1u64)))
+  let mut spins: i64 = 0i64
+  while true {
+    let cur: i64 = r6_atomic_load(avail_a)
+    if cur > 0i64 {
+      if r6_atomic_cas(avail_a, cur, cur - 1i64) != 0i64 {
+        retry_priv_track_active_inc(s)
+        return 1i64
+      }
+    } else {
+      if spins < 64i64 {
+        r6_yield()
+        spins = spins + 1i64
+      } else {
+        r6_sleep_ms(1i64)
+      }
+    }
+  }
+  return 1i64
+}
+
+// Timed permit acquisition respecting Deadline `deadline_h`. Returns 1 if acquired, 0 on timeout.
+export fn sem_acquire_before(s: Handle, deadline_h: Handle) -> i64 {
+  let avail_a: Handle = Handle(u64(r6_get64(s, 1u64)))
+  let mut spins: i64 = 0i64
+  while true {
+    let cur: i64 = r6_atomic_load(avail_a)
+    if cur > 0i64 {
+      if r6_atomic_cas(avail_a, cur, cur - 1i64) != 0i64 {
+        retry_priv_track_active_inc(s)
+        return 1i64
+      }
+    } else {
+      if deadline_is_expired(deadline_h) != 0i64 {
+        r6_atomic_add(Handle(u64(r6_get64(s, 4u64))), 1i64)
+        return 0i64
+      }
+      if spins < 64i64 {
+        r6_yield()
+        spins = spins + 1i64
+      } else {
+        r6_sleep_ms(1i64)
+      }
+    }
+  }
+  return 0i64
+}
+
+// Releases one permit back to the semaphore; traps exit 2 on over-release past max_permits.
+export fn sem_release(s: Handle) -> i64 {
+  let max_p: i64 = r6_get64(s, 0u64)
+  let avail_a: Handle = Handle(u64(r6_get64(s, 1u64)))
+  let active_a: Handle = Handle(u64(r6_get64(s, 2u64)))
+  r6_atomic_add(active_a, -1i64)
+  while true {
+    let cur: i64 = r6_atomic_load(avail_a)
+    geis cur < max_p
+    if r6_atomic_cas(avail_a, cur, cur + 1i64) != 0i64 {
+      return cur + 1i64
+    }
+  }
+  return 0i64
+}
+
+export fn sem_available(s: Handle) -> i64 {
+  return r6_atomic_load(Handle(u64(r6_get64(s, 1u64))))
+}
+
+export fn sem_active(s: Handle) -> i64 {
+  return r6_atomic_load(Handle(u64(r6_get64(s, 2u64))))
+}
+
+export fn sem_peak_active(s: Handle) -> i64 {
+  return r6_atomic_load(Handle(u64(r6_get64(s, 3u64))))
+}
+
+export fn sem_rejected(s: Handle) -> i64 {
+  return r6_atomic_load(Handle(u64(r6_get64(s, 4u64))))
+}
+
+// Executes work_fn(arg) guarded by bulkhead semaphore `s`, guaranteeing permit release.
+export fn bulkhead_run(s: Handle, work_fn: fn(i64) -> i64, arg: i64) -> i64 {
+  sem_acquire(s)
+  let rc: i64 = work_fn(arg)
+  sem_release(s)
+  return rc
+}

@@ -1,0 +1,813 @@
+// Runelle Stage-6 Standard Library: RFC 6962 SHA-256 Binary Merkle Tree
+// Pure Stage-6c implementation with domain separation:
+//   Empty tree root: SHA-256("")
+//   Leaf hash:       SHA-256(0x00 || leaf_bytes)
+//   Internal node:   SHA-256(0x01 || left_32B || right_32B)
+// Bottom-up odd-node promotion matches RFC 6962 MTH identically for all N >= 0,
+// preventing second-preimage and duplicate-tail malleability attacks, and
+// produces compact O(log N) inclusion proofs with constant-time root checks.
+module s6_merkle
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+
+const MK_M32: u64 = 0xFFFFFFFFu64
+
+// ============================================================================
+// 1. Standalone FIPS 180-4 SHA-256 Engine (Zero-Heap Region Scratch)
+// ============================================================================
+
+fn mk_rotr32(x: u64, n: u64) -> u64 {
+  let v: u64 = x & MK_M32
+  return ((v >> n) | (v << (32u64 - n))) & MK_M32
+}
+
+fn mk_load_be32(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap)) & 0xFFu64
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap)) & 0xFFu64
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap)) & 0xFFu64
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap)) & 0xFFu64
+  return (b0 << 24u64) | (b1 << 16u64) | (b2 << 8u64) | b3
+}
+
+fn mk_store_be32(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64((v >> 24u64) & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64(v & 0xFFu64))
+  return 0i64
+}
+
+fn mk_sha256_init_k(kp: u64) -> i64 {
+  ptr_set64(kp, 0u64, 64u64, i64(0x428a2f98u64))
+  ptr_set64(kp, 1u64, 64u64, i64(0x71374491u64))
+  ptr_set64(kp, 2u64, 64u64, i64(0xb5c0fbcfu64))
+  ptr_set64(kp, 3u64, 64u64, i64(0xe9b5dba5u64))
+  ptr_set64(kp, 4u64, 64u64, i64(0x3956c25bu64))
+  ptr_set64(kp, 5u64, 64u64, i64(0x59f111f1u64))
+  ptr_set64(kp, 6u64, 64u64, i64(0x923f82a4u64))
+  ptr_set64(kp, 7u64, 64u64, i64(0xab1c5ed5u64))
+  ptr_set64(kp, 8u64, 64u64, i64(0xd807aa98u64))
+  ptr_set64(kp, 9u64, 64u64, i64(0x12835b01u64))
+  ptr_set64(kp, 10u64, 64u64, i64(0x243185beu64))
+  ptr_set64(kp, 11u64, 64u64, i64(0x550c7dc3u64))
+  ptr_set64(kp, 12u64, 64u64, i64(0x72be5d74u64))
+  ptr_set64(kp, 13u64, 64u64, i64(0x80deb1feu64))
+  ptr_set64(kp, 14u64, 64u64, i64(0x9bdc06a7u64))
+  ptr_set64(kp, 15u64, 64u64, i64(0xc19bf174u64))
+  ptr_set64(kp, 16u64, 64u64, i64(0xe49b69c1u64))
+  ptr_set64(kp, 17u64, 64u64, i64(0xefbe4786u64))
+  ptr_set64(kp, 18u64, 64u64, i64(0x0fc19dc6u64))
+  ptr_set64(kp, 19u64, 64u64, i64(0x240ca1ccu64))
+  ptr_set64(kp, 20u64, 64u64, i64(0x2de92c6fu64))
+  ptr_set64(kp, 21u64, 64u64, i64(0x4a7484aau64))
+  ptr_set64(kp, 22u64, 64u64, i64(0x5cb0a9dcu64))
+  ptr_set64(kp, 23u64, 64u64, i64(0x76f988dau64))
+  ptr_set64(kp, 24u64, 64u64, i64(0x983e5152u64))
+  ptr_set64(kp, 25u64, 64u64, i64(0xa831c66du64))
+  ptr_set64(kp, 26u64, 64u64, i64(0xb00327c8u64))
+  ptr_set64(kp, 27u64, 64u64, i64(0xbf597fc7u64))
+  ptr_set64(kp, 28u64, 64u64, i64(0xc6e00bf3u64))
+  ptr_set64(kp, 29u64, 64u64, i64(0xd5a79147u64))
+  ptr_set64(kp, 30u64, 64u64, i64(0x06ca6351u64))
+  ptr_set64(kp, 31u64, 64u64, i64(0x14292967u64))
+  ptr_set64(kp, 32u64, 64u64, i64(0x27b70a85u64))
+  ptr_set64(kp, 33u64, 64u64, i64(0x2e1b2138u64))
+  ptr_set64(kp, 34u64, 64u64, i64(0x4d2c6dfcu64))
+  ptr_set64(kp, 35u64, 64u64, i64(0x53380d13u64))
+  ptr_set64(kp, 36u64, 64u64, i64(0x650a7354u64))
+  ptr_set64(kp, 37u64, 64u64, i64(0x766a0abbu64))
+  ptr_set64(kp, 38u64, 64u64, i64(0x81c2c92eu64))
+  ptr_set64(kp, 39u64, 64u64, i64(0x92722c85u64))
+  ptr_set64(kp, 40u64, 64u64, i64(0xa2bfe8a1u64))
+  ptr_set64(kp, 41u64, 64u64, i64(0xa81a664bu64))
+  ptr_set64(kp, 42u64, 64u64, i64(0xc24b8b70u64))
+  ptr_set64(kp, 43u64, 64u64, i64(0xc76c51a3u64))
+  ptr_set64(kp, 44u64, 64u64, i64(0xd192e819u64))
+  ptr_set64(kp, 45u64, 64u64, i64(0xd6990624u64))
+  ptr_set64(kp, 46u64, 64u64, i64(0xf40e3585u64))
+  ptr_set64(kp, 47u64, 64u64, i64(0x106aa070u64))
+  ptr_set64(kp, 48u64, 64u64, i64(0x19a4c116u64))
+  ptr_set64(kp, 49u64, 64u64, i64(0x1e376c08u64))
+  ptr_set64(kp, 50u64, 64u64, i64(0x2748774cu64))
+  ptr_set64(kp, 51u64, 64u64, i64(0x34b0bcb5u64))
+  ptr_set64(kp, 52u64, 64u64, i64(0x391c0cb3u64))
+  ptr_set64(kp, 53u64, 64u64, i64(0x4ed8aa4au64))
+  ptr_set64(kp, 54u64, 64u64, i64(0x5b9cca4fu64))
+  ptr_set64(kp, 55u64, 64u64, i64(0x682e6ff3u64))
+  ptr_set64(kp, 56u64, 64u64, i64(0x748f82eeu64))
+  ptr_set64(kp, 57u64, 64u64, i64(0x78a5636fu64))
+  ptr_set64(kp, 58u64, 64u64, i64(0x84c87814u64))
+  ptr_set64(kp, 59u64, 64u64, i64(0x8cc70208u64))
+  ptr_set64(kp, 60u64, 64u64, i64(0x90befffau64))
+  ptr_set64(kp, 61u64, 64u64, i64(0xa4506cebu64))
+  ptr_set64(kp, 62u64, 64u64, i64(0xbef9a3f7u64))
+  ptr_set64(kp, 63u64, 64u64, i64(0xc67178f2u64))
+  return 0i64
+}
+
+fn mk_sha256_init_h(hp: u64) -> i64 {
+  ptr_set64(hp, 0u64, 8u64, i64(0x6a09e667u64))
+  ptr_set64(hp, 1u64, 8u64, i64(0xbb67ae85u64))
+  ptr_set64(hp, 2u64, 8u64, i64(0x3c6ef372u64))
+  ptr_set64(hp, 3u64, 8u64, i64(0xa54ff53au64))
+  ptr_set64(hp, 4u64, 8u64, i64(0x510e527fu64))
+  ptr_set64(hp, 5u64, 8u64, i64(0x9b05688cu64))
+  ptr_set64(hp, 6u64, 8u64, i64(0x1f83d9abu64))
+  ptr_set64(hp, 7u64, 8u64, i64(0x5be0cd19u64))
+  return 0i64
+}
+
+fn mk_sha256_compress(hp: u64, kp: u64, wp: u64, bp: u64, boff: u64, bcap: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(wp, i, 64u64, i64(mk_load_be32(bp, boff + i * 4u64, bcap)))
+    i = i + 1u64
+  }
+  while i < 64u64 {
+    let w15: u64 = u64(ptr_get64(wp, i - 15u64, 64u64))
+    let w2: u64 = u64(ptr_get64(wp, i - 2u64, 64u64))
+    let w16: u64 = u64(ptr_get64(wp, i - 16u64, 64u64))
+    let w7: u64 = u64(ptr_get64(wp, i - 7u64, 64u64))
+    let s0: u64 = mk_rotr32(w15, 7u64) ^ mk_rotr32(w15, 18u64) ^ (w15 >> 3u64)
+    let s1: u64 = mk_rotr32(w2, 17u64) ^ mk_rotr32(w2, 19u64) ^ (w2 >> 10u64)
+    ptr_set64(wp, i, 64u64, i64((w16 + s0 + w7 + s1) & MK_M32))
+    i = i + 1u64
+  }
+
+  let mut a: u64 = u64(ptr_get64(hp, 0u64, 8u64))
+  let mut b: u64 = u64(ptr_get64(hp, 1u64, 8u64))
+  let mut c: u64 = u64(ptr_get64(hp, 2u64, 8u64))
+  let mut d: u64 = u64(ptr_get64(hp, 3u64, 8u64))
+  let mut e: u64 = u64(ptr_get64(hp, 4u64, 8u64))
+  let mut f: u64 = u64(ptr_get64(hp, 5u64, 8u64))
+  let mut g: u64 = u64(ptr_get64(hp, 6u64, 8u64))
+  let mut h: u64 = u64(ptr_get64(hp, 7u64, 8u64))
+
+  i = 0u64
+  while i < 64u64 {
+    let big_s1: u64 = mk_rotr32(e, 6u64) ^ mk_rotr32(e, 11u64) ^ mk_rotr32(e, 25u64)
+    let ch: u64 = (e & f) ^ ((e ^ MK_M32) & g)
+    let ki: u64 = u64(ptr_get64(kp, i, 64u64))
+    let wi: u64 = u64(ptr_get64(wp, i, 64u64))
+    let t1: u64 = (h + big_s1 + ch + ki + wi) & MK_M32
+    let big_s0: u64 = mk_rotr32(a, 2u64) ^ mk_rotr32(a, 13u64) ^ mk_rotr32(a, 22u64)
+    let maj: u64 = (a & b) ^ (a & c) ^ (b & c)
+    let t2: u64 = (big_s0 + maj) & MK_M32
+    h = g
+    g = f
+    f = e
+    e = (d + t1) & MK_M32
+    d = c
+    c = b
+    b = a
+    a = (t1 + t2) & MK_M32
+    i = i + 1u64
+  }
+
+  ptr_set64(hp, 0u64, 8u64, i64((u64(ptr_get64(hp, 0u64, 8u64)) + a) & MK_M32))
+  ptr_set64(hp, 1u64, 8u64, i64((u64(ptr_get64(hp, 1u64, 8u64)) + b) & MK_M32))
+  ptr_set64(hp, 2u64, 8u64, i64((u64(ptr_get64(hp, 2u64, 8u64)) + c) & MK_M32))
+  ptr_set64(hp, 3u64, 8u64, i64((u64(ptr_get64(hp, 3u64, 8u64)) + d) & MK_M32))
+  ptr_set64(hp, 4u64, 8u64, i64((u64(ptr_get64(hp, 4u64, 8u64)) + e) & MK_M32))
+  ptr_set64(hp, 5u64, 8u64, i64((u64(ptr_get64(hp, 5u64, 8u64)) + f) & MK_M32))
+  ptr_set64(hp, 6u64, 8u64, i64((u64(ptr_get64(hp, 6u64, 8u64)) + g) & MK_M32))
+  ptr_set64(hp, 7u64, 8u64, i64((u64(ptr_get64(hp, 7u64, 8u64)) + h) & MK_M32))
+  return 0i64
+}
+
+fn mk_sha256_finalize(hp: u64, kp: u64, wp: u64, blk: u64, blen_in: u64, total_bytes: u64, outp: u64, out_off: u64, out_cap: u64) -> i64 {
+  let mut blen: u64 = blen_in
+  let total_bits: u64 = total_bytes << 3u64
+  ptr_set8(blk, blen, 64u64, 0x80i64)
+  blen = blen + 1u64
+  if blen > 56u64 {
+    while blen < 64u64 {
+      ptr_set8(blk, blen, 64u64, 0i64)
+      blen = blen + 1u64
+    }
+    mk_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+    blen = 0u64
+  }
+  while blen < 56u64 {
+    ptr_set8(blk, blen, 64u64, 0i64)
+    blen = blen + 1u64
+  }
+  mk_store_be32(blk, 56u64, 64u64, total_bits >> 32u64)
+  mk_store_be32(blk, 60u64, 64u64, total_bits & MK_M32)
+  mk_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+
+  let mut j: u64 = 0u64
+  while j < 8u64 {
+    mk_store_be32(outp, out_off + j * 4u64, out_cap, u64(ptr_get64(hp, j, 8u64)))
+    j = j + 1u64
+  }
+  return 0i64
+}
+
+// Compute SHA-256([optional domain byte] || p[0..n]) into outp[out_off..out_off+32].
+fn mk_sha256_raw_into(has_prefix: Bool, pfx: i64, p: u64, n: u64, outp: u64, out_off: u64, out_cap: u64) -> i64 {
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  mk_sha256_init_k(kp)
+  mk_sha256_init_h(hp)
+
+  let mut blen: u64 = 0u64
+  let mut total_bytes: u64 = n
+  if has_prefix {
+    ptr_set8(blk, 0u64, 64u64, pfx)
+    blen = 1u64
+    total_bytes = n + 1u64
+  }
+
+  let mut off: u64 = 0u64
+  if blen > 0u64 {
+    while off < n && blen < 64u64 {
+      ptr_set8(blk, blen, 64u64, ptr_get8(p, off, n))
+      blen = blen + 1u64
+      off = off + 1u64
+    }
+    if blen == 64u64 {
+      mk_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+      blen = 0u64
+    }
+  }
+  while off + 64u64 <= n {
+    mk_sha256_compress(hp, kp, wp, p, off, n)
+    off = off + 64u64
+  }
+  while off < n {
+    ptr_set8(blk, blen, 64u64, ptr_get8(p, off, n))
+    blen = blen + 1u64
+    off = off + 1u64
+  }
+
+  mk_sha256_finalize(hp, kp, wp, blk, blen, total_bytes, outp, out_off, out_cap)
+  r6_region_exit(mark)
+  return 0i64
+}
+
+// Fast internal node hash: SHA-256(0x01 || left[lo..lo+32] || right[ro..ro+32]) using reusable scratch.
+fn mk_sha256_node_fast(kp: u64, wp: u64, hp: u64, blk: u64, lp: u64, lo: u64, lcap: u64, rp: u64, ro: u64, rcap: u64, outp: u64, oo: u64, ocap: u64) -> i64 {
+  mk_sha256_init_h(hp)
+  // Block 0 (64 bytes): [0x01][left 0..31][right 0..30]
+  ptr_set8(blk, 0u64, 64u64, 1i64)
+  let mut i: u64 = 0u64
+  while i < 32u64 {
+    ptr_set8(blk, 1u64 + i, 64u64, ptr_get8(lp, lo + i, lcap))
+    i = i + 1u64
+  }
+  i = 0u64
+  while i < 31u64 {
+    ptr_set8(blk, 33u64 + i, 64u64, ptr_get8(rp, ro + i, rcap))
+    i = i + 1u64
+  }
+  mk_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+
+  // Block 1 (final): [right 31], 0x80, zeros, bitlen = 65 * 8 = 520
+  ptr_set8(blk, 0u64, 64u64, ptr_get8(rp, ro + 31u64, rcap))
+  mk_sha256_finalize(hp, kp, wp, blk, 1u64, 65u64, outp, oo, ocap)
+  return 0i64
+}
+
+fn mk_copy32(dp: u64, doff: u64, dcap: u64, sp: u64, soff: u64, scap: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 32u64 {
+    ptr_set8(dp, doff + i, dcap, ptr_get8(sp, soff + i, scap))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+// ============================================================================
+// 2. Exported Hash Primitives & Hex Codec
+// ============================================================================
+
+export fn merkle_sha256(data: Handle) -> Handle {
+  let out: Handle = r6_alloc(32u64)
+  tether out as op, on {
+    tether data as dp, dn {
+      mk_sha256_raw_into(false, 0i64, dp, dn, op, 0u64, on)
+    }
+  }
+  return out
+}
+
+// RFC 6962 leaf digest: SHA-256(0x00 || data).
+export fn merkle_hash_leaf(data: Handle) -> Handle {
+  let out: Handle = r6_alloc(32u64)
+  tether out as op, on {
+    tether data as dp, dn {
+      mk_sha256_raw_into(true, 0i64, dp, dn, op, 0u64, on)
+    }
+  }
+  return out
+}
+
+// RFC 6962 internal node digest: SHA-256(0x01 || left || right).
+export fn merkle_hash_node(left: Handle, right: Handle) -> Handle {
+  let out: Handle = r6_alloc(32u64)
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  mk_sha256_init_k(kp)
+  tether out as op, on {
+    tether left as lp, ln {
+      geis ln == 32u64
+      tether right as rp, rn {
+        geis rn == 32u64
+        mk_sha256_node_fast(kp, wp, hp, blk, lp, 0u64, ln, rp, 0u64, rn, op, 0u64, on)
+      }
+    }
+  }
+  r6_region_exit(mark)
+  return out
+}
+
+// Constant-time 32-byte digest comparison.
+export fn merkle_hash_eq(a: Handle, b: Handle) -> Bool {
+  let na: u64 = r6_len(a)
+  let nb: u64 = r6_len(b)
+  if na != 32u64 || nb != 32u64 { return false }
+  let mut diff: u64 = 0u64
+  tether a as ap, an {
+    tether b as bp, bn {
+      let mut i: u64 = 0u64
+      while i < 32u64 {
+        let ba: u64 = u64(ptr_get8(ap, i, an)) & 0xFFu64
+        let bb: u64 = u64(ptr_get8(bp, i, bn)) & 0xFFu64
+        diff = diff | (ba ^ bb)
+        i = i + 1u64
+      }
+    }
+  }
+  return diff == 0u64
+}
+
+fn mk_hex_nibble(v: u64) -> i64 {
+  if v < 10u64 { return i64(48u64 + v) }
+  return i64(87u64 + v)
+}
+
+export fn merkle_hash_to_hex(hash32: Handle) -> Handle {
+  let out: Handle = r6_alloc(64u64)
+  tether out as op, on {
+    tether hash32 as hp, hn {
+      geis hn == 32u64
+      let mut i: u64 = 0u64
+      while i < 32u64 {
+        let b: u64 = u64(ptr_get8(hp, i, hn)) & 0xFFu64
+        ptr_set8(op, i * 2u64, on, mk_hex_nibble(b >> 4u64))
+        ptr_set8(op, i * 2u64 + 1u64, on, mk_hex_nibble(b & 0xFu64))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// ============================================================================
+// 3. Binary Merkle Tree Builder, Root & O(log N) Inclusion Proofs
+// Tree header Handle (24 bytes = 3 qwords):
+//   [0]=leaves_h (flat cap * 32 bytes), [1]=len, [2]=cap
+// Proof Handle layout:
+//   [0..8)   = step_count (u64 LE)
+//   [8 + k*33]        = dir (u8: 0 = sibling is LEFT, 1 = sibling is RIGHT)
+//   [8 + k*33 + 1..33)= sibling 32-byte digest
+// ============================================================================
+
+export fn merkle_new() -> Handle {
+  let leaves: Handle = r6_alloc(16u64 * 32u64)
+  let hdr: Handle = r6_alloc(24u64)
+  tether hdr as p, n {
+    let qw: u64 = n / 8u64
+    ptr_set64(p, 0u64, qw, i64(u64(leaves)))
+    ptr_set64(p, 1u64, qw, 0i64)
+    ptr_set64(p, 2u64, qw, 16i64)
+  }
+  return hdr
+}
+
+export fn merkle_free(t: Handle) -> i64 {
+  let mut lh_u: u64 = 0u64
+  tether t as p, n {
+    lh_u = u64(ptr_get64(p, 0u64, n / 8u64))
+  }
+  r6_free(Handle(lh_u))
+  return r6_free(t)
+}
+
+export fn merkle_len(t: Handle) -> u64 {
+  let mut out: u64 = 0u64
+  tether t as p, n {
+    out = u64(ptr_get64(p, 1u64, n / 8u64))
+  }
+  return out
+}
+
+fn mk_tree_ensure(t: Handle, needed: u64) -> i64 {
+  let mut lh_u: u64 = 0u64
+  let mut cap: u64 = 0u64
+  tether t as p, n {
+    let qw: u64 = n / 8u64
+    lh_u = u64(ptr_get64(p, 0u64, qw))
+    cap = u64(ptr_get64(p, 2u64, qw))
+  }
+  if needed <= cap { return 0i64 }
+  let mut ncap: u64 = cap
+  while ncap < needed {
+    ncap = ncap * 2u64
+  }
+  let nlh: Handle = r6_realloc(Handle(lh_u), ncap * 32u64)
+  tether t as p, n {
+    let qw: u64 = n / 8u64
+    ptr_set64(p, 0u64, qw, i64(u64(nlh)))
+    ptr_set64(p, 2u64, qw, i64(ncap))
+  }
+  return 0i64
+}
+
+export fn merkle_push_leaf(t: Handle, data: Handle) -> u64 {
+  let idx: u64 = merkle_len(t)
+  mk_tree_ensure(t, idx + 1u64)
+  let mut lh_u: u64 = 0u64
+  tether t as p, n {
+    lh_u = u64(ptr_get64(p, 0u64, n / 8u64))
+  }
+  tether Handle(lh_u) as lp, ln {
+    tether data as dp, dn {
+      mk_sha256_raw_into(true, 0i64, dp, dn, lp, idx * 32u64, ln)
+    }
+  }
+  tether t as p, n {
+    ptr_set64(p, 1u64, n / 8u64, i64(idx + 1u64))
+  }
+  return idx
+}
+
+export fn merkle_push_leaf_hash(t: Handle, leaf_hash32: Handle) -> u64 {
+  let idx: u64 = merkle_len(t)
+  mk_tree_ensure(t, idx + 1u64)
+  let mut lh_u: u64 = 0u64
+  tether t as p, n {
+    lh_u = u64(ptr_get64(p, 0u64, n / 8u64))
+  }
+  tether Handle(lh_u) as lp, ln {
+    tether leaf_hash32 as hp, hn {
+      geis hn == 32u64
+      mk_copy32(lp, idx * 32u64, ln, hp, 0u64, hn)
+    }
+  }
+  tether t as p, n {
+    ptr_set64(p, 1u64, n / 8u64, i64(idx + 1u64))
+  }
+  return idx
+}
+
+export fn merkle_leaf_hash(t: Handle, idx: u64) -> Handle {
+  let mut lh_u: u64 = 0u64
+  let mut len: u64 = 0u64
+  tether t as p, n {
+    let qw: u64 = n / 8u64
+    lh_u = u64(ptr_get64(p, 0u64, qw))
+    len = u64(ptr_get64(p, 1u64, qw))
+  }
+  geis idx < len
+  let out: Handle = r6_alloc(32u64)
+  tether out as op, on {
+    tether Handle(lh_u) as lp, ln {
+      mk_copy32(op, 0u64, on, lp, idx * 32u64, ln)
+    }
+  }
+  return out
+}
+
+// Compute exact RFC 6962 32-byte Merkle Tree Hash root.
+export fn merkle_root(t: Handle) -> Handle {
+  let mut lh_u: u64 = 0u64
+  let mut len: u64 = 0u64
+  tether t as p, n {
+    let qw: u64 = n / 8u64
+    lh_u = u64(ptr_get64(p, 0u64, qw))
+    len = u64(ptr_get64(p, 1u64, qw))
+  }
+  let out: Handle = r6_alloc(32u64)
+  if len == 0u64 {
+    tether out as op, on {
+      mk_sha256_raw_into(false, 0i64, op, 0u64, op, 0u64, on)
+    }
+    return out
+  }
+  if len == 1u64 {
+    tether out as op, on {
+      tether Handle(lh_u) as lp, ln {
+        mk_copy32(op, 0u64, on, lp, 0u64, ln)
+      }
+    }
+    return out
+  }
+
+  let cur_h: Handle = r6_alloc(len * 32u64)
+  let nxt_h: Handle = r6_alloc(((len + 1u64) >> 1u64) * 32u64)
+  tether cur_h as cp, cn {
+    tether Handle(lh_u) as lp, ln {
+      let mut i: u64 = 0u64
+      while i < len {
+        mk_copy32(cp, i * 32u64, cn, lp, i * 32u64, ln)
+        i = i + 1u64
+      }
+    }
+  }
+
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  mk_sha256_init_k(kp)
+
+  let mut cur: Handle = cur_h
+  let mut nxt: Handle = nxt_h
+  let mut m: u64 = len
+  while m > 1u64 {
+    let pairs: u64 = m >> 1u64
+    let has_odd: Bool = (m & 1u64) != 0u64
+    tether cur as cp, cn {
+      tether nxt as np, nn {
+        let mut i: u64 = 0u64
+        while i < pairs {
+          mk_sha256_node_fast(kp, wp, hp, blk, cp, (i * 2u64) * 32u64, cn, cp, (i * 2u64 + 1u64) * 32u64, cn, np, i * 32u64, nn)
+          i = i + 1u64
+        }
+        if has_odd {
+          mk_copy32(np, pairs * 32u64, nn, cp, (m - 1u64) * 32u64, cn)
+        }
+      }
+    }
+    m = (m + 1u64) >> 1u64
+    let tmp: Handle = cur
+    cur = nxt
+    nxt = tmp
+  }
+
+  r6_region_exit(mark)
+  tether out as op, on {
+    tether cur as cp, cn {
+      mk_copy32(op, 0u64, on, cp, 0u64, cn)
+    }
+  }
+  r6_free(cur_h)
+  r6_free(nxt_h)
+  return out
+}
+
+// Count exact number of O(log N) inclusion proof steps for leaf_idx in tree of size len.
+fn mk_count_proof_steps(leaf_idx: u64, len: u64) -> u64 {
+  let mut steps: u64 = 0u64
+  let mut idx: u64 = leaf_idx
+  let mut m: u64 = len
+  while m > 1u64 {
+    if (idx & 1u64) == 0u64 {
+      if idx + 1u64 < m {
+        steps = steps + 1u64
+      }
+    } else {
+      steps = steps + 1u64
+    }
+    idx = idx >> 1u64
+    m = (m + 1u64) >> 1u64
+  }
+  return steps
+}
+
+// Generate compact O(log N) inclusion proof Handle for leaf_idx.
+export fn merkle_proof(t: Handle, leaf_idx: u64) -> Handle {
+  let mut lh_u: u64 = 0u64
+  let mut len: u64 = 0u64
+  tether t as p, n {
+    let qw: u64 = n / 8u64
+    lh_u = u64(ptr_get64(p, 0u64, qw))
+    len = u64(ptr_get64(p, 1u64, qw))
+  }
+  geis leaf_idx < len
+
+  let total_steps: u64 = mk_count_proof_steps(leaf_idx, len)
+  let proof: Handle = r6_alloc(8u64 + total_steps * 33u64)
+  tether proof as pp, pn {
+    ptr_set64(pp, 0u64, pn / 8u64, i64(total_steps))
+  }
+  if total_steps == 0u64 {
+    return proof
+  }
+
+  let cur_h: Handle = r6_alloc(len * 32u64)
+  let nxt_h: Handle = r6_alloc(((len + 1u64) >> 1u64) * 32u64)
+  tether cur_h as cp, cn {
+    tether Handle(lh_u) as lp, ln {
+      let mut i: u64 = 0u64
+      while i < len {
+        mk_copy32(cp, i * 32u64, cn, lp, i * 32u64, ln)
+        i = i + 1u64
+      }
+    }
+  }
+
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  mk_sha256_init_k(kp)
+
+  let mut cur: Handle = cur_h
+  let mut nxt: Handle = nxt_h
+  let mut m: u64 = len
+  let mut idx: u64 = leaf_idx
+  let mut step_i: u64 = 0u64
+
+  while m > 1u64 {
+    let pairs: u64 = m >> 1u64
+    let has_odd: Bool = (m & 1u64) != 0u64
+    tether cur as cp, cn {
+      // Record sibling at this level if target is paired (not promoted)
+      if (idx & 1u64) == 0u64 {
+        if idx + 1u64 < m {
+          tether proof as pp, pn {
+            let boff: u64 = 8u64 + step_i * 33u64
+            ptr_set8(pp, boff, pn, 1i64)
+            mk_copy32(pp, boff + 1u64, pn, cp, (idx + 1u64) * 32u64, cn)
+          }
+          step_i = step_i + 1u64
+        }
+      } else {
+        tether proof as pp, pn {
+          let boff: u64 = 8u64 + step_i * 33u64
+          ptr_set8(pp, boff, pn, 0i64)
+          mk_copy32(pp, boff + 1u64, pn, cp, (idx - 1u64) * 32u64, cn)
+        }
+        step_i = step_i + 1u64
+      }
+
+      // Compute next level up
+      tether nxt as np, nn {
+        let mut i: u64 = 0u64
+        while i < pairs {
+          mk_sha256_node_fast(kp, wp, hp, blk, cp, (i * 2u64) * 32u64, cn, cp, (i * 2u64 + 1u64) * 32u64, cn, np, i * 32u64, nn)
+          i = i + 1u64
+        }
+        if has_odd {
+          mk_copy32(np, pairs * 32u64, nn, cp, (m - 1u64) * 32u64, cn)
+        }
+      }
+    }
+    idx = idx >> 1u64
+    m = (m + 1u64) >> 1u64
+    let tmp: Handle = cur
+    cur = nxt
+    nxt = tmp
+  }
+
+  r6_region_exit(mark)
+  r6_free(cur_h)
+  r6_free(nxt_h)
+  return proof
+}
+
+export fn merkle_proof_steps(proof: Handle) -> u64 {
+  let plen: u64 = r6_len(proof)
+  if plen < 8u64 { return 0u64 }
+  let mut steps: u64 = 0u64
+  tether proof as pp, pn {
+    steps = u64(ptr_get64(pp, 0u64, pn / 8u64))
+  }
+  return steps
+}
+
+export fn merkle_proof_free(proof: Handle) -> i64 {
+  return r6_free(proof)
+}
+
+// Verify inclusion proof from a precomputed 32-byte leaf hash against expected_root.
+// Rejects truncated, overlong, or invalid-direction proofs safely without trapping.
+export fn merkle_verify_hash(leaf_hash32: Handle, proof: Handle, expected_root: Handle) -> Bool {
+  if r6_len(leaf_hash32) != 32u64 || r6_len(expected_root) != 32u64 {
+    return false
+  }
+  let plen: u64 = r6_len(proof)
+  if plen < 8u64 { return false }
+  let mut steps: u64 = 0u64
+  tether proof as pp, pn {
+    steps = u64(ptr_get64(pp, 0u64, pn / 8u64))
+  }
+  if steps > 64u64 || plen != 8u64 + steps * 33u64 {
+    return false
+  }
+
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  let cur_p: u64 = r6_region_alloc_u64(32u64)
+  let nxt_p: u64 = r6_region_alloc_u64(32u64)
+  mk_sha256_init_k(kp)
+
+  tether leaf_hash32 as lp, ln {
+    mk_copy32(cur_p, 0u64, 32u64, lp, 0u64, ln)
+  }
+
+  let mut ok_dirs: Bool = true
+  tether proof as pp, pn {
+    let mut s: u64 = 0u64
+    while s < steps {
+      let boff: u64 = 8u64 + s * 33u64
+      let dir: i64 = ptr_get8(pp, boff, pn)
+      if dir == 0i64 {
+        // Sibling is LEFT, current hash is RIGHT
+        mk_sha256_node_fast(kp, wp, hp, blk, pp, boff + 1u64, pn, cur_p, 0u64, 32u64, nxt_p, 0u64, 32u64)
+      } else if dir == 1i64 {
+        // Current hash is LEFT, sibling is RIGHT
+        mk_sha256_node_fast(kp, wp, hp, blk, cur_p, 0u64, 32u64, pp, boff + 1u64, pn, nxt_p, 0u64, 32u64)
+      } else {
+        ok_dirs = false
+        break
+      }
+      mk_copy32(cur_p, 0u64, 32u64, nxt_p, 0u64, 32u64)
+      s = s + 1u64
+    }
+  }
+
+  let mut diff: u64 = 0u64
+  if ok_dirs {
+    tether expected_root as rp, rn {
+      let mut i: u64 = 0u64
+      while i < 32u64 {
+        let ba: u64 = u64(ptr_get8(cur_p, i, 32u64)) & 0xFFu64
+        let bb: u64 = u64(ptr_get8(rp, i, rn)) & 0xFFu64
+        diff = diff | (ba ^ bb)
+        i = i + 1u64
+      }
+    }
+  }
+  r6_region_exit(mark)
+  return ok_dirs && (diff == 0u64)
+}
+
+// Verify inclusion proof for raw leaf_data bytes against expected_root.
+export fn merkle_verify(leaf_data: Handle, proof: Handle, expected_root: Handle) -> Bool {
+  let lh: Handle = merkle_hash_leaf(leaf_data)
+  let ok: Bool = merkle_verify_hash(lh, proof, expected_root)
+  r6_free(lh)
+  return ok
+}
+
+// Strict positional verification: proves leaf_data sits specifically at (leaf_idx, tree_size).
+export fn merkle_verify_index(leaf_data: Handle, leaf_idx: u64, tree_size: u64, proof: Handle, expected_root: Handle) -> Bool {
+  if tree_size == 0u64 || leaf_idx >= tree_size { return false }
+  let expected_steps: u64 = mk_count_proof_steps(leaf_idx, tree_size)
+  let plen: u64 = r6_len(proof)
+  if plen != 8u64 + expected_steps * 33u64 { return false }
+
+  let mut dirs_ok: Bool = true
+  tether proof as pp, pn {
+    let steps: u64 = u64(ptr_get64(pp, 0u64, pn / 8u64))
+    if steps != expected_steps {
+      dirs_ok = false
+    } else {
+      let mut idx: u64 = leaf_idx
+      let mut m: u64 = tree_size
+      let mut s: u64 = 0u64
+      while m > 1u64 {
+        if (idx & 1u64) == 0u64 {
+          if idx + 1u64 < m {
+            if ptr_get8(pp, 8u64 + s * 33u64, pn) != 1i64 {
+              dirs_ok = false
+              break
+            }
+            s = s + 1u64
+          }
+        } else {
+          if ptr_get8(pp, 8u64 + s * 33u64, pn) != 0i64 {
+            dirs_ok = false
+            break
+          }
+          s = s + 1u64
+        }
+        idx = idx >> 1u64
+        m = (m + 1u64) >> 1u64
+      }
+    }
+  }
+  if !dirs_ok { return false }
+  return merkle_verify(leaf_data, proof, expected_root)
+}

@@ -1,0 +1,466 @@
+module s6_optim
+
+// Runelle Stage-6 Optimizers, Losses & LR Schedules (v2f64 SIMD)
+// SGD+momentum, AdamW (decoupled weight decay + bias correction), MSE & Cross-Entropy loss+grad,
+// gradient norm clipping, and cosine annealing LR schedule with linear warmup.
+
+extern fn r6_f64_to_bits(v: f64) -> u64
+extern fn r6_bits_to_f64(bits: u64) -> f64
+
+const OPT_INV_LN2: f64 = 1.44269504088896340736
+const OPT_LN2_HI: f64 = 0.69314718036912381649
+const OPT_LN2_LO: f64 = 1.90821492927058770002e-10
+const OPT_LN2: f64 = 0.69314718055994530942
+const OPT_SQRT2: f64 = 1.41421356237309504880
+const OPT_PI: f64 = 3.14159265358979323846
+const OPT_INV_PI_HALF: f64 = 0.63661977236758134308
+const OPT_PI_HALF_HI: f64 = 1.57079632673412561417
+const OPT_PI_HALF_LO: f64 = 6.07710050650619224932e-11
+
+fn opt_exp(x: f64) -> f64 {
+  if x < -709.0 {
+    return 0.0
+  }
+  let cx: f64 = if x > 700.0 { 700.0 } else { x }
+  let kf: f64 = cx * OPT_INV_LN2
+  let k: i64 = if kf >= 0.0 { i64_from_f64(kf + 0.5) } else { i64_from_f64(kf - 0.5) }
+  let fk: f64 = f64(k)
+  let r: f64 = (cx - fk * OPT_LN2_HI) - fk * OPT_LN2_LO
+
+  let mut p: f64 = 1.0 + r * (1.0 / 13.0)
+  p = 1.0 + r * p * (1.0 / 12.0)
+  p = 1.0 + r * p * (1.0 / 11.0)
+  p = 1.0 + r * p * (1.0 / 10.0)
+  p = 1.0 + r * p * (1.0 / 9.0)
+  p = 1.0 + r * p * (1.0 / 8.0)
+  p = 1.0 + r * p * (1.0 / 7.0)
+  p = 1.0 + r * p * (1.0 / 6.0)
+  p = 1.0 + r * p * (1.0 / 5.0)
+  p = 1.0 + r * p * (1.0 / 4.0)
+  p = 1.0 + r * p * (1.0 / 3.0)
+  p = 1.0 + r * p * 0.5
+  p = 1.0 + r * p
+
+  if k < -1022i64 {
+    if k < -1074i64 { return 0.0 }
+    let s1: f64 = r6_bits_to_f64(u64(1023i64 - 512i64) << 52u64)
+    let s2: f64 = r6_bits_to_f64(u64(k + 512i64 + 1023i64) << 52u64)
+    return (p * s1) * s2
+  }
+  return p * r6_bits_to_f64(u64(k + 1023i64) << 52u64)
+}
+
+fn opt_ln(x: f64) -> f64 {
+  if x <= 0.0 {
+    return -1.0e300
+  }
+  let bits: u64 = r6_f64_to_bits(x)
+  let mut exp_i: i64 = i64((bits >> 52u64) & 2047u64) - 1023i64
+  let mant_bits: u64 = (bits & 0x000FFFFFFFFFFFFFu64) | 0x3FF0000000000000u64
+  let mut m: f64 = r6_bits_to_f64(mant_bits)
+  if m > OPT_SQRT2 {
+    m = m * 0.5
+    exp_i = exp_i + 1i64
+  }
+  let t: f64 = (m - 1.0) / (m + 1.0)
+  let t2: f64 = t * t
+  let mut poly: f64 = 1.0 / 15.0
+  poly = (1.0 / 13.0) + t2 * poly
+  poly = (1.0 / 11.0) + t2 * poly
+  poly = (1.0 / 9.0) + t2 * poly
+  poly = (1.0 / 7.0) + t2 * poly
+  poly = (1.0 / 5.0) + t2 * poly
+  poly = (1.0 / 3.0) + t2 * poly
+  poly = 1.0 + t2 * poly
+  return f64(exp_i) * OPT_LN2 + 2.0 * t * poly
+}
+
+fn opt_sin_poly(r: f64) -> f64 {
+  let r2: f64 = r * r
+  let mut p: f64 = -1.0 / 1307674368000.0
+  p = (1.0 / 6227020800.0) + r2 * p
+  p = (-1.0 / 39916800.0) + r2 * p
+  p = (1.0 / 362880.0) + r2 * p
+  p = (-1.0 / 5040.0) + r2 * p
+  p = (1.0 / 120.0) + r2 * p
+  p = (-1.0 / 6.0) + r2 * p
+  return r * (1.0 + r2 * p)
+}
+
+fn opt_cos_poly(r: f64) -> f64 {
+  let r2: f64 = r * r
+  let mut p: f64 = 1.0 / 20922789888000.0
+  p = (-1.0 / 87178291200.0) + r2 * p
+  p = (1.0 / 479001600.0) + r2 * p
+  p = (-1.0 / 3628800.0) + r2 * p
+  p = (1.0 / 40320.0) + r2 * p
+  p = (-1.0 / 720.0) + r2 * p
+  p = (1.0 / 24.0) + r2 * p
+  p = -0.5 + r2 * p
+  return 1.0 + r2 * p
+}
+
+fn opt_cos(x: f64) -> f64 {
+  let qf: f64 = x * OPT_INV_PI_HALF
+  let q: i64 = if qf >= 0.0 { i64_from_f64(qf + 0.5) } else { i64_from_f64(qf - 0.5) }
+  let fq: f64 = f64(q)
+  let r: f64 = (x - fq * OPT_PI_HALF_HI) - fq * OPT_PI_HALF_LO
+  let quad: i64 = q & 3i64
+  if quad == 0i64 { return opt_cos_poly(r) }
+  if quad == 1i64 { return -opt_sin_poly(r) }
+  if quad == 2i64 { return -opt_cos_poly(r) }
+  return opt_sin_poly(r)
+}
+
+fn opt_pow_u64(base: f64, exp: u64) -> f64 {
+  let mut res: f64 = 1.0
+  let mut b: f64 = base
+  let mut e: u64 = exp
+  while e > 0u64 {
+    if (e & 1u64) != 0u64 {
+      res = res * b
+    }
+    b = b * b
+    e = e >> 1u64
+  }
+  return res
+}
+
+// Zero an f64 gradient buffer.
+export fn optim_zero_grad(grads: Handle, n: i64) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  tether grads as pg, ng {
+    let cap: u64 = ng / 8u64
+    geis un <= cap
+    let mut i: u64 = 0u64
+    while i < un {
+      ptr_setf64(pg, i, cap, 0.0)
+      i = i + 1u64
+    }
+  }
+  return 0i64
+}
+
+// SGD with momentum & weight decay (v2f64 SIMD):
+//   g_eff = g + weight_decay * p
+//   v = momentum * v + g_eff
+//   p = p - lr * v
+export fn optim_sgd_step(
+  params: Handle,
+  grads: Handle,
+  velocity: Handle,
+  n: i64,
+  lr: f64,
+  momentum: f64,
+  weight_decay: f64
+) -> i64 {
+  if n <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  let vlr: v2f64 = v2f64_splat(lr)
+  let vmom: v2f64 = v2f64_splat(momentum)
+  let vwd: v2f64 = v2f64_splat(weight_decay)
+
+  tether params as pp, np {
+    tether grads as pg, ng {
+      tether velocity as pv, nv {
+        let cap_p: u64 = np / 8u64
+        let cap_g: u64 = ng / 8u64
+        let cap_v: u64 = nv / 8u64
+        geis un <= cap_p
+        geis un <= cap_g
+        geis un <= cap_v
+        let mut i: u64 = 0u64
+        while i + 2u64 <= un {
+          let vp: v2f64 = v2f64_make(ptr_getf64(pp, i, cap_p), ptr_getf64(pp, i + 1u64, cap_p))
+          let vg: v2f64 = v2f64_make(ptr_getf64(pg, i, cap_g), ptr_getf64(pg, i + 1u64, cap_g))
+          let vv: v2f64 = v2f64_make(ptr_getf64(pv, i, cap_v), ptr_getf64(pv, i + 1u64, cap_v))
+          let nv_vec: v2f64 = vmom * vv + (vg + vwd * vp)
+          let np_vec: v2f64 = vp - vlr * nv_vec
+          ptr_setf64(pv, i, cap_v, v2f64_lo(nv_vec))
+          ptr_setf64(pv, i + 1u64, cap_v, v2f64_hi(nv_vec))
+          ptr_setf64(pp, i, cap_p, v2f64_lo(np_vec))
+          ptr_setf64(pp, i + 1u64, cap_p, v2f64_hi(np_vec))
+          i = i + 2u64
+        }
+        while i < un {
+          let p: f64 = ptr_getf64(pp, i, cap_p)
+          let g: f64 = ptr_getf64(pg, i, cap_g) + weight_decay * p
+          let v: f64 = momentum * ptr_getf64(pv, i, cap_v) + g
+          ptr_setf64(pv, i, cap_v, v)
+          ptr_setf64(pp, i, cap_p, p - lr * v)
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return 0i64
+}
+
+// AdamW step (decoupled weight decay + bias-corrected moments, v2f64 SIMD incl. v2f64_sqrt).
+// step must be >= 1 (1-indexed optimization step).
+export fn optim_adamw_step(
+  params: Handle,
+  grads: Handle,
+  m_buf: Handle,
+  v_buf: Handle,
+  n: i64,
+  step: i64,
+  lr: f64,
+  beta1: f64,
+  beta2: f64,
+  eps: f64,
+  weight_decay: f64
+) -> i64 {
+  if n <= 0i64 || step <= 0i64 {
+    return -1i64
+  }
+  let un: u64 = u64(n)
+  let b1_t: f64 = opt_pow_u64(beta1, u64(step))
+  let b2_t: f64 = opt_pow_u64(beta2, u64(step))
+  let inv_bc1: f64 = 1.0 / (1.0 - b1_t)
+  let inv_bc2: f64 = 1.0 / (1.0 - b2_t)
+  let one_m_b1: f64 = 1.0 - beta1
+  let one_m_b2: f64 = 1.0 - beta2
+  let decay_mul: f64 = 1.0 - lr * weight_decay
+
+  let vb1: v2f64 = v2f64_splat(beta1)
+  let vb2: v2f64 = v2f64_splat(beta2)
+  let v1mb1: v2f64 = v2f64_splat(one_m_b1)
+  let v1mb2: v2f64 = v2f64_splat(one_m_b2)
+  let vbc1: v2f64 = v2f64_splat(inv_bc1)
+  let vbc2: v2f64 = v2f64_splat(inv_bc2)
+  let vlr: v2f64 = v2f64_splat(lr)
+  let veps: v2f64 = v2f64_splat(eps)
+  let vdec: v2f64 = v2f64_splat(decay_mul)
+
+  tether params as pp, np {
+    tether grads as pg, ng {
+      tether m_buf as pm, nm {
+        tether v_buf as pv, nv {
+          let cap_p: u64 = np / 8u64
+          let cap_g: u64 = ng / 8u64
+          let cap_m: u64 = nm / 8u64
+          let cap_v: u64 = nv / 8u64
+          geis un <= cap_p
+          geis un <= cap_g
+          geis un <= cap_m
+          geis un <= cap_v
+
+          let mut i: u64 = 0u64
+          while i + 2u64 <= un {
+            let vp: v2f64 = v2f64_make(ptr_getf64(pp, i, cap_p), ptr_getf64(pp, i + 1u64, cap_p))
+            let vg: v2f64 = v2f64_make(ptr_getf64(pg, i, cap_g), ptr_getf64(pg, i + 1u64, cap_g))
+            let vm: v2f64 = v2f64_make(ptr_getf64(pm, i, cap_m), ptr_getf64(pm, i + 1u64, cap_m))
+            let vv: v2f64 = v2f64_make(ptr_getf64(pv, i, cap_v), ptr_getf64(pv, i + 1u64, cap_v))
+
+            let nm_v: v2f64 = vb1 * vm + v1mb1 * vg
+            let nv_v: v2f64 = vb2 * vv + v1mb2 * (vg * vg)
+            let m_hat: v2f64 = nm_v * vbc1
+            let v_hat: v2f64 = nv_v * vbc2
+            let np_v: v2f64 = vp * vdec - vlr * (m_hat / (v2f64_sqrt(v_hat) + veps))
+
+            ptr_setf64(pm, i, cap_m, v2f64_lo(nm_v))
+            ptr_setf64(pm, i + 1u64, cap_m, v2f64_hi(nm_v))
+            ptr_setf64(pv, i, cap_v, v2f64_lo(nv_v))
+            ptr_setf64(pv, i + 1u64, cap_v, v2f64_hi(nv_v))
+            ptr_setf64(pp, i, cap_p, v2f64_lo(np_v))
+            ptr_setf64(pp, i + 1u64, cap_p, v2f64_hi(np_v))
+            i = i + 2u64
+          }
+          while i < un {
+            let p: f64 = ptr_getf64(pp, i, cap_p)
+            let g: f64 = ptr_getf64(pg, i, cap_g)
+            let m: f64 = beta1 * ptr_getf64(pm, i, cap_m) + one_m_b1 * g
+            let v: f64 = beta2 * ptr_getf64(pv, i, cap_v) + one_m_b2 * (g * g)
+            let m_hat: f64 = m * inv_bc1
+            let v_hat: f64 = v * inv_bc2
+            ptr_setf64(pm, i, cap_m, m)
+            ptr_setf64(pv, i, cap_v, v)
+            ptr_setf64(pp, i, cap_p, p * decay_mul - lr * (m_hat / (sqrt(v_hat) + eps)))
+            i = i + 1u64
+          }
+        }
+      }
+    }
+  }
+  return 0i64
+}
+
+// Mean Squared Error loss & gradient: L = mean((pred - target)^2), grad = (2/n) * (pred - target).
+export fn optim_mse_loss_grad(
+  pred: Handle,
+  target: Handle,
+  grad_out: Handle,
+  n: i64
+) -> f64 {
+  if n <= 0i64 {
+    return 0.0
+  }
+  let un: u64 = u64(n)
+  let scale_g: f64 = 2.0 / f64(n)
+  let vsg: v2f64 = v2f64_splat(scale_g)
+  let mut sum_sq: f64 = 0.0
+
+  tether pred as pp, np {
+    tether target as pt, nt {
+      tether grad_out as pg, ng {
+        let cap_p: u64 = np / 8u64
+        let cap_t: u64 = nt / 8u64
+        let cap_g: u64 = ng / 8u64
+        geis un <= cap_p
+        geis un <= cap_t
+        geis un <= cap_g
+        let mut acc: v2f64 = v2f64_splat(0.0)
+        let mut i: u64 = 0u64
+        while i + 2u64 <= un {
+          let vp: v2f64 = v2f64_make(ptr_getf64(pp, i, cap_p), ptr_getf64(pp, i + 1u64, cap_p))
+          let vt: v2f64 = v2f64_make(ptr_getf64(pt, i, cap_t), ptr_getf64(pt, i + 1u64, cap_t))
+          let d: v2f64 = vp - vt
+          acc = acc + d * d
+          let g: v2f64 = d * vsg
+          ptr_setf64(pg, i, cap_g, v2f64_lo(g))
+          ptr_setf64(pg, i + 1u64, cap_g, v2f64_hi(g))
+          i = i + 2u64
+        }
+        sum_sq = v2f64_hsum(acc)
+        while i < un {
+          let d: f64 = ptr_getf64(pp, i, cap_p) - ptr_getf64(pt, i, cap_t)
+          sum_sq = sum_sq + d * d
+          ptr_setf64(pg, i, cap_g, d * scale_g)
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return sum_sq / f64(n)
+}
+
+// Numerically stable Cross-Entropy loss & gradient wrt logits (single target class).
+// Returns -log(softmax(logits)[target_class]) and writes softmax(logits) - one_hot(target) into grad_out.
+export fn optim_cross_entropy_loss_grad(
+  logits: Handle,
+  target_class: i64,
+  grad_out: Handle,
+  n_classes: i64
+) -> f64 {
+  if n_classes <= 0i64 || target_class < 0i64 || target_class >= n_classes {
+    return 0.0
+  }
+  let un: u64 = u64(n_classes)
+  let ut: u64 = u64(target_class)
+  let mut loss: f64 = 0.0
+
+  tether logits as pl, nl {
+    tether grad_out as pg, ng {
+      let cap_l: u64 = nl / 8u64
+      let cap_g: u64 = ng / 8u64
+      geis un <= cap_l
+      geis un <= cap_g
+
+      let mut max_l: f64 = ptr_getf64(pl, 0u64, cap_l)
+      let mut i: u64 = 1u64
+      while i < un {
+        let v: f64 = ptr_getf64(pl, i, cap_l)
+        if v > max_l { max_l = v }
+        i = i + 1u64
+      }
+
+      let mut sum_e: f64 = 0.0
+      i = 0u64
+      while i < un {
+        let e: f64 = opt_exp(ptr_getf64(pl, i, cap_l) - max_l)
+        ptr_setf64(pg, i, cap_g, e)
+        sum_e = sum_e + e
+        i = i + 1u64
+      }
+
+      let log_sum_exp: f64 = max_l + opt_ln(sum_e)
+      loss = log_sum_exp - ptr_getf64(pl, ut, cap_l)
+
+      let inv_sum: f64 = 1.0 / sum_e
+      let vinv: v2f64 = v2f64_splat(inv_sum)
+      i = 0u64
+      while i + 2u64 <= un {
+        let vg: v2f64 = v2f64_make(ptr_getf64(pg, i, cap_g), ptr_getf64(pg, i + 1u64, cap_g)) * vinv
+        ptr_setf64(pg, i, cap_g, v2f64_lo(vg))
+        ptr_setf64(pg, i + 1u64, cap_g, v2f64_hi(vg))
+        i = i + 2u64
+      }
+      while i < un {
+        ptr_setf64(pg, i, cap_g, ptr_getf64(pg, i, cap_g) * inv_sum)
+        i = i + 1u64
+      }
+      ptr_setf64(pg, ut, cap_g, ptr_getf64(pg, ut, cap_g) - 1.0)
+    }
+  }
+  return loss
+}
+
+// Global L2 gradient norm clipping (v2f64 SIMD). Returns pre-clip L2 norm.
+export fn optim_grad_clip_norm(grads: Handle, n: i64, max_norm: f64) -> f64 {
+  if n <= 0i64 || max_norm <= 0.0 {
+    return 0.0
+  }
+  let un: u64 = u64(n)
+  let mut norm: f64 = 0.0
+  tether grads as pg, ng {
+    let cap_g: u64 = ng / 8u64
+    geis un <= cap_g
+    let mut acc: v2f64 = v2f64_splat(0.0)
+    let mut i: u64 = 0u64
+    while i + 2u64 <= un {
+      let v: v2f64 = v2f64_make(ptr_getf64(pg, i, cap_g), ptr_getf64(pg, i + 1u64, cap_g))
+      acc = acc + v * v
+      i = i + 2u64
+    }
+    let mut ssq: f64 = v2f64_hsum(acc)
+    while i < un {
+      let x: f64 = ptr_getf64(pg, i, cap_g)
+      ssq = ssq + x * x
+      i = i + 1u64
+    }
+    norm = sqrt(ssq)
+    if norm > max_norm {
+      let scale: f64 = max_norm / norm
+      let vs: v2f64 = v2f64_splat(scale)
+      i = 0u64
+      while i + 2u64 <= un {
+        let v: v2f64 = v2f64_make(ptr_getf64(pg, i, cap_g), ptr_getf64(pg, i + 1u64, cap_g)) * vs
+        ptr_setf64(pg, i, cap_g, v2f64_lo(v))
+        ptr_setf64(pg, i + 1u64, cap_g, v2f64_hi(v))
+        i = i + 2u64
+      }
+      while i < un {
+        ptr_setf64(pg, i, cap_g, ptr_getf64(pg, i, cap_g) * scale)
+        i = i + 1u64
+      }
+    }
+  }
+  return norm
+}
+
+// Cosine annealing LR schedule with linear warmup.
+export fn optim_cosine_lr(
+  step: i64,
+  warmup_steps: i64,
+  total_steps: i64,
+  max_lr: f64,
+  min_lr: f64
+) -> f64 {
+  if step <= 0i64 {
+    return if warmup_steps > 0i64 { 0.0 } else { max_lr }
+  }
+  if warmup_steps > 0i64 && step < warmup_steps {
+    return max_lr * (f64(step) / f64(warmup_steps))
+  }
+  if total_steps <= warmup_steps || step >= total_steps {
+    return min_lr
+  }
+  let progress: f64 = f64(step - warmup_steps) / f64(total_steps - warmup_steps)
+  return min_lr + 0.5 * (max_lr - min_lr) * (1.0 + opt_cos(OPT_PI * progress))
+}

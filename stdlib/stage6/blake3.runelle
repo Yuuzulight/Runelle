@@ -1,0 +1,430 @@
+// Runelle Stage-6 Standard Library: Official BLAKE3-256 Cryptographic Hash
+// Pure Stage-6c implementation: single-chunk & arbitrary multi-chunk Merkle tree,
+// standard BLAKE3-256, extendable-output (XOF), keyed MAC, and derive_key modes.
+module s6_blake3
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+
+const B3_M32: u64 = 0xFFFFFFFFu64
+const B3_CHUNK_LEN: u64 = 1024u64
+const B3_BLOCK_LEN: u64 = 64u64
+const B3_MAX_STACK: u64 = 56u64
+
+// Domain separation flags
+const B3_FLAG_CHUNK_START: u64 = 1u64
+const B3_FLAG_CHUNK_END: u64 = 2u64
+const B3_FLAG_PARENT: u64 = 4u64
+const B3_FLAG_ROOT: u64 = 8u64
+const B3_FLAG_KEYED_HASH: u64 = 16u64
+const B3_FLAG_DERIVE_CTX: u64 = 32u64
+const B3_FLAG_DERIVE_MAT: u64 = 64u64
+
+fn b3_rotr32(x: u64, n: u64) -> u64 {
+  let v: u64 = x & B3_M32
+  return ((v >> n) | (v << (32u64 - n))) & B3_M32
+}
+
+fn b3_load_le32(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap))
+  return b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+}
+
+fn b3_store_le32(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64(v & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64((v >> 24u64) & 0xFFu64))
+  return 0i64
+}
+
+fn b3_init_iv(ivp: u64) -> i64 {
+  ptr_set64(ivp, 0u64, 8u64, i64(0x6A09E667u64))
+  ptr_set64(ivp, 1u64, 8u64, i64(0xBB67AE85u64))
+  ptr_set64(ivp, 2u64, 8u64, i64(0x3C6EF372u64))
+  ptr_set64(ivp, 3u64, 8u64, i64(0xA54FF53Au64))
+  ptr_set64(ivp, 4u64, 8u64, i64(0x510E527Fu64))
+  ptr_set64(ivp, 5u64, 8u64, i64(0x9B05688Cu64))
+  ptr_set64(ivp, 6u64, 8u64, i64(0x1F83D9ABu64))
+  ptr_set64(ivp, 7u64, 8u64, i64(0x5BE0CD19u64))
+  return 0i64
+}
+
+fn b3_g(sp: u64, ia: u64, ib: u64, ic: u64, id: u64, mx: u64, my: u64) -> i64 {
+  let mut a: u64 = u64(ptr_get64(sp, ia, 16u64))
+  let mut b: u64 = u64(ptr_get64(sp, ib, 16u64))
+  let mut c: u64 = u64(ptr_get64(sp, ic, 16u64))
+  let mut d: u64 = u64(ptr_get64(sp, id, 16u64))
+
+  a = (a + b + mx) & B3_M32
+  d = b3_rotr32(d ^ a, 16u64)
+  c = (c + d) & B3_M32
+  b = b3_rotr32(b ^ c, 12u64)
+  a = (a + b + my) & B3_M32
+  d = b3_rotr32(d ^ a, 8u64)
+  c = (c + d) & B3_M32
+  b = b3_rotr32(b ^ c, 7u64)
+
+  ptr_set64(sp, ia, 16u64, i64(a))
+  ptr_set64(sp, ib, 16u64, i64(b))
+  ptr_set64(sp, ic, 16u64, i64(c))
+  ptr_set64(sp, id, 16u64, i64(d))
+  return 0i64
+}
+
+fn b3_round(sp: u64, mp: u64) -> i64 {
+  // Columns
+  b3_g(sp, 0u64, 4u64, 8u64, 12u64, u64(ptr_get64(mp, 0u64, 16u64)), u64(ptr_get64(mp, 1u64, 16u64)))
+  b3_g(sp, 1u64, 5u64, 9u64, 13u64, u64(ptr_get64(mp, 2u64, 16u64)), u64(ptr_get64(mp, 3u64, 16u64)))
+  b3_g(sp, 2u64, 6u64, 10u64, 14u64, u64(ptr_get64(mp, 4u64, 16u64)), u64(ptr_get64(mp, 5u64, 16u64)))
+  b3_g(sp, 3u64, 7u64, 11u64, 15u64, u64(ptr_get64(mp, 6u64, 16u64)), u64(ptr_get64(mp, 7u64, 16u64)))
+  // Diagonals
+  b3_g(sp, 0u64, 5u64, 10u64, 15u64, u64(ptr_get64(mp, 8u64, 16u64)), u64(ptr_get64(mp, 9u64, 16u64)))
+  b3_g(sp, 1u64, 6u64, 11u64, 12u64, u64(ptr_get64(mp, 10u64, 16u64)), u64(ptr_get64(mp, 11u64, 16u64)))
+  b3_g(sp, 2u64, 7u64, 8u64, 13u64, u64(ptr_get64(mp, 12u64, 16u64)), u64(ptr_get64(mp, 13u64, 16u64)))
+  b3_g(sp, 3u64, 4u64, 9u64, 14u64, u64(ptr_get64(mp, 14u64, 16u64)), u64(ptr_get64(mp, 15u64, 16u64)))
+  return 0i64
+}
+
+fn b3_permute(mp: u64, tmp: u64) -> i64 {
+  ptr_set64(tmp, 0u64, 16u64, ptr_get64(mp, 2u64, 16u64))
+  ptr_set64(tmp, 1u64, 16u64, ptr_get64(mp, 6u64, 16u64))
+  ptr_set64(tmp, 2u64, 16u64, ptr_get64(mp, 3u64, 16u64))
+  ptr_set64(tmp, 3u64, 16u64, ptr_get64(mp, 10u64, 16u64))
+  ptr_set64(tmp, 4u64, 16u64, ptr_get64(mp, 7u64, 16u64))
+  ptr_set64(tmp, 5u64, 16u64, ptr_get64(mp, 0u64, 16u64))
+  ptr_set64(tmp, 6u64, 16u64, ptr_get64(mp, 4u64, 16u64))
+  ptr_set64(tmp, 7u64, 16u64, ptr_get64(mp, 13u64, 16u64))
+  ptr_set64(tmp, 8u64, 16u64, ptr_get64(mp, 1u64, 16u64))
+  ptr_set64(tmp, 9u64, 16u64, ptr_get64(mp, 11u64, 16u64))
+  ptr_set64(tmp, 10u64, 16u64, ptr_get64(mp, 12u64, 16u64))
+  ptr_set64(tmp, 11u64, 16u64, ptr_get64(mp, 5u64, 16u64))
+  ptr_set64(tmp, 12u64, 16u64, ptr_get64(mp, 9u64, 16u64))
+  ptr_set64(tmp, 13u64, 16u64, ptr_get64(mp, 14u64, 16u64))
+  ptr_set64(tmp, 14u64, 16u64, ptr_get64(mp, 15u64, 16u64))
+  ptr_set64(tmp, 15u64, 16u64, ptr_get64(mp, 8u64, 16u64))
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(mp, i, 16u64, ptr_get64(tmp, i, 16u64))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+// Official BLAKE3 compression function: writes 16-word output state into sp[0..15]
+fn b3_compress(cv: u64, m_in: u64, ctr: u64, blen: u64, flags: u64, sp: u64, m_work: u64, m_tmp: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 8u64 {
+    ptr_set64(sp, i, 16u64, ptr_get64(cv, i, 8u64))
+    i = i + 1u64
+  }
+  ptr_set64(sp, 8u64, 16u64, i64(0x6A09E667u64))
+  ptr_set64(sp, 9u64, 16u64, i64(0xBB67AE85u64))
+  ptr_set64(sp, 10u64, 16u64, i64(0x3C6EF372u64))
+  ptr_set64(sp, 11u64, 16u64, i64(0xA54FF53Au64))
+  ptr_set64(sp, 12u64, 16u64, i64(ctr & B3_M32))
+  ptr_set64(sp, 13u64, 16u64, i64((ctr >> 32u64) & B3_M32))
+  ptr_set64(sp, 14u64, 16u64, i64(blen & B3_M32))
+  ptr_set64(sp, 15u64, 16u64, i64(flags & B3_M32))
+
+  i = 0u64
+  while i < 16u64 {
+    ptr_set64(m_work, i, 16u64, ptr_get64(m_in, i, 16u64))
+    i = i + 1u64
+  }
+
+  let mut r: u64 = 0u64
+  while r < 7u64 {
+    b3_round(sp, m_work)
+    if r < 6u64 {
+      b3_permute(m_work, m_tmp)
+    }
+    r = r + 1u64
+  }
+
+  i = 0u64
+  while i < 8u64 {
+    let lo: u64 = u64(ptr_get64(sp, i, 16u64))
+    let hi: u64 = u64(ptr_get64(sp, i + 8u64, 16u64))
+    let cv_i: u64 = u64(ptr_get64(cv, i, 8u64))
+    ptr_set64(sp, i, 16u64, i64((lo ^ hi) & B3_M32))
+    ptr_set64(sp, i + 8u64, 16u64, i64((hi ^ cv_i) & B3_M32))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn b3_load_block_words(dp: u64, dcap: u64, off: u64, blen: u64, bscratch: u64, wout: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 64u64 {
+    ptr_set8(bscratch, i, 64u64, 0i64)
+    i = i + 1u64
+  }
+  i = 0u64
+  while i < blen {
+    ptr_set8(bscratch, i, 64u64, ptr_get8(dp, off + i, dcap))
+    i = i + 1u64
+  }
+  i = 0u64
+  while i < 16u64 {
+    ptr_set64(wout, i, 16u64, i64(b3_load_le32(bscratch, i * 4u64, 64u64)))
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+// Prepares the final Output node of a single chunk (clen in 0..1024):
+// writes input_cv into out_cv[0..7], last block words into out_words[0..15],
+// and returns (last_blen << 32) | last_flags.
+fn b3_chunk_prepare(key_w: u64, base_flags: u64, dp: u64, dcap: u64, chunk_off: u64, clen: u64, chunk_ctr: u64, out_cv: u64, out_words: u64, bscratch: u64, sp: u64, m_work: u64, m_tmp: u64) -> u64 {
+  let mut i: u64 = 0u64
+  while i < 8u64 {
+    ptr_set64(out_cv, i, 8u64, ptr_get64(key_w, i, 8u64))
+    i = i + 1u64
+  }
+  let mut pos: u64 = 0u64
+  let mut bidx: u64 = 0u64
+  while clen > pos + B3_BLOCK_LEN {
+    b3_load_block_words(dp, dcap, chunk_off + pos, B3_BLOCK_LEN, bscratch, out_words)
+    let fl: u64 = base_flags | (if bidx == 0u64 { B3_FLAG_CHUNK_START } else { 0u64 })
+    b3_compress(out_cv, out_words, chunk_ctr, B3_BLOCK_LEN, fl, sp, m_work, m_tmp)
+    i = 0u64
+    while i < 8u64 {
+      ptr_set64(out_cv, i, 8u64, ptr_get64(sp, i, 16u64))
+      i = i + 1u64
+    }
+    pos = pos + B3_BLOCK_LEN
+    bidx = bidx + 1u64
+  }
+  let rem: u64 = clen - pos
+  b3_load_block_words(dp, dcap, chunk_off + pos, rem, bscratch, out_words)
+  let last_fl: u64 = base_flags | (if bidx == 0u64 { B3_FLAG_CHUNK_START } else { 0u64 }) | B3_FLAG_CHUNK_END
+  return (rem << 32u64) | last_fl
+}
+
+// Core BLAKE3 Merkle hasher with XOF output: writes out_len bytes into outp[0..out_len-1]
+fn b3_hash_core(key_w: u64, base_flags: u64, dp: u64, dcap: u64, dn: u64, outp: u64, out_cap: u64, out_len: u64) -> i64 {
+  if out_len == 0u64 {
+    return 0i64
+  }
+  let mark: u64 = r6_region_enter()
+  let sp: u64 = r6_region_alloc_u64(128u64)
+  let m_work: u64 = r6_region_alloc_u64(128u64)
+  let m_tmp: u64 = r6_region_alloc_u64(128u64)
+  let bscratch: u64 = r6_region_alloc_u64(64u64)
+  let root_cv: u64 = r6_region_alloc_u64(64u64)
+  let root_w: u64 = r6_region_alloc_u64(128u64)
+
+  let mut root_blen: u64 = 0u64
+  let mut root_flags: u64 = 0u64
+
+  if dn <= B3_CHUNK_LEN {
+    let packed: u64 = b3_chunk_prepare(key_w, base_flags, dp, dcap, 0u64, dn, 0u64, root_cv, root_w, bscratch, sp, m_work, m_tmp)
+    root_blen = packed >> 32u64
+    root_flags = packed & B3_M32
+  } else {
+    let cv_stack: u64 = r6_region_alloc_u64(B3_MAX_STACK * 64u64)
+    let stack_cap: u64 = B3_MAX_STACK * 8u64
+    let cur_cv: u64 = r6_region_alloc_u64(64u64)
+    let par_w: u64 = r6_region_alloc_u64(128u64)
+    let mut stack_len: u64 = 0u64
+
+    let nchunks: u64 = (dn + B3_CHUNK_LEN - 1u64) / B3_CHUNK_LEN
+    let mut cidx: u64 = 0u64
+    while cidx + 1u64 < nchunks {
+      let packed: u64 = b3_chunk_prepare(key_w, base_flags, dp, dcap, cidx * B3_CHUNK_LEN, B3_CHUNK_LEN, cidx, root_cv, root_w, bscratch, sp, m_work, m_tmp)
+      let c_blen: u64 = packed >> 32u64
+      let c_fl: u64 = packed & B3_M32
+      b3_compress(root_cv, root_w, cidx, c_blen, c_fl, sp, m_work, m_tmp)
+      let mut i: u64 = 0u64
+      while i < 8u64 {
+        ptr_set64(cur_cv, i, 8u64, ptr_get64(sp, i, 16u64))
+        i = i + 1u64
+      }
+
+      // Merge completed subtrees using trailing zeros of (cidx + 1)
+      let mut total: u64 = cidx + 1u64
+      while (total & 1u64) == 0u64 {
+        stack_len = stack_len - 1u64
+        let sbase: u64 = stack_len * 8u64
+        i = 0u64
+        while i < 8u64 {
+          ptr_set64(par_w, i, 16u64, ptr_get64(cv_stack, sbase + i, stack_cap))
+          ptr_set64(par_w, 8u64 + i, 16u64, ptr_get64(cur_cv, i, 8u64))
+          i = i + 1u64
+        }
+        b3_compress(key_w, par_w, 0u64, B3_BLOCK_LEN, base_flags | B3_FLAG_PARENT, sp, m_work, m_tmp)
+        i = 0u64
+        while i < 8u64 {
+          ptr_set64(cur_cv, i, 8u64, ptr_get64(sp, i, 16u64))
+          i = i + 1u64
+        }
+        total = total >> 1u64
+      }
+
+      // Push cur_cv onto stack
+      let pbase: u64 = stack_len * 8u64
+      i = 0u64
+      while i < 8u64 {
+        ptr_set64(cv_stack, pbase + i, stack_cap, ptr_get64(cur_cv, i, 8u64))
+        i = i + 1u64
+      }
+      stack_len = stack_len + 1u64
+      cidx = cidx + 1u64
+    }
+
+    // Final chunk
+    let last_off: u64 = (nchunks - 1u64) * B3_CHUNK_LEN
+    let last_len: u64 = dn - last_off
+    let lpacked: u64 = b3_chunk_prepare(key_w, base_flags, dp, dcap, last_off, last_len, nchunks - 1u64, root_cv, root_w, bscratch, sp, m_work, m_tmp)
+    b3_compress(root_cv, root_w, nchunks - 1u64, lpacked >> 32u64, lpacked & B3_M32, sp, m_work, m_tmp)
+    let mut i: u64 = 0u64
+    while i < 8u64 {
+      ptr_set64(cur_cv, i, 8u64, ptr_get64(sp, i, 16u64))
+      i = i + 1u64
+    }
+
+    // Collapse remaining stack entries down to root parent node
+    while stack_len > 1u64 {
+      stack_len = stack_len - 1u64
+      let sbase: u64 = stack_len * 8u64
+      i = 0u64
+      while i < 8u64 {
+        ptr_set64(par_w, i, 16u64, ptr_get64(cv_stack, sbase + i, stack_cap))
+        ptr_set64(par_w, 8u64 + i, 16u64, ptr_get64(cur_cv, i, 8u64))
+        i = i + 1u64
+      }
+      b3_compress(key_w, par_w, 0u64, B3_BLOCK_LEN, base_flags | B3_FLAG_PARENT, sp, m_work, m_tmp)
+      i = 0u64
+      while i < 8u64 {
+        ptr_set64(cur_cv, i, 8u64, ptr_get64(sp, i, 16u64))
+        i = i + 1u64
+      }
+    }
+
+    // Final root Output node
+    i = 0u64
+    while i < 8u64 {
+      ptr_set64(root_cv, i, 8u64, ptr_get64(key_w, i, 8u64))
+      ptr_set64(root_w, i, 16u64, ptr_get64(cv_stack, i, stack_cap))
+      ptr_set64(root_w, 8u64 + i, 16u64, ptr_get64(cur_cv, i, 8u64))
+      i = i + 1u64
+    }
+    root_blen = B3_BLOCK_LEN
+    root_flags = base_flags | B3_FLAG_PARENT
+  }
+
+  // Extract out_len XOF bytes from root Output node
+  let mut written: u64 = 0u64
+  let mut out_ctr: u64 = 0u64
+  while written < out_len {
+    b3_compress(root_cv, root_w, out_ctr, root_blen, root_flags | B3_FLAG_ROOT, sp, m_work, m_tmp)
+    let mut wi: u64 = 0u64
+    while wi < 16u64 {
+      b3_store_le32(bscratch, wi * 4u64, 64u64, u64(ptr_get64(sp, wi, 16u64)))
+      wi = wi + 1u64
+    }
+    let mut take: u64 = out_len - written
+    if take > 64u64 { take = 64u64 }
+    let mut j: u64 = 0u64
+    while j < take {
+      ptr_set8(outp, written + j, out_cap, ptr_get8(bscratch, j, 64u64))
+      j = j + 1u64
+    }
+    written = written + take
+    out_ctr = out_ctr + 1u64
+  }
+
+  r6_region_exit(mark)
+  return 0i64
+}
+
+// ============================================================================
+// Public API: blake3, blake3_xof, blake3_keyed, blake3_derive_key
+// ============================================================================
+
+export fn blake3(data: Handle) -> Handle {
+  let out: Handle = r6_alloc(32u64)
+  let mark: u64 = r6_region_enter()
+  let ivp: u64 = r6_region_alloc_u64(64u64)
+  b3_init_iv(ivp)
+  tether data as dp, dn {
+    tether out as op, on {
+      b3_hash_core(ivp, 0u64, dp, dn, dn, op, on, 32u64)
+    }
+  }
+  r6_region_exit(mark)
+  return out
+}
+
+export fn blake3_xof(data: Handle, out_len: u64) -> Handle {
+  let out: Handle = r6_alloc(out_len)
+  if out_len == 0u64 {
+    return out
+  }
+  let mark: u64 = r6_region_enter()
+  let ivp: u64 = r6_region_alloc_u64(64u64)
+  b3_init_iv(ivp)
+  tether data as dp, dn {
+    tether out as op, on {
+      b3_hash_core(ivp, 0u64, dp, dn, dn, op, on, out_len)
+    }
+  }
+  r6_region_exit(mark)
+  return out
+}
+
+export fn blake3_keyed(key32: Handle, data: Handle) -> Handle {
+  if r6_len(key32) != 32u64 {
+    return Handle(0u64)
+  }
+  let out: Handle = r6_alloc(32u64)
+  let mark: u64 = r6_region_enter()
+  let kw: u64 = r6_region_alloc_u64(64u64)
+  tether key32 as kp, kn {
+    let mut i: u64 = 0u64
+    while i < 8u64 {
+      ptr_set64(kw, i, 8u64, i64(b3_load_le32(kp, i * 4u64, kn)))
+      i = i + 1u64
+    }
+  }
+  tether data as dp, dn {
+    tether out as op, on {
+      b3_hash_core(kw, B3_FLAG_KEYED_HASH, dp, dn, dn, op, on, 32u64)
+    }
+  }
+  r6_region_exit(mark)
+  return out
+}
+
+export fn blake3_derive_key(context: Handle, key_material: Handle) -> Handle {
+  let out: Handle = r6_alloc(32u64)
+  let mark: u64 = r6_region_enter()
+  let ivp: u64 = r6_region_alloc_u64(64u64)
+  let ctx_key: u64 = r6_region_alloc_u64(32u64)
+  let ckw: u64 = r6_region_alloc_u64(64u64)
+  b3_init_iv(ivp)
+
+  tether context as cp, cn {
+    b3_hash_core(ivp, B3_FLAG_DERIVE_CTX, cp, cn, cn, ctx_key, 32u64, 32u64)
+  }
+  let mut i: u64 = 0u64
+  while i < 8u64 {
+    ptr_set64(ckw, i, 8u64, i64(b3_load_le32(ctx_key, i * 4u64, 32u64)))
+    i = i + 1u64
+  }
+  tether key_material as mp, mn {
+    tether out as op, on {
+      b3_hash_core(ckw, B3_FLAG_DERIVE_MAT, mp, mn, mn, op, on, 32u64)
+    }
+  }
+  r6_region_exit(mark)
+  return out
+}

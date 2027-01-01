@@ -1,0 +1,188 @@
+// Runelle Stage-6 Standard Library: Structured Concurrency Nursery / TaskGroup
+// Spawns child OS threads sharing an atomic cancellation flag tripped on first
+// non-zero error, guaranteeing every child thread is joined before scope exit.
+module s6_nursery
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+extern fn r6_thread_spawn(fn_ptr: u64, arg: i64) -> Handle
+extern fn r6_thread_join(th: Handle) -> i64
+extern fn r6_atomic_new(init: i64) -> Handle
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_store(h: Handle, v: i64) -> i64
+extern fn r6_atomic_add(h: Handle, delta: i64) -> i64
+extern fn r6_atomic_cas(h: Handle, expected: i64, desired: i64) -> i64
+
+// Nursery layout (64 bytes = 8 x i64):
+//   [0] threads_h   (Handle, array of child OS thread Handles)
+//   [1] results_h   (Handle, array of child i64 results after join)
+//   [2] count       (i64, number of spawned child tasks)
+//   [3] cap         (i64, array capacity)
+//   [4] cancel_a    (Handle, shared atomic cancel flag: 0=running, 1=cancelled)
+//   [5] first_err_a (Handle, atomic first non-zero error code; 0=none)
+//   [6] completed_a (Handle, atomic finished task count)
+//   [7] joined      (i64, 0=active, 1=all children joined)
+//
+// Child packet layout (40 bytes = 5 x i64):
+//   [0] task_fn     (fn(cancel_flag: Handle, arg: i64) -> i64)
+//   [1] arg         (i64)
+//   [2] cancel_a    (Handle)
+//   [3] first_err_a (Handle)
+//   [4] completed_a (Handle)
+
+fn nursery_priv_runner(pkt_raw: i64) -> i64 {
+  let pkt: Handle = Handle(u64(pkt_raw))
+  let fp_u64: u64 = u64(r6_get64(pkt, 0u64))
+  let arg: i64 = r6_get64(pkt, 1u64)
+  let cancel_a: Handle = Handle(u64(r6_get64(pkt, 2u64)))
+  let first_err_a: Handle = Handle(u64(r6_get64(pkt, 3u64)))
+  let completed_a: Handle = Handle(u64(r6_get64(pkt, 4u64)))
+  r6_free(pkt)
+
+  let task: fn(Handle, i64) -> i64 = fp_u64
+  let rc: i64 = task(cancel_a, arg)
+  if rc != 0i64 {
+    r6_atomic_cas(first_err_a, 0i64, rc)
+    r6_atomic_store(cancel_a, 1i64)
+  }
+  r6_atomic_add(completed_a, 1i64)
+  return rc
+}
+
+export fn nursery_new() -> Handle {
+  let n: Handle = r6_alloc(64u64)
+  let cap: i64 = 16i64
+  let threads_h: Handle = r6_alloc(u64(cap) * 8u64)
+  let results_h: Handle = r6_alloc(u64(cap) * 8u64)
+  r6_set64(n, 0u64, i64(u64(threads_h)))
+  r6_set64(n, 1u64, i64(u64(results_h)))
+  r6_set64(n, 2u64, 0i64)
+  r6_set64(n, 3u64, cap)
+  r6_set64(n, 4u64, i64(u64(r6_atomic_new(0i64))))
+  r6_set64(n, 5u64, i64(u64(r6_atomic_new(0i64))))
+  r6_set64(n, 6u64, i64(u64(r6_atomic_new(0i64))))
+  r6_set64(n, 7u64, 0i64)
+  return n
+}
+
+// Returns the shared atomic cancellation flag Handle passed to every child task.
+export fn nursery_cancel_flag(n: Handle) -> Handle {
+  return Handle(u64(r6_get64(n, 4u64)))
+}
+
+// Returns 1 if the nursery has been cancelled (either manually or by a sibling error), else 0.
+export fn nursery_is_cancelled(cancel_flag: Handle) -> i64 {
+  return if r6_atomic_load(cancel_flag) != 0i64 { 1i64 } else { 0i64 }
+}
+
+// Explicitly cancels all running tasks in the nursery.
+export fn nursery_cancel(n: Handle) -> i64 {
+  r6_atomic_store(Handle(u64(r6_get64(n, 4u64))), 1i64)
+  return 1i64
+}
+
+// Spawns a child OS thread running task_fn(cancel_flag, arg) and returns its 0-based task index.
+// Traps exit 2 if task_fn is null or nursery_join_all() has already been called.
+export fn nursery_spawn(n: Handle, task_fn: fn(Handle, i64) -> i64, arg: i64) -> i64 {
+  let fp_u64: u64 = u64(task_fn)
+  geis fp_u64 != 0u64
+  geis r6_get64(n, 7u64) == 0i64
+
+  let cnt: i64 = r6_get64(n, 2u64)
+  let mut cap: i64 = r6_get64(n, 3u64)
+  let mut threads_h: Handle = Handle(u64(r6_get64(n, 0u64)))
+  let mut results_h: Handle = Handle(u64(r6_get64(n, 1u64)))
+  if cnt >= cap {
+    cap = cap * 2i64
+    threads_h = r6_realloc(threads_h, u64(cap) * 8u64)
+    results_h = r6_realloc(results_h, u64(cap) * 8u64)
+    r6_set64(n, 0u64, i64(u64(threads_h)))
+    r6_set64(n, 1u64, i64(u64(results_h)))
+    r6_set64(n, 3u64, cap)
+  }
+
+  let pkt: Handle = r6_alloc(40u64)
+  r6_set64(pkt, 0u64, i64(fp_u64))
+  r6_set64(pkt, 1u64, arg)
+  r6_set64(pkt, 2u64, r6_get64(n, 4u64))
+  r6_set64(pkt, 3u64, r6_get64(n, 5u64))
+  r6_set64(pkt, 4u64, r6_get64(n, 6u64))
+
+  let th: Handle = r6_thread_spawn(u64(nursery_priv_runner), i64(u64(pkt)))
+  r6_set64(threads_h, u64(cnt), i64(u64(th)))
+  r6_set64(results_h, u64(cnt), 0i64)
+  r6_set64(n, 2u64, cnt + 1i64)
+  return cnt
+}
+
+export fn nursery_task_count(n: Handle) -> i64 {
+  return r6_get64(n, 2u64)
+}
+
+export fn nursery_completed_count(n: Handle) -> i64 {
+  return r6_atomic_load(Handle(u64(r6_get64(n, 6u64))))
+}
+
+export fn nursery_first_error(n: Handle) -> i64 {
+  return r6_atomic_load(Handle(u64(r6_get64(n, 5u64))))
+}
+
+// Joins EVERY spawned child thread before returning (idempotent).
+// Returns 0 if all child tasks succeeded, or the first non-zero error code observed.
+export fn nursery_join_all(n: Handle) -> i64 {
+  if r6_get64(n, 7u64) == 0i64 {
+    let cnt: i64 = r6_get64(n, 2u64)
+    let threads_h: Handle = Handle(u64(r6_get64(n, 0u64)))
+    let results_h: Handle = Handle(u64(r6_get64(n, 1u64)))
+    let mut i: i64 = 0i64
+    while i < cnt {
+      let th: Handle = Handle(u64(r6_get64(threads_h, u64(i))))
+      let rc: i64 = r6_thread_join(th)
+      r6_set64(results_h, u64(i), rc)
+      i = i + 1i64
+    }
+    r6_set64(n, 7u64, 1i64)
+  }
+  return nursery_first_error(n)
+}
+
+// Returns the exit/result code of 0-based child task `idx` (must call after nursery_join_all).
+export fn nursery_result(n: Handle, idx: i64) -> i64 {
+  geis r6_get64(n, 7u64) != 0i64
+  let cnt: i64 = r6_get64(n, 2u64)
+  geis idx >= 0i64 && idx < cnt
+  let results_h: Handle = Handle(u64(r6_get64(n, 1u64)))
+  return r6_get64(results_h, u64(idx))
+}
+
+// Structured scope teardown: guarantees all child threads are joined before freeing resources.
+export fn nursery_free(n: Handle) -> i64 {
+  let _err: i64 = nursery_join_all(n)
+  r6_free(Handle(u64(r6_get64(n, 0u64))))
+  r6_free(Handle(u64(r6_get64(n, 1u64))))
+  r6_atomic_free(Handle(u64(r6_get64(n, 4u64))))
+  r6_atomic_free(Handle(u64(r6_get64(n, 5u64))))
+  r6_atomic_free(Handle(u64(r6_get64(n, 6u64))))
+  r6_free(n)
+  return 0i64
+}
+
+// Structured concurrency one-shot scope: spawns `count` child tasks with arg = 0..count-1,
+// cancels siblings on first non-zero error, joins ALL children, frees scope, and returns first error.
+export fn nursery_run_n(count: i64, task_fn: fn(Handle, i64) -> i64) -> i64 {
+  geis count >= 0i64
+  let n: Handle = nursery_new()
+  let mut i: i64 = 0i64
+  while i < count {
+    nursery_spawn(n, task_fn, i)
+    i = i + 1i64
+  }
+  let err: i64 = nursery_join_all(n)
+  nursery_free(n)
+  return err
+}

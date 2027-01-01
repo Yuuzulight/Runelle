@@ -1,0 +1,607 @@
+// Runelle 2.0 (Stage-6) Stdlib: Pure Stage-6 WebAssembly 1.0 Binary Emitter
+module s6_wasm_emit
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+// Wasm 1.0 binary constants
+const WASM_TYPE_I64: i64 = 0x7E
+const WASM_TYPE_FUNC: i64 = 0x60
+const WASM_BLOCK_VOID: i64 = 0x40
+const WASM_SEC_TYPE: i64 = 1
+const WASM_SEC_FUNC: i64 = 3
+const WASM_SEC_EXPORT: i64 = 7
+const WASM_SEC_CODE: i64 = 10
+
+// Growable byte buffer (header = 24 bytes: [0]=len, [1]=cap, [2]=data_handle)
+export fn wasm_buf_new() -> Handle {
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(64u64)
+  tether hdr as hp, hn {
+    let slots: u64 = hn / 8u64
+    ptr_set64(hp, 0u64, slots, 0i64)
+    ptr_set64(hp, 1u64, slots, 64i64)
+    ptr_set64(hp, 2u64, slots, i64(u64(data)))
+  }
+  return hdr
+}
+
+export fn wasm_buf_free(b: Handle) -> i64 {
+  if u64(b) == 0u64 { return 0i64 }
+  let mut data_u: u64 = 0u64
+  tether b as hp, hn {
+    data_u = u64(ptr_get64(hp, 2u64, hn / 8u64))
+  }
+  if data_u != 0u64 { r6_free(Handle(data_u)) }
+  r6_free(b)
+  return 0i64
+}
+
+export fn wasm_buf_len(b: Handle) -> u64 {
+  let mut cur: u64 = 0u64
+  tether b as hp, hn {
+    cur = u64(ptr_get64(hp, 0u64, hn / 8u64))
+  }
+  return cur
+}
+
+fn wb_ensure(b: Handle, extra: u64) -> Handle {
+  let mut cur_len: u64 = 0u64
+  let mut cur_cap: u64 = 0u64
+  let mut data_u: u64 = 0u64
+  tether b as hp, hn {
+    let slots: u64 = hn / 8u64
+    cur_len = u64(ptr_get64(hp, 0u64, slots))
+    cur_cap = u64(ptr_get64(hp, 1u64, slots))
+    data_u = u64(ptr_get64(hp, 2u64, slots))
+  }
+  let need: u64 = cur_len + extra
+  let mut dh: Handle = Handle(data_u)
+  if need > cur_cap {
+    let mut ncap: u64 = if cur_cap > 0u64 { cur_cap } else { 64u64 }
+    while ncap < need { ncap = ncap * 2u64 }
+    dh = r6_realloc(dh, ncap)
+    tether b as hp, hn {
+      let slots: u64 = hn / 8u64
+      ptr_set64(hp, 1u64, slots, i64(ncap))
+      ptr_set64(hp, 2u64, slots, i64(u64(dh)))
+    }
+  }
+  return dh
+}
+
+fn wb_push_byte(b: Handle, byte: i64) -> i64 {
+  let dh: Handle = wb_ensure(b, 1u64)
+  let mut cur_len: u64 = 0u64
+  tether b as hp, hn {
+    let slots: u64 = hn / 8u64
+    cur_len = u64(ptr_get64(hp, 0u64, slots))
+    ptr_set64(hp, 0u64, slots, i64(cur_len + 1u64))
+  }
+  tether dh as dp, dn {
+    ptr_set8(dp, cur_len, dn, byte & 255i64)
+  }
+  return 0i64
+}
+
+fn wb_push_bytes(b: Handle, src: Handle) -> i64 {
+  if u64(src) == 0u64 { return 0i64 }
+  let slen: u64 = r6_len(src)
+  if slen == 0u64 { return 0i64 }
+  let dh: Handle = wb_ensure(b, slen)
+  let mut cur_len: u64 = 0u64
+  tether b as hp, hn {
+    let slots: u64 = hn / 8u64
+    cur_len = u64(ptr_get64(hp, 0u64, slots))
+    ptr_set64(hp, 0u64, slots, i64(cur_len + slen))
+  }
+  tether src as sp, sn {
+    tether dh as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, cur_len + i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+fn wb_push_buf(dst: Handle, src_buf: Handle) -> i64 {
+  let mut slen: u64 = 0u64
+  let mut sdata_u: u64 = 0u64
+  tether src_buf as shp, shn {
+    let slots: u64 = shn / 8u64
+    slen = u64(ptr_get64(shp, 0u64, slots))
+    sdata_u = u64(ptr_get64(shp, 2u64, slots))
+  }
+  if slen == 0u64 { return 0i64 }
+  let dh: Handle = wb_ensure(dst, slen)
+  let mut cur_len: u64 = 0u64
+  tether dst as dhp, dhn {
+    let slots: u64 = dhn / 8u64
+    cur_len = u64(ptr_get64(dhp, 0u64, slots))
+    ptr_set64(dhp, 0u64, slots, i64(cur_len + slen))
+  }
+  let sdata: Handle = Handle(sdata_u)
+  tether sdata as sp, sn {
+    tether dh as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, cur_len + i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+fn wb_push_uleb(b: Handle, v: u64) -> i64 {
+  let mut u: u64 = v
+  while true {
+    let mut byte: u64 = u & 0x7Fu64
+    u = u >> 7u64
+    if u != 0u64 {
+      byte = byte | 0x80u64
+    }
+    let _p: i64 = wb_push_byte(b, i64(byte))
+    if u == 0u64 { break }
+  }
+  return 0i64
+}
+
+fn wb_push_sleb(b: Handle, v: i64) -> i64 {
+  let mut u: u64 = u64(v)
+  while true {
+    let mut byte: u64 = u & 0x7Fu64
+    // Portable arithmetic right shift by 7 using u64 sign-extension mask
+    let sign_fill: u64 = if (u & 0x8000000000000000u64) != 0u64 { 0xFE00000000000000u64 } else { 0u64 }
+    u = (u >> 7u64) | sign_fill
+    let done: i64 = if (u == 0u64 && (byte & 0x40u64) == 0u64) || (u == 0xFFFFFFFFFFFFFFFFu64 && (byte & 0x40u64) != 0u64) { 1i64 } else { 0i64 }
+    if done == 0i64 {
+      byte = byte | 0x80u64
+    }
+    let _p: i64 = wb_push_byte(b, i64(byte))
+    if done != 0i64 { break }
+  }
+  return 0i64
+}
+
+// Consumes growable buffer `b` and returns an exact-sized raw byte Handle.
+export fn wasm_buf_finish(b: Handle) -> Handle {
+  let mut cur_len: u64 = 0u64
+  let mut data_u: u64 = 0u64
+  tether b as hp, hn {
+    let slots: u64 = hn / 8u64
+    cur_len = u64(ptr_get64(hp, 0u64, slots))
+    data_u = u64(ptr_get64(hp, 2u64, slots))
+  }
+  let dh: Handle = r6_realloc(Handle(data_u), cur_len)
+  r6_free(b)
+  return dh
+}
+
+fn w_clone_bytes(src: Handle) -> Handle {
+  if u64(src) == 0u64 { return r6_alloc(0u64) }
+  let n: u64 = r6_len(src)
+  let out: Handle = r6_alloc(n)
+  if n == 0u64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < n {
+        ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// --- WebAssembly Instruction Builder Ops (append into wasm_buf) ---
+
+export fn wasm_op_block(b: Handle) -> i64 {
+  let _a: i64 = wb_push_byte(b, 0x02i64)
+  return wb_push_byte(b, WASM_BLOCK_VOID)
+}
+
+export fn wasm_op_loop(b: Handle) -> i64 {
+  let _a: i64 = wb_push_byte(b, 0x03i64)
+  return wb_push_byte(b, WASM_BLOCK_VOID)
+}
+
+export fn wasm_op_end(b: Handle) -> i64 {
+  return wb_push_byte(b, 0x0Bi64)
+}
+
+export fn wasm_op_br(b: Handle, depth: i64) -> i64 {
+  let _a: i64 = wb_push_byte(b, 0x0Ci64)
+  return wb_push_uleb(b, u64(depth))
+}
+
+export fn wasm_op_br_if(b: Handle, depth: i64) -> i64 {
+  let _a: i64 = wb_push_byte(b, 0x0Di64)
+  return wb_push_uleb(b, u64(depth))
+}
+
+export fn wasm_op_return(b: Handle) -> i64 {
+  return wb_push_byte(b, 0x0Fi64)
+}
+
+export fn wasm_op_call(b: Handle, func_idx: i64) -> i64 {
+  let _a: i64 = wb_push_byte(b, 0x10i64)
+  return wb_push_uleb(b, u64(func_idx))
+}
+
+export fn wasm_op_local_get(b: Handle, idx: i64) -> i64 {
+  let _a: i64 = wb_push_byte(b, 0x20i64)
+  return wb_push_uleb(b, u64(idx))
+}
+
+export fn wasm_op_local_set(b: Handle, idx: i64) -> i64 {
+  let _a: i64 = wb_push_byte(b, 0x21i64)
+  return wb_push_uleb(b, u64(idx))
+}
+
+export fn wasm_op_i64_const(b: Handle, val: i64) -> i64 {
+  let _a: i64 = wb_push_byte(b, 0x42i64)
+  return wb_push_sleb(b, val)
+}
+
+export fn wasm_op_i64_lt_s(b: Handle) -> i64 {
+  return wb_push_byte(b, 0x53i64)
+}
+
+export fn wasm_op_i64_ge_s(b: Handle) -> i64 {
+  return wb_push_byte(b, 0x59i64)
+}
+
+export fn wasm_op_i64_add(b: Handle) -> i64 {
+  return wb_push_byte(b, 0x7Ci64)
+}
+
+export fn wasm_op_i64_sub(b: Handle) -> i64 {
+  return wb_push_byte(b, 0x7Di64)
+}
+
+export fn wasm_op_i64_mul(b: Handle) -> i64 {
+  return wb_push_byte(b, 0x7Ei64)
+}
+
+// --- WebAssembly Module Builder ---
+// Header (48 bytes = 6 i64s):
+//   [0]=types_cnt, [1]=types_cap, [2]=types_h (2 i64/type: n_params, has_ret)
+//   [3]=funcs_cnt, [4]=funcs_cap, [5]=funcs_h (4 i64/func: type_idx, name_h, extra_locals, body_h)
+
+export fn wasm_new() -> Handle {
+  let m: Handle = r6_alloc(48u64)
+  let types_h: Handle = r6_alloc(16u64 * 16u64)
+  let funcs_h: Handle = r6_alloc(16u64 * 32u64)
+  tether m as mp, mn {
+    let slots: u64 = mn / 8u64
+    ptr_set64(mp, 0u64, slots, 0i64)
+    ptr_set64(mp, 1u64, slots, 16i64)
+    ptr_set64(mp, 2u64, slots, i64(u64(types_h)))
+    ptr_set64(mp, 3u64, slots, 0i64)
+    ptr_set64(mp, 4u64, slots, 16i64)
+    ptr_set64(mp, 5u64, slots, i64(u64(funcs_h)))
+  }
+  return m
+}
+
+export fn wasm_free(m: Handle) -> i64 {
+  if u64(m) == 0u64 { return 0i64 }
+  let mut types_u: u64 = 0u64
+  let mut funcs_cnt: u64 = 0u64
+  let mut funcs_u: u64 = 0u64
+  tether m as mp, mn {
+    let slots: u64 = mn / 8u64
+    types_u = u64(ptr_get64(mp, 2u64, slots))
+    funcs_cnt = u64(ptr_get64(mp, 3u64, slots))
+    funcs_u = u64(ptr_get64(mp, 5u64, slots))
+  }
+  let funcs_h: Handle = Handle(funcs_u)
+  let mut i: u64 = 0u64
+  while i < funcs_cnt {
+    let mut name_u: u64 = 0u64
+    let mut body_u: u64 = 0u64
+    tether funcs_h as fp, fn_b {
+      let slots: u64 = fn_b / 8u64
+      name_u = u64(ptr_get64(fp, i * 4u64 + 1u64, slots))
+      body_u = u64(ptr_get64(fp, i * 4u64 + 3u64, slots))
+    }
+    if name_u != 0u64 { r6_free(Handle(name_u)) }
+    if body_u != 0u64 { r6_free(Handle(body_u)) }
+    i = i + 1u64
+  }
+  if types_u != 0u64 { r6_free(Handle(types_u)) }
+  if funcs_u != 0u64 { r6_free(funcs_h) }
+  r6_free(m)
+  return 0i64
+}
+
+export fn wasm_add_type(m: Handle, n_params: i64, has_ret: i64) -> i64 {
+  let mut cnt: u64 = 0u64
+  let mut cap: u64 = 0u64
+  let mut types_u: u64 = 0u64
+  tether m as mp, mn {
+    let slots: u64 = mn / 8u64
+    cnt = u64(ptr_get64(mp, 0u64, slots))
+    cap = u64(ptr_get64(mp, 1u64, slots))
+    types_u = u64(ptr_get64(mp, 2u64, slots))
+  }
+  let mut th: Handle = Handle(types_u)
+  if cnt >= cap {
+    let ncap: u64 = cap * 2u64
+    th = r6_realloc(th, ncap * 16u64)
+    tether m as mp, mn {
+      let slots: u64 = mn / 8u64
+      ptr_set64(mp, 1u64, slots, i64(ncap))
+      ptr_set64(mp, 2u64, slots, i64(u64(th)))
+    }
+  }
+  tether th as tp, tn {
+    let slots: u64 = tn / 8u64
+    ptr_set64(tp, cnt * 2u64, slots, n_params)
+    ptr_set64(tp, cnt * 2u64 + 1u64, slots, if has_ret != 0i64 { 1i64 } else { 0i64 })
+  }
+  tether m as mp, mn {
+    ptr_set64(mp, 0u64, mn / 8u64, i64(cnt + 1u64))
+  }
+  return i64(cnt)
+}
+
+export fn wasm_add_func_locals(m: Handle, type_idx: i64, name: str, extra_i64_locals: i64, body_bytes: Handle) -> i64 {
+  let mut cnt: u64 = 0u64
+  let mut cap: u64 = 0u64
+  let mut funcs_u: u64 = 0u64
+  tether m as mp, mn {
+    let slots: u64 = mn / 8u64
+    cnt = u64(ptr_get64(mp, 3u64, slots))
+    cap = u64(ptr_get64(mp, 4u64, slots))
+    funcs_u = u64(ptr_get64(mp, 5u64, slots))
+  }
+  let mut fh: Handle = Handle(funcs_u)
+  if cnt >= cap {
+    let ncap: u64 = cap * 2u64
+    fh = r6_realloc(fh, ncap * 32u64)
+    tether m as mp, mn {
+      let slots: u64 = mn / 8u64
+      ptr_set64(mp, 4u64, slots, i64(ncap))
+      ptr_set64(mp, 5u64, slots, i64(u64(fh)))
+    }
+  }
+  let name_clone: Handle = w_clone_bytes(name)
+  let body_clone: Handle = w_clone_bytes(body_bytes)
+  tether fh as fp, fn_b {
+    let slots: u64 = fn_b / 8u64
+    ptr_set64(fp, cnt * 4u64, slots, type_idx)
+    ptr_set64(fp, cnt * 4u64 + 1u64, slots, i64(u64(name_clone)))
+    ptr_set64(fp, cnt * 4u64 + 2u64, slots, extra_i64_locals)
+    ptr_set64(fp, cnt * 4u64 + 3u64, slots, i64(u64(body_clone)))
+  }
+  tether m as mp, mn {
+    ptr_set64(mp, 3u64, mn / 8u64, i64(cnt + 1u64))
+  }
+  return i64(cnt)
+}
+
+export fn wasm_add_func(m: Handle, type_idx: i64, name: str, body_bytes: Handle) -> i64 {
+  return wasm_add_func_locals(m, type_idx, name, 0i64, body_bytes)
+}
+
+fn wb_emit_section(out: Handle, sec_id: i64, sec_buf: Handle) -> i64 {
+  let slen: u64 = wasm_buf_len(sec_buf)
+  let _a: i64 = wb_push_byte(out, sec_id)
+  let _b: i64 = wb_push_uleb(out, slen)
+  return wb_push_buf(out, sec_buf)
+}
+
+// Emit valid WebAssembly 1.0 binary ("\0asm\x01\x00\x00\x00" + Type/Function/Export/Code sections).
+export fn wasm_emit_binary(m: Handle) -> Handle {
+  let mut types_cnt: u64 = 0u64
+  let mut types_u: u64 = 0u64
+  let mut funcs_cnt: u64 = 0u64
+  let mut funcs_u: u64 = 0u64
+  tether m as mp, mn {
+    let slots: u64 = mn / 8u64
+    types_cnt = u64(ptr_get64(mp, 0u64, slots))
+    types_u = u64(ptr_get64(mp, 2u64, slots))
+    funcs_cnt = u64(ptr_get64(mp, 3u64, slots))
+    funcs_u = u64(ptr_get64(mp, 5u64, slots))
+  }
+  let types_h: Handle = Handle(types_u)
+  let funcs_h: Handle = Handle(funcs_u)
+
+  let out: Handle = wasm_buf_new()
+  // Magic "\0asm" + Version 1
+  let _m0: i64 = wb_push_byte(out, 0x00i64)
+  let _m1: i64 = wb_push_byte(out, 0x61i64)
+  let _m2: i64 = wb_push_byte(out, 0x73i64)
+  let _m3: i64 = wb_push_byte(out, 0x6Di64)
+  let _v0: i64 = wb_push_byte(out, 0x01i64)
+  let _v1: i64 = wb_push_byte(out, 0x00i64)
+  let _v2: i64 = wb_push_byte(out, 0x00i64)
+  let _v3: i64 = wb_push_byte(out, 0x00i64)
+
+  // 1. Type Section (id = 1)
+  let sec_type: Handle = wasm_buf_new()
+  let _tc: i64 = wb_push_uleb(sec_type, types_cnt)
+  let mut ti: u64 = 0u64
+  while ti < types_cnt {
+    let mut np: i64 = 0i64
+    let mut hr: i64 = 0i64
+    tether types_h as tp, tn {
+      let slots: u64 = tn / 8u64
+      np = ptr_get64(tp, ti * 2u64, slots)
+      hr = ptr_get64(tp, ti * 2u64 + 1u64, slots)
+    }
+    let _ft: i64 = wb_push_byte(sec_type, WASM_TYPE_FUNC)
+    let _pc: i64 = wb_push_uleb(sec_type, u64(np))
+    let mut pi: i64 = 0i64
+    while pi < np {
+      let _pt: i64 = wb_push_byte(sec_type, WASM_TYPE_I64)
+      pi = pi + 1i64
+    }
+    let _rc: i64 = wb_push_uleb(sec_type, u64(hr))
+    if hr != 0i64 {
+      let _rt: i64 = wb_push_byte(sec_type, WASM_TYPE_I64)
+    }
+    ti = ti + 1u64
+  }
+  let _e1: i64 = wb_emit_section(out, WASM_SEC_TYPE, sec_type)
+  wasm_buf_free(sec_type)
+
+  // 2. Function Section (id = 3)
+  let sec_func: Handle = wasm_buf_new()
+  let _fc: i64 = wb_push_uleb(sec_func, funcs_cnt)
+  let mut fi: u64 = 0u64
+  while fi < funcs_cnt {
+    let mut tidx: i64 = 0i64
+    tether funcs_h as fp, fn_b {
+      tidx = ptr_get64(fp, fi * 4u64, fn_b / 8u64)
+    }
+    let _ft: i64 = wb_push_uleb(sec_func, u64(tidx))
+    fi = fi + 1u64
+  }
+  let _e2: i64 = wb_emit_section(out, WASM_SEC_FUNC, sec_func)
+  wasm_buf_free(sec_func)
+
+  // 3. Export Section (id = 7) — export all functions with non-empty name
+  let mut exp_cnt: u64 = 0u64
+  fi = 0u64
+  while fi < funcs_cnt {
+    let mut name_u: u64 = 0u64
+    tether funcs_h as fp, fn_b {
+      name_u = u64(ptr_get64(fp, fi * 4u64 + 1u64, fn_b / 8u64))
+    }
+    if name_u != 0u64 && r6_len(Handle(name_u)) > 0u64 {
+      exp_cnt = exp_cnt + 1u64
+    }
+    fi = fi + 1u64
+  }
+  let sec_exp: Handle = wasm_buf_new()
+  let _ec: i64 = wb_push_uleb(sec_exp, exp_cnt)
+  fi = 0u64
+  while fi < funcs_cnt {
+    let mut name_u: u64 = 0u64
+    tether funcs_h as fp, fn_b {
+      name_u = u64(ptr_get64(fp, fi * 4u64 + 1u64, fn_b / 8u64))
+    }
+    if name_u != 0u64 {
+      let nh: Handle = Handle(name_u)
+      let nlen: u64 = r6_len(nh)
+      if nlen > 0u64 {
+        let _nl: i64 = wb_push_uleb(sec_exp, nlen)
+        let _nb: i64 = wb_push_bytes(sec_exp, nh)
+        let _ek: i64 = wb_push_byte(sec_exp, 0x00i64) // export kind: func
+        let _ei: i64 = wb_push_uleb(sec_exp, fi)
+      }
+    }
+    fi = fi + 1u64
+  }
+  let _e3: i64 = wb_emit_section(out, WASM_SEC_EXPORT, sec_exp)
+  wasm_buf_free(sec_exp)
+
+  // 4. Code Section (id = 10)
+  let sec_code: Handle = wasm_buf_new()
+  let _cc: i64 = wb_push_uleb(sec_code, funcs_cnt)
+  fi = 0u64
+  while fi < funcs_cnt {
+    let mut extra_loc: i64 = 0i64
+    let mut body_u: u64 = 0u64
+    tether funcs_h as fp, fn_b {
+      let slots: u64 = fn_b / 8u64
+      extra_loc = ptr_get64(fp, fi * 4u64 + 2u64, slots)
+      body_u = u64(ptr_get64(fp, fi * 4u64 + 3u64, slots))
+    }
+    let fbuf: Handle = wasm_buf_new()
+    if extra_loc > 0i64 {
+      let _lg: i64 = wb_push_uleb(fbuf, 1u64)
+      let _lc: i64 = wb_push_uleb(fbuf, u64(extra_loc))
+      let _lt: i64 = wb_push_byte(fbuf, WASM_TYPE_I64)
+    } else {
+      let _lg: i64 = wb_push_uleb(fbuf, 0u64)
+    }
+    let _bb: i64 = wb_push_bytes(fbuf, Handle(body_u))
+    let _be: i64 = wb_push_byte(fbuf, 0x0Bi64) // closing function 'end'
+    let _bl: i64 = wb_push_uleb(sec_code, wasm_buf_len(fbuf))
+    let _bf: i64 = wb_push_buf(sec_code, fbuf)
+    wasm_buf_free(fbuf)
+    fi = fi + 1u64
+  }
+  let _e4: i64 = wb_emit_section(out, WASM_SEC_CODE, sec_code)
+  wasm_buf_free(sec_code)
+
+  return wasm_buf_finish(out)
+}
+
+// Convenience emitter: ready-to-run .wasm module exporting add(i64, i64) -> i64 and fib(i64) -> i64.
+export fn wasm_emit_add_and_fib() -> Handle {
+  let m: Handle = wasm_new()
+  let t_add: i64 = wasm_add_type(m, 2i64, 1i64)
+  let t_fib: i64 = wasm_add_type(m, 1i64, 1i64)
+
+  // Function 0: add(a: i64, b: i64) -> i64
+  let b_add: Handle = wasm_buf_new()
+  let _a1: i64 = wasm_op_local_get(b_add, 0i64)
+  let _a2: i64 = wasm_op_local_get(b_add, 1i64)
+  let _a3: i64 = wasm_op_i64_add(b_add)
+  let add_bytes: Handle = wasm_buf_finish(b_add)
+  let name_add: str = "add"
+  let _f0: i64 = wasm_add_func(m, t_add, name_add, add_bytes)
+  r6_free(name_add)
+  r6_free(add_bytes)
+
+  // Function 1: iterative fib(n: i64) -> i64 (locals: 0=n, 1=a, 2=b, 3=tmp)
+  let b_fib: Handle = wasm_buf_new()
+  // if n < 2 { return n }
+  let _f1: i64 = wasm_op_block(b_fib)
+  let _f2: i64 = wasm_op_local_get(b_fib, 0i64)
+  let _f3: i64 = wasm_op_i64_const(b_fib, 2i64)
+  let _f4: i64 = wasm_op_i64_ge_s(b_fib)
+  let _f5: i64 = wasm_op_br_if(b_fib, 0i64)
+  let _f6: i64 = wasm_op_local_get(b_fib, 0i64)
+  let _f7: i64 = wasm_op_return(b_fib)
+  let _f8: i64 = wasm_op_end(b_fib)
+  // a = 0; b = 1
+  let _f9: i64 = wasm_op_i64_const(b_fib, 0i64)
+  let _f10: i64 = wasm_op_local_set(b_fib, 1i64)
+  let _f11: i64 = wasm_op_i64_const(b_fib, 1i64)
+  let _f12: i64 = wasm_op_local_set(b_fib, 2i64)
+  // block { loop { if n < 2 { br 1 } tmp = a+b; a = b; b = tmp; n = n-1; br 0 } }
+  let _f13: i64 = wasm_op_block(b_fib)
+  let _f14: i64 = wasm_op_loop(b_fib)
+  let _f15: i64 = wasm_op_local_get(b_fib, 0i64)
+  let _f16: i64 = wasm_op_i64_const(b_fib, 2i64)
+  let _f17: i64 = wasm_op_i64_lt_s(b_fib)
+  let _f18: i64 = wasm_op_br_if(b_fib, 1i64)
+  let _f19: i64 = wasm_op_local_get(b_fib, 1i64)
+  let _f20: i64 = wasm_op_local_get(b_fib, 2i64)
+  let _f21: i64 = wasm_op_i64_add(b_fib)
+  let _f22: i64 = wasm_op_local_set(b_fib, 3i64)
+  let _f23: i64 = wasm_op_local_get(b_fib, 2i64)
+  let _f24: i64 = wasm_op_local_set(b_fib, 1i64)
+  let _f25: i64 = wasm_op_local_get(b_fib, 3i64)
+  let _f26: i64 = wasm_op_local_set(b_fib, 2i64)
+  let _f27: i64 = wasm_op_local_get(b_fib, 0i64)
+  let _f28: i64 = wasm_op_i64_const(b_fib, 1i64)
+  let _f29: i64 = wasm_op_i64_sub(b_fib)
+  let _f30: i64 = wasm_op_local_set(b_fib, 0i64)
+  let _f31: i64 = wasm_op_br(b_fib, 0i64)
+  let _f32: i64 = wasm_op_end(b_fib)
+  let _f33: i64 = wasm_op_end(b_fib)
+  // result = b
+  let _f34: i64 = wasm_op_local_get(b_fib, 2i64)
+  let fib_bytes: Handle = wasm_buf_finish(b_fib)
+  let name_fib: str = "fib"
+  let _fn1: i64 = wasm_add_func_locals(m, t_fib, name_fib, 3i64, fib_bytes)
+  r6_free(name_fib)
+  r6_free(fib_bytes)
+
+  let bin: Handle = wasm_emit_binary(m)
+  wasm_free(m)
+  return bin
+}

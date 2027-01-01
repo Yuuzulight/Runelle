@@ -1,0 +1,223 @@
+// Runelle Stage-6d Standard Library: Proleptic Gregorian Calendar & RFC 3339 / ISO 8601 Time
+// Pure Stage-6c Runelle (6-field DateTime via sret ABI, O(1) Howard Hinnant civil calendar math)
+module s6_time
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+
+export const TIME_PARSE_ERR: i64 = -9223372036854775807i64
+
+export struct DateTime {
+  year: i64,
+  month: i64,
+  day: i64,
+  hour: i64,
+  min: i64,
+  sec: i64,
+}
+
+// Returns 1 if `year` is a Gregorian leap year, else 0.
+export fn is_leap_year(year: i64) -> i64 {
+  if (year % 4i64 == 0i64 && year % 100i64 != 0i64) || year % 400i64 == 0i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+// Returns the number of days in (year, month) for month in 1..12, or 0 if invalid.
+export fn days_in_month(year: i64, month: i64) -> i64 {
+  if month == 2i64 {
+    return if is_leap_year(year) != 0i64 { 29i64 } else { 28i64 }
+  }
+  if month == 4i64 || month == 6i64 || month == 9i64 || month == 11i64 {
+    return 30i64
+  }
+  if month >= 1i64 && month <= 12i64 {
+    return 31i64
+  }
+  return 0i64
+}
+
+// Converts Unix epoch seconds (UTC, signed) to a 6-field Gregorian DateTime struct (sret ABI).
+export fn epoch_to_datetime(epoch_sec: i64) -> DateTime {
+  let mut days: i64 = epoch_sec / 86400i64
+  let mut rem: i64 = epoch_sec % 86400i64
+  if rem < 0i64 {
+    rem = rem + 86400i64
+    days = days - 1i64
+  }
+  let hour: i64 = rem / 3600i64
+  let min: i64 = (rem % 3600i64) / 60i64
+  let sec: i64 = rem % 60i64
+
+  // Howard Hinnant civil_from_days (shift origin from 1970-01-01 to 0000-03-01)
+  let z: i64 = days + 719468i64
+  let era: i64 = if z >= 0i64 { z / 146097i64 } else { (z - 146096i64) / 146097i64 }
+  let doe: i64 = z - era * 146097i64
+  let yoe: i64 = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+  let mut y: i64 = yoe + era * 400i64
+  let doy: i64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+  let mp: i64 = (5i64 * doy + 2i64) / 153i64
+  let d: i64 = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+  let m: i64 = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+  if m <= 2i64 {
+    y = y + 1i64
+  }
+  return DateTime { year: y, month: m, day: d, hour: hour, min: min, sec: sec }
+}
+
+// Converts a UTC Gregorian DateTime struct to Unix epoch seconds.
+export fn datetime_to_epoch(dt: DateTime) -> i64 {
+  let y: i64 = if dt.month <= 2i64 { dt.year - 1i64 } else { dt.year }
+  let era: i64 = if y >= 0i64 { y / 400i64 } else { (y - 399i64) / 400i64 }
+  let yoe: i64 = y - era * 400i64
+  let mp: i64 = if dt.month > 2i64 { dt.month - 3i64 } else { dt.month + 9i64 }
+  let doy: i64 = (153i64 * mp + 2i64) / 5i64 + dt.day - 1i64
+  let doe: i64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+  let days: i64 = era * 146097i64 + doe - 719468i64
+  return days * 86400i64 + dt.hour * 3600i64 + dt.min * 60i64 + dt.sec
+}
+
+fn s6tm_write_2d(dp: u64, dn: u64, off: u64, v: i64) -> i64 {
+  let u: u64 = u64(v)
+  ptr_set8(dp, off, dn, 48i64 + i64((u / 10u64) % 10u64))
+  ptr_set8(dp, off + 1u64, dn, 48i64 + i64(u % 10u64))
+  return 0i64
+}
+
+fn s6tm_write_4d(dp: u64, dn: u64, off: u64, v: i64) -> i64 {
+  let u: u64 = u64(v)
+  ptr_set8(dp, off, dn, 48i64 + i64((u / 1000u64) % 10u64))
+  ptr_set8(dp, off + 1u64, dn, 48i64 + i64((u / 100u64) % 10u64))
+  ptr_set8(dp, off + 2u64, dn, 48i64 + i64((u / 10u64) % 10u64))
+  ptr_set8(dp, off + 3u64, dn, 48i64 + i64(u % 10u64))
+  return 0i64
+}
+
+// Formats a UTC DateTime as canonical RFC 3339 / ISO 8601 `YYYY-MM-DDTHH:MM:SSZ` (20 bytes).
+export fn datetime_format_iso8601(dt: DateTime) -> String {
+  geis dt.year >= 0i64 && dt.year <= 9999i64
+  geis dt.month >= 1i64 && dt.month <= 12i64
+  geis dt.day >= 1i64 && dt.day <= 31i64
+  geis dt.hour >= 0i64 && dt.hour <= 23i64
+  geis dt.min >= 0i64 && dt.min <= 59i64
+  geis dt.sec >= 0i64 && dt.sec <= 59i64
+  let out: Handle = r6_alloc(20u64)
+  tether out as dp, dn {
+    s6tm_write_4d(dp, dn, 0u64, dt.year)
+    ptr_set8(dp, 4u64, dn, 45i64)
+    s6tm_write_2d(dp, dn, 5u64, dt.month)
+    ptr_set8(dp, 7u64, dn, 45i64)
+    s6tm_write_2d(dp, dn, 8u64, dt.day)
+    ptr_set8(dp, 10u64, dn, 84i64)
+    s6tm_write_2d(dp, dn, 11u64, dt.hour)
+    ptr_set8(dp, 13u64, dn, 58i64)
+    s6tm_write_2d(dp, dn, 14u64, dt.min)
+    ptr_set8(dp, 16u64, dn, 58i64)
+    s6tm_write_2d(dp, dn, 17u64, dt.sec)
+    ptr_set8(dp, 19u64, dn, 90i64)
+  }
+  return out
+}
+
+fn s6tm_parse_ndigits(p: u64, n: u64, off: u64, count: u64) -> i64 {
+  if off >= n || n - off < count {
+    return -1i64
+  }
+  let mut acc: i64 = 0i64
+  let mut i: u64 = 0u64
+  while i < count {
+    let c: i64 = ptr_get8(p, off + i, n)
+    if c < 48i64 || c > 57i64 {
+      return -1i64
+    }
+    acc = acc * 10i64 + (c - 48i64)
+    i = i + 1u64
+  }
+  return acc
+}
+
+// Parses an RFC 3339 / ISO 8601 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|+HH:MM|-HH:MM)`)
+// into UTC Unix epoch seconds. Returns TIME_PARSE_ERR on malformed or invalid calendar dates.
+export fn datetime_parse_iso8601(s: str) -> i64 {
+  let slen: u64 = r6_len(s)
+  if slen < 20u64 {
+    return TIME_PARSE_ERR
+  }
+  let mut ok: i64 = 1i64
+  let mut yr: i64 = 0i64
+  let mut mo: i64 = 0i64
+  let mut da: i64 = 0i64
+  let mut hr: i64 = 0i64
+  let mut mi: i64 = 0i64
+  let mut se: i64 = 0i64
+  let mut tz_off: i64 = 0i64
+
+  tether s as p, n {
+    yr = s6tm_parse_ndigits(p, n, 0u64, 4u64)
+    mo = s6tm_parse_ndigits(p, n, 5u64, 2u64)
+    da = s6tm_parse_ndigits(p, n, 8u64, 2u64)
+    hr = s6tm_parse_ndigits(p, n, 11u64, 2u64)
+    mi = s6tm_parse_ndigits(p, n, 14u64, 2u64)
+    se = s6tm_parse_ndigits(p, n, 17u64, 2u64)
+    let sep_t: i64 = ptr_get8(p, 10u64, n)
+    if yr < 0i64 || mo < 1i64 || mo > 12i64 || da < 1i64 || hr < 0i64 || hr > 23i64 || mi < 0i64 || mi > 59i64 || se < 0i64 || se > 59i64 {
+      ok = 0i64
+    } else if ptr_get8(p, 4u64, n) != 45i64 || ptr_get8(p, 7u64, n) != 45i64 || (sep_t != 84i64 && sep_t != 116i64 && sep_t != 32i64) || ptr_get8(p, 13u64, n) != 58i64 || ptr_get8(p, 16u64, n) != 58i64 {
+      ok = 0i64
+    } else if da > days_in_month(yr, mo) {
+      ok = 0i64
+    } else {
+      let mut pos: u64 = 19u64
+      if pos < n && ptr_get8(p, pos, n) == 46i64 {
+        pos = pos + 1u64
+        let mut fcnt: u64 = 0u64
+        while pos < n {
+          let fc: i64 = ptr_get8(p, pos, n)
+          if fc >= 48i64 && fc <= 57i64 {
+            fcnt = fcnt + 1u64
+            pos = pos + 1u64
+          } else {
+            break
+          }
+        }
+        if fcnt == 0u64 {
+          ok = 0i64
+        }
+      }
+      if ok != 0i64 {
+        if pos >= n {
+          ok = 0i64
+        } else {
+          let tz: i64 = ptr_get8(p, pos, n)
+          if tz == 90i64 || tz == 122i64 {
+            if pos + 1u64 != n {
+              ok = 0i64
+            }
+          } else if tz == 43i64 || tz == 45i64 {
+            if pos + 6u64 != n || ptr_get8(p, pos + 3u64, n) != 58i64 {
+              ok = 0i64
+            } else {
+              let tzh: i64 = s6tm_parse_ndigits(p, n, pos + 1u64, 2u64)
+              let tzm: i64 = s6tm_parse_ndigits(p, n, pos + 4u64, 2u64)
+              if tzh < 0i64 || tzh > 23i64 || tzm < 0i64 || tzm > 59i64 {
+                ok = 0i64
+              } else {
+                let delta: i64 = tzh * 3600i64 + tzm * 60i64
+                tz_off = if tz == 43i64 { delta } else { -delta }
+              }
+            }
+          } else {
+            ok = 0i64
+          }
+        }
+      }
+    }
+  }
+
+  if ok == 0i64 {
+    return TIME_PARSE_ERR
+  }
+  let dt: DateTime = DateTime { year: yr, month: mo, day: da, hour: hr, min: mi, sec: se }
+  return datetime_to_epoch(dt) - tz_off
+}

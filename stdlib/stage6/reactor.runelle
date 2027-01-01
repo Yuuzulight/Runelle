@@ -1,0 +1,351 @@
+// Runelle Stage-6 Standard Library: Cooperative Timer Reactor, CancelToken,
+// Token-Bucket RateLimiter & CircuitBreaker
+module s6_reactor
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+extern fn r6_atomic_new(init: i64) -> Handle
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_store(h: Handle, v: i64) -> i64
+
+// ============================================================================
+// 1. Cooperative Timer Scheduler / Min-Heap Reactor
+// ============================================================================
+// Reactor layout (48 bytes = 6 x i64):
+//   [0] now_ms      (i64, current logical clock in ms)
+//   [1] len         (i64, number of pending timers)
+//   [2] cap         (i64, heap capacity in entries)
+//   [3] next_seq    (i64, monotonic FIFO tie-breaker >= 1)
+//   [4] heap_h      (Handle, cap * 32 bytes; each entry is 4 x i64:
+//                    [i*4+0]=fire_ms, [i*4+1]=seq_id, [i*4+2]=fn_ptr, [i*4+3]=arg)
+//   [5] total_fired (i64, cumulative executed timer count)
+
+fn reactor_priv_less(heap_h: Handle, a: i64, b: i64) -> i64 {
+  let fa: i64 = r6_get64(heap_h, u64(a * 4i64))
+  let fb: i64 = r6_get64(heap_h, u64(b * 4i64))
+  if fa < fb { return 1i64 }
+  if fa > fb { return 0i64 }
+  let sa: i64 = r6_get64(heap_h, u64(a * 4i64 + 1i64))
+  let sb: i64 = r6_get64(heap_h, u64(b * 4i64 + 1i64))
+  return if sa < sb { 1i64 } else { 0i64 }
+}
+
+fn reactor_priv_swap(heap_h: Handle, a: i64, b: i64) -> i64 {
+  let ab: u64 = u64(a * 4i64)
+  let bb: u64 = u64(b * 4i64)
+  let mut k: u64 = 0u64
+  while k < 4u64 {
+    let va: i64 = r6_get64(heap_h, ab + k)
+    let vb: i64 = r6_get64(heap_h, bb + k)
+    r6_set64(heap_h, ab + k, vb)
+    r6_set64(heap_h, bb + k, va)
+    k = k + 1u64
+  }
+  return 0i64
+}
+
+export fn reactor_new() -> Handle {
+  let r: Handle = r6_alloc(48u64)
+  let cap: i64 = 16i64
+  let heap_h: Handle = r6_alloc(u64(cap) * 32u64)
+  r6_set64(r, 0u64, 0i64)
+  r6_set64(r, 1u64, 0i64)
+  r6_set64(r, 2u64, cap)
+  r6_set64(r, 3u64, 1i64)
+  r6_set64(r, 4u64, i64(u64(heap_h)))
+  r6_set64(r, 5u64, 0i64)
+  return r
+}
+
+export fn reactor_free(r: Handle) -> i64 {
+  let heap_h: Handle = Handle(u64(r6_get64(r, 4u64)))
+  r6_free(heap_h)
+  r6_free(r)
+  return 0i64
+}
+
+export fn reactor_now(r: Handle) -> i64 {
+  return r6_get64(r, 0u64)
+}
+
+export fn reactor_pending(r: Handle) -> i64 {
+  return r6_get64(r, 1u64)
+}
+
+// Schedules fn_ptr(arg) to fire at absolute timestamp fire_ms. Returns task seq_id >= 1.
+export fn reactor_schedule_at(r: Handle, fire_ms: i64, fn_ptr: fn(i64) -> i64, arg: i64) -> i64 {
+  let fp_u64: u64 = u64(fn_ptr)
+  geis fp_u64 != 0u64
+  let len: i64 = r6_get64(r, 1u64)
+  let mut cap: i64 = r6_get64(r, 2u64)
+  let mut heap_h: Handle = Handle(u64(r6_get64(r, 4u64)))
+  if len >= cap {
+    cap = cap * 2i64
+    heap_h = r6_realloc(heap_h, u64(cap) * 32u64)
+    r6_set64(r, 2u64, cap)
+    r6_set64(r, 4u64, i64(u64(heap_h)))
+  }
+  let seq_id: i64 = r6_get64(r, 3u64)
+  r6_set64(r, 3u64, seq_id + 1i64)
+
+  let base: u64 = u64(len * 4i64)
+  r6_set64(heap_h, base, fire_ms)
+  r6_set64(heap_h, base + 1u64, seq_id)
+  r6_set64(heap_h, base + 2u64, i64(fp_u64))
+  r6_set64(heap_h, base + 3u64, arg)
+  r6_set64(r, 1u64, len + 1i64)
+
+  // Sift up
+  let mut idx: i64 = len
+  while idx > 0i64 {
+    let parent: i64 = (idx - 1i64) / 2i64
+    if reactor_priv_less(heap_h, idx, parent) != 0i64 {
+      reactor_priv_swap(heap_h, idx, parent)
+      idx = parent
+    } else {
+      break
+    }
+  }
+  return seq_id
+}
+
+// Schedules fn_ptr(arg) to fire at (reactor_now(r) + delay_ms). Returns task seq_id >= 1.
+export fn reactor_schedule_after(r: Handle, delay_ms: i64, fn_ptr: fn(i64) -> i64, arg: i64) -> i64 {
+  geis delay_ms >= 0i64
+  let cur_now: i64 = r6_get64(r, 0u64)
+  return reactor_schedule_at(r, cur_now + delay_ms, fn_ptr, arg)
+}
+
+// Advances reactor clock to now_ms and fires all tasks with fire_ms <= now_ms
+// in strict (fire_ms, seq_id) order. Safe for callbacks that schedule new tasks.
+// Returns the number of tasks fired in this tick.
+export fn reactor_tick(r: Handle, now_ms: i64) -> i64 {
+  let prev_now: i64 = r6_get64(r, 0u64)
+  if now_ms > prev_now {
+    r6_set64(r, 0u64, now_ms)
+  }
+  let cur_now: i64 = r6_get64(r, 0u64)
+  let mut fired: i64 = 0i64
+  while true {
+    let len: i64 = r6_get64(r, 1u64)
+    if len <= 0i64 {
+      break
+    }
+    let heap_h: Handle = Handle(u64(r6_get64(r, 4u64)))
+    let fire_ms: i64 = r6_get64(heap_h, 0u64)
+    if fire_ms > cur_now {
+      break
+    }
+    let fp_u64: u64 = u64(r6_get64(heap_h, 2u64))
+    let arg: i64 = r6_get64(heap_h, 3u64)
+
+    // Pop min before invoking callback so re-entrant scheduling stays valid
+    let new_len: i64 = len - 1i64
+    r6_set64(r, 1u64, new_len)
+    if new_len > 0i64 {
+      let last_b: u64 = u64(new_len * 4i64)
+      r6_set64(heap_h, 0u64, r6_get64(heap_h, last_b))
+      r6_set64(heap_h, 1u64, r6_get64(heap_h, last_b + 1u64))
+      r6_set64(heap_h, 2u64, r6_get64(heap_h, last_b + 2u64))
+      r6_set64(heap_h, 3u64, r6_get64(heap_h, last_b + 3u64))
+      // Sift down
+      let mut idx: i64 = 0i64
+      while true {
+        let left: i64 = idx * 2i64 + 1i64
+        if left >= new_len { break }
+        let right: i64 = left + 1i64
+        let mut best: i64 = left
+        if right < new_len && reactor_priv_less(heap_h, right, left) != 0i64 {
+          best = right
+        }
+        if reactor_priv_less(heap_h, best, idx) != 0i64 {
+          reactor_priv_swap(heap_h, idx, best)
+          idx = best
+        } else {
+          break
+        }
+      }
+    }
+
+    let f: fn(i64) -> i64 = fp_u64
+    let _res: i64 = f(arg)
+    fired = fired + 1i64
+    r6_set64(r, 5u64, r6_get64(r, 5u64) + 1i64)
+  }
+  return fired
+}
+
+// ============================================================================
+// 2. CancelToken (Thread-Safe Atomic Cooperative Cancellation)
+// ============================================================================
+
+export fn cancel_new() -> Handle {
+  return r6_atomic_new(0i64)
+}
+
+export fn cancel(tok: Handle) -> i64 {
+  r6_atomic_store(tok, 1i64)
+  return 1i64
+}
+
+export fn cancel_is_cancelled(tok: Handle) -> i64 {
+  return if r6_atomic_load(tok) != 0i64 { 1i64 } else { 0i64 }
+}
+
+export fn cancel_free(tok: Handle) -> i64 {
+  return r6_atomic_free(tok)
+}
+
+// ============================================================================
+// 3. RateLimiter (Exact Integer Milli-Token Bucket, Zero Float Drift)
+// ============================================================================
+// Layout (32 bytes = 4 x i64):
+//   [0] cap_milli      (cap * 1000)
+//   [1] refill_per_sec (tokens/sec == milli-tokens/ms)
+//   [2] tokens_milli   (current available milli-tokens in 0..cap_milli)
+//   [3] last_ms        (last observed timestamp in ms, -1 before first call)
+
+export fn limiter_new(cap: i64, refill_per_sec: i64) -> Handle {
+  geis cap >= 1i64 && refill_per_sec >= 0i64
+  let cap_milli: i64 = cap * 1000i64
+  let lim: Handle = r6_alloc(32u64)
+  r6_set64(lim, 0u64, cap_milli)
+  r6_set64(lim, 1u64, refill_per_sec)
+  r6_set64(lim, 2u64, cap_milli)
+  r6_set64(lim, 3u64, -1i64)
+  return lim
+}
+
+export fn limiter_free(lim: Handle) -> i64 {
+  return r6_free(lim)
+}
+
+export fn limiter_tokens(lim: Handle) -> i64 {
+  return r6_get64(lim, 2u64) / 1000i64
+}
+
+// Attempts to consume `cost` tokens at timestamp `now_ms`.
+// Returns 1 if acquired, 0 if rate-limited.
+export fn limiter_try_acquire(lim: Handle, now_ms: i64, cost: i64) -> i64 {
+  geis cost >= 0i64
+  let cap_milli: i64 = r6_get64(lim, 0u64)
+  let refill: i64 = r6_get64(lim, 1u64)
+  let mut tokens_milli: i64 = r6_get64(lim, 2u64)
+  let last_ms: i64 = r6_get64(lim, 3u64)
+
+  if last_ms < 0i64 {
+    r6_set64(lim, 3u64, now_ms)
+  } else if now_ms > last_ms {
+    let delta_ms: i64 = now_ms - last_ms
+    r6_set64(lim, 3u64, now_ms)
+    let missing: i64 = cap_milli - tokens_milli
+    if refill > 0i64 && missing > 0i64 {
+      let need_ms: i64 = (missing + refill - 1i64) / refill
+      if delta_ms >= need_ms {
+        tokens_milli = cap_milli
+      } else {
+        tokens_milli = tokens_milli + delta_ms * refill
+      }
+    }
+  }
+
+  let cost_milli: i64 = cost * 1000i64
+  if tokens_milli >= cost_milli {
+    r6_set64(lim, 2u64, tokens_milli - cost_milli)
+    return 1i64
+  }
+  r6_set64(lim, 2u64, tokens_milli)
+  return 0i64
+}
+
+// ============================================================================
+// 4. CircuitBreaker (0 = Closed, 1 = Open, 2 = HalfOpen)
+// ============================================================================
+// Layout (48 bytes = 6 x i64):
+//   [0] state              (0=Closed, 1=Open, 2=HalfOpen)
+//   [1] fail_thresh        (consecutive failures to trip Open, >= 1)
+//   [2] reset_ms           (cooldown in ms before transitioning Open -> HalfOpen)
+//   [3] fail_count         (current consecutive failure count)
+//   [4] opened_at_ms       (timestamp when circuit transitioned to Open)
+//   [5] half_open_in_flight (0 or 1: allows single probe in HalfOpen)
+
+export fn cb_new(fail_thresh: i64, reset_ms: i64) -> Handle {
+  geis fail_thresh >= 1i64 && reset_ms >= 0i64
+  let cb: Handle = r6_alloc(48u64)
+  r6_set64(cb, 0u64, 0i64)
+  r6_set64(cb, 1u64, fail_thresh)
+  r6_set64(cb, 2u64, reset_ms)
+  r6_set64(cb, 3u64, 0i64)
+  r6_set64(cb, 4u64, 0i64)
+  r6_set64(cb, 5u64, 0i64)
+  return cb
+}
+
+export fn cb_free(cb: Handle) -> i64 {
+  return r6_free(cb)
+}
+
+// Returns current state: 0=Closed, 1=Open, 2=HalfOpen.
+export fn cb_state(cb: Handle) -> i64 {
+  return r6_get64(cb, 0u64)
+}
+
+// Returns 1 if a request is allowed at timestamp now_ms, 0 if rejected.
+// Transitions Open -> HalfOpen once reset_ms has elapsed and allows 1 probe request.
+export fn cb_allow(cb: Handle, now_ms: i64) -> i64 {
+  let st: i64 = r6_get64(cb, 0u64)
+  if st == 0i64 {
+    return 1i64
+  }
+  if st == 1i64 {
+    let reset_ms: i64 = r6_get64(cb, 2u64)
+    let opened_at: i64 = r6_get64(cb, 4u64)
+    if now_ms - opened_at >= reset_ms {
+      r6_set64(cb, 0u64, 2i64)
+      r6_set64(cb, 5u64, 1i64)
+      return 1i64
+    }
+    return 0i64
+  }
+  // HalfOpen: allow only if no probe is already in flight
+  if r6_get64(cb, 5u64) == 0i64 {
+    r6_set64(cb, 5u64, 1i64)
+    return 1i64
+  }
+  return 0i64
+}
+
+// Records a successful call: resets circuit to Closed (0) with 0 failures.
+export fn cb_record_ok(cb: Handle) -> i64 {
+  r6_set64(cb, 0u64, 0i64)
+  r6_set64(cb, 3u64, 0i64)
+  r6_set64(cb, 5u64, 0i64)
+  return 0i64
+}
+
+// Records a failed call at timestamp now_ms; returns the resulting state (0/1/2).
+export fn cb_record_err(cb: Handle, now_ms: i64) -> i64 {
+  let st: i64 = r6_get64(cb, 0u64)
+  if st == 2i64 {
+    // HalfOpen probe failed -> immediately re-open
+    r6_set64(cb, 0u64, 1i64)
+    r6_set64(cb, 4u64, now_ms)
+    r6_set64(cb, 5u64, 0i64)
+    return 1i64
+  }
+  let fails: i64 = r6_get64(cb, 3u64) + 1i64
+  r6_set64(cb, 3u64, fails)
+  let thresh: i64 = r6_get64(cb, 1u64)
+  if fails >= thresh {
+    r6_set64(cb, 0u64, 1i64)
+    r6_set64(cb, 4u64, now_ms)
+    r6_set64(cb, 5u64, 0i64)
+    return 1i64
+  }
+  return st
+}

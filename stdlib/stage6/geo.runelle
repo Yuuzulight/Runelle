@@ -1,0 +1,395 @@
+// Runelle Stage-6d Standard Library: 2D Computational Geometry & Geodesic Distance
+module s6_geo
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+export struct GeoPt { x: f64, y: f64 }
+
+const GEO_PI: f64 = 3.14159265358979323846
+const GEO_TWO_PI: f64 = 6.28318530717958647692
+const GEO_HALF_PI: f64 = 1.57079632679489661923
+const GEO_DEG_TO_RAD: f64 = 0.01745329251994329577
+const GEO_EARTH_KM: f64 = 6371.0
+const GEO_EPS: f64 = 1.0e-12
+
+fn _s6geo_abs(x: f64) -> f64 {
+  if x < 0.0 {
+    return -x
+  }
+  return x
+}
+
+fn _s6geo_min(a: f64, b: f64) -> f64 {
+  if a < b { return a }
+  return b
+}
+
+fn _s6geo_max(a: f64, b: f64) -> f64 {
+  if a > b { return a }
+  return b
+}
+
+// High-precision pure-f64 sin(x) via range reduction + 9-term odd Taylor polynomial (< 1e-13 error).
+fn _s6geo_sin(x: f64) -> f64 {
+  let k: i64 = i64_from_f64(x / GEO_TWO_PI)
+  let mut r: f64 = x - f64(k) * GEO_TWO_PI
+  while r > GEO_PI { r = r - GEO_TWO_PI }
+  while r < -GEO_PI { r = r + GEO_TWO_PI }
+  if r > GEO_HALF_PI {
+    r = GEO_PI - r
+  } else if r < -GEO_HALF_PI {
+    r = -GEO_PI - r
+  }
+  let r2: f64 = r * r
+  let mut p: f64 = 1.0 / 355687428096000.0
+  p = (1.0 / 1307674368000.0) - r2 * p
+  p = (1.0 / 6227020800.0) - r2 * p
+  p = (1.0 / 39916800.0) - r2 * p
+  p = (1.0 / 362880.0) - r2 * p
+  p = (1.0 / 5040.0) - r2 * p
+  p = (1.0 / 120.0) - r2 * p
+  p = (1.0 / 6.0) - r2 * p
+  return r * (1.0 - r2 * p)
+}
+
+fn _s6geo_cos(x: f64) -> f64 {
+  return _s6geo_sin(x + GEO_HALF_PI)
+}
+
+// atan(u) for u >= 0, u <= 1 via two half-angle reductions (s <= 0.1989) + 9-term series (< 1e-13 error).
+fn _s6geo_atan_unit(u: f64) -> f64 {
+  let t: f64 = u / (1.0 + sqrt(1.0 + u * u))
+  let s: f64 = t / (1.0 + sqrt(1.0 + t * t))
+  let s2: f64 = s * s
+  let mut p: f64 = 1.0 / 17.0
+  p = (1.0 / 15.0) - s2 * p
+  p = (1.0 / 13.0) - s2 * p
+  p = (1.0 / 11.0) - s2 * p
+  p = (1.0 / 9.0) - s2 * p
+  p = (1.0 / 7.0) - s2 * p
+  p = (1.0 / 5.0) - s2 * p
+  p = (1.0 / 3.0) - s2 * p
+  return 4.0 * s * (1.0 - s2 * p)
+}
+
+fn _s6geo_atan(x: f64) -> f64 {
+  let neg: i64 = if x < 0.0 { 1i64 } else { 0i64 }
+  let ax: f64 = if neg != 0i64 { -x } else { x }
+  let res: f64 = if ax > 1.0 {
+    GEO_HALF_PI - _s6geo_atan_unit(1.0 / ax)
+  } else {
+    _s6geo_atan_unit(ax)
+  }
+  if neg != 0i64 {
+    return -res
+  }
+  return res
+}
+
+fn _s6geo_atan2(y: f64, x: f64) -> f64 {
+  if x > 0.0 {
+    return _s6geo_atan(y / x)
+  }
+  if x < 0.0 {
+    if y >= 0.0 {
+      return _s6geo_atan(y / x) + GEO_PI
+    }
+    return _s6geo_atan(y / x) - GEO_PI
+  }
+  if y > 0.0 {
+    return GEO_HALF_PI
+  }
+  if y < 0.0 {
+    return -GEO_HALF_PI
+  }
+  return 0.0
+}
+
+export fn geo_pt(x: f64, y: f64) -> GeoPt {
+  return GeoPt { x: x, y: y }
+}
+
+export fn geo_cross(o: GeoPt, a: GeoPt, b: GeoPt) -> f64 {
+  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+}
+
+export fn geo_dist_2d(a: GeoPt, b: GeoPt) -> f64 {
+  let dx: f64 = a.x - b.x
+  let dy: f64 = a.y - b.y
+  return sqrt(dx * dx + dy * dy)
+}
+
+fn _s6geo_on_seg(p: GeoPt, a: GeoPt, b: GeoPt) -> i64 {
+  let c: f64 = geo_cross(a, b, p)
+  if _s6geo_abs(c) > GEO_EPS {
+    return 0i64
+  }
+  if p.x >= _s6geo_min(a.x, b.x) - GEO_EPS && p.x <= _s6geo_max(a.x, b.x) + GEO_EPS &&
+     p.y >= _s6geo_min(a.y, b.y) - GEO_EPS && p.y <= _s6geo_max(a.y, b.y) + GEO_EPS {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn _s6geo_orient(a: GeoPt, b: GeoPt, c: GeoPt) -> i64 {
+  let v: f64 = geo_cross(a, b, c)
+  if v > GEO_EPS { return 1i64 }
+  if v < -GEO_EPS { return -1i64 }
+  return 0i64
+}
+
+// Closed segment intersection test for [a1, a2] and [b1, b2] (returns 1 if intersecting, 0 otherwise).
+export fn geo_segments_intersect(a1: GeoPt, a2: GeoPt, b1: GeoPt, b2: GeoPt) -> i64 {
+  let o1: i64 = _s6geo_orient(a1, a2, b1)
+  let o2: i64 = _s6geo_orient(a1, a2, b2)
+  let o3: i64 = _s6geo_orient(b1, b2, a1)
+  let o4: i64 = _s6geo_orient(b1, b2, a2)
+  if o1 != o2 && o3 != o4 {
+    return 1i64
+  }
+  if o1 == 0i64 && _s6geo_on_seg(b1, a1, a2) != 0i64 { return 1i64 }
+  if o2 == 0i64 && _s6geo_on_seg(b2, a1, a2) != 0i64 { return 1i64 }
+  if o3 == 0i64 && _s6geo_on_seg(a1, b1, b2) != 0i64 { return 1i64 }
+  if o4 == 0i64 && _s6geo_on_seg(a2, b1, b2) != 0i64 { return 1i64 }
+  return 0i64
+}
+
+// Signed shoelace area of a polygon stored as `n` interleaved (x, y) f64 pairs.
+export fn geo_polygon_signed_area(pts: Handle, n: i64) -> f64 {
+  geis n >= 0i64
+  if n < 3i64 {
+    return 0.0
+  }
+  geis r6_len(pts) >= u64(n) * 16u64
+  let mut sum: f64 = 0.0
+  tether pts as p, bytes {
+    let cap: u64 = bytes / 8u64
+    let mut i: i64 = 0i64
+    while i < n {
+      let j: i64 = if i + 1i64 < n { i + 1i64 } else { 0i64 }
+      let xi: f64 = ptr_getf64(p, u64(i * 2i64), cap)
+      let yi: f64 = ptr_getf64(p, u64(i * 2i64 + 1i64), cap)
+      let xj: f64 = ptr_getf64(p, u64(j * 2i64), cap)
+      let yj: f64 = ptr_getf64(p, u64(j * 2i64 + 1i64), cap)
+      sum = sum + (xi * yj - xj * yi)
+      i = i + 1i64
+    }
+  }
+  return sum * 0.5
+}
+
+export fn geo_polygon_area(pts: Handle, n: i64) -> f64 {
+  return _s6geo_abs(geo_polygon_signed_area(pts, n))
+}
+
+// Point-in-polygon (ray-casting + inclusive boundary check). Returns 1 if inside/on-edge, 0 if outside.
+export fn geo_point_in_polygon(px: f64, py: f64, poly: Handle, n: i64) -> i64 {
+  geis n >= 0i64
+  if n < 3i64 {
+    return 0i64
+  }
+  geis r6_len(poly) >= u64(n) * 16u64
+  let q: GeoPt = GeoPt { x: px, y: py }
+  let mut inside: i64 = 0i64
+  tether poly as p, bytes {
+    let cap: u64 = bytes / 8u64
+    let mut i: i64 = 0i64
+    let mut j: i64 = n - 1i64
+    while i < n {
+      let xi: f64 = ptr_getf64(p, u64(i * 2i64), cap)
+      let yi: f64 = ptr_getf64(p, u64(i * 2i64 + 1i64), cap)
+      let xj: f64 = ptr_getf64(p, u64(j * 2i64), cap)
+      let yj: f64 = ptr_getf64(p, u64(j * 2i64 + 1i64), cap)
+      if _s6geo_on_seg(q, GeoPt { x: xi, y: yi }, GeoPt { x: xj, y: yj }) != 0i64 {
+        return 1i64
+      }
+      let cond_i: i64 = if yi > py { 1i64 } else { 0i64 }
+      let cond_j: i64 = if yj > py { 1i64 } else { 0i64 }
+      if cond_i != cond_j {
+        let x_int: f64 = xj + (py - yj) * (xi - xj) / (yi - yj)
+        if px < x_int {
+          inside = 1i64 - inside
+        }
+      }
+      j = i
+      i = i + 1i64
+    }
+  }
+  return inside
+}
+
+// Lexicographic (x, y) comparison of point index a vs b in `pts`.
+fn _s6geo_pt_gt(pp: u64, cap_p: u64, a: i64, b: i64) -> i64 {
+  let ax: f64 = ptr_getf64(pp, u64(a * 2i64), cap_p)
+  let bx: f64 = ptr_getf64(pp, u64(b * 2i64), cap_p)
+  if ax > bx { return 1i64 }
+  if ax < bx { return 0i64 }
+  let ay: f64 = ptr_getf64(pp, u64(a * 2i64 + 1i64), cap_p)
+  let by: f64 = ptr_getf64(pp, u64(b * 2i64 + 1i64), cap_p)
+  if ay > by { return 1i64 }
+  return 0i64
+}
+
+fn _s6geo_idx_sift(pi: u64, cap_i: u64, pp: u64, cap_p: u64, count: i64, root: i64) -> i64 {
+  let mut i: i64 = root
+  let val: i64 = ptr_get64(pi, u64(i), cap_i)
+  while 1i64 == 1i64 {
+    let left: i64 = i * 2i64 + 1i64
+    if left >= count { break }
+    let mut best: i64 = left
+    let mut best_v: i64 = ptr_get64(pi, u64(left), cap_i)
+    let right: i64 = left + 1i64
+    if right < count {
+      let rv: i64 = ptr_get64(pi, u64(right), cap_i)
+      if _s6geo_pt_gt(pp, cap_p, rv, best_v) != 0i64 {
+        best = right
+        best_v = rv
+      }
+    }
+    if _s6geo_pt_gt(pp, cap_p, best_v, val) == 0i64 { break }
+    ptr_set64(pi, u64(i), cap_i, best_v)
+    i = best
+  }
+  ptr_set64(pi, u64(i), cap_i, val)
+  return 0i64
+}
+
+fn _s6geo_cross_idx(pp: u64, cap_p: u64, oi: i64, ai: i64, bi: i64) -> f64 {
+  let ox: f64 = ptr_getf64(pp, u64(oi * 2i64), cap_p)
+  let oy: f64 = ptr_getf64(pp, u64(oi * 2i64 + 1i64), cap_p)
+  let ax: f64 = ptr_getf64(pp, u64(ai * 2i64), cap_p)
+  let ay: f64 = ptr_getf64(pp, u64(ai * 2i64 + 1i64), cap_p)
+  let bx: f64 = ptr_getf64(pp, u64(bi * 2i64), cap_p)
+  let by: f64 = ptr_getf64(pp, u64(bi * 2i64 + 1i64), cap_p)
+  return (ax - ox) * (by - oy) - (ay - oy) * (bx - ox)
+}
+
+// Andrew's monotone chain 2D convex hull.
+// Input: `pts` Handle with `n` interleaved (x, y) f64 pairs.
+// Output: new Handle with `h` CCW hull vertices (h = r6_len(out) / 16u64).
+export fn geo_convex_hull(pts: Handle, n: i64) -> Handle {
+  geis n >= 0i64
+  if n == 0i64 {
+    return r6_alloc(0u64)
+  }
+  geis r6_len(pts) >= u64(n) * 16u64
+  let idx: Handle = r6_alloc(u64(n) * 8u64)
+  let stk: Handle = r6_alloc(u64(n + 2i64) * 2u64 * 8u64)
+  let mut hlen: i64 = 0i64
+  tether pts as pp, bp {
+    tether idx as pi, bi {
+      tether stk as ps, bs {
+        let cap_p: u64 = bp / 8u64
+        let cap_i: u64 = bi / 8u64
+        let cap_s: u64 = bs / 8u64
+        let mut i: i64 = 0i64
+        while i < n {
+          ptr_set64(pi, u64(i), cap_i, i)
+          i = i + 1i64
+        }
+        // Heapsort indices lexicographically by (x, y) in O(n log n) worst case.
+        let mut s: i64 = n / 2i64 - 1i64
+        while s >= 0i64 {
+          _s6geo_idx_sift(pi, cap_i, pp, cap_p, n, s)
+          s = s - 1i64
+        }
+        let mut end: i64 = n - 1i64
+        while end > 0i64 {
+          let top: i64 = ptr_get64(pi, 0u64, cap_i)
+          let last: i64 = ptr_get64(pi, u64(end), cap_i)
+          ptr_set64(pi, u64(end), cap_i, top)
+          ptr_set64(pi, 0u64, cap_i, last)
+          _s6geo_idx_sift(pi, cap_i, pp, cap_p, end, 0i64)
+          end = end - 1i64
+        }
+        // Deduplicate identical points.
+        let mut uniq: i64 = 1i64
+        i = 1i64
+        while i < n {
+          let prev_id: i64 = ptr_get64(pi, u64(uniq - 1i64), cap_i)
+          let cur_id: i64 = ptr_get64(pi, u64(i), cap_i)
+          let dx: f64 = _s6geo_abs(ptr_getf64(pp, u64(cur_id * 2i64), cap_p) - ptr_getf64(pp, u64(prev_id * 2i64), cap_p))
+          let dy: f64 = _s6geo_abs(ptr_getf64(pp, u64(cur_id * 2i64 + 1i64), cap_p) - ptr_getf64(pp, u64(prev_id * 2i64 + 1i64), cap_p))
+          if dx > GEO_EPS || dy > GEO_EPS {
+            ptr_set64(pi, u64(uniq), cap_i, cur_id)
+            uniq = uniq + 1i64
+          }
+          i = i + 1i64
+        }
+        if uniq <= 2i64 {
+          i = 0i64
+          while i < uniq {
+            ptr_set64(ps, u64(i), cap_s, ptr_get64(pi, u64(i), cap_i))
+            i = i + 1i64
+          }
+          hlen = uniq
+        } else {
+          // Lower hull
+          let mut k: i64 = 0i64
+          i = 0i64
+          while i < uniq {
+            let cid: i64 = ptr_get64(pi, u64(i), cap_i)
+            while k >= 2i64 && _s6geo_cross_idx(pp, cap_p, ptr_get64(ps, u64(k - 2i64), cap_s), ptr_get64(ps, u64(k - 1i64), cap_s), cid) <= GEO_EPS {
+              k = k - 1i64
+            }
+            ptr_set64(ps, u64(k), cap_s, cid)
+            k = k + 1i64
+            i = i + 1i64
+          }
+          // Upper hull
+          let lower_len: i64 = k
+          i = uniq - 2i64
+          while i >= 0i64 {
+            let cid: i64 = ptr_get64(pi, u64(i), cap_i)
+            while k > lower_len && _s6geo_cross_idx(pp, cap_p, ptr_get64(ps, u64(k - 2i64), cap_s), ptr_get64(ps, u64(k - 1i64), cap_s), cid) <= GEO_EPS {
+              k = k - 1i64
+            }
+            ptr_set64(ps, u64(k), cap_s, cid)
+            k = k + 1i64
+            i = i - 1i64
+          }
+          hlen = k - 1i64
+        }
+      }
+    }
+  }
+  let out: Handle = r6_alloc(u64(hlen) * 16u64)
+  if hlen > 0i64 {
+    tether pts as pp, bp {
+      tether stk as ps, bs {
+        tether out as po, bo {
+          let cap_p: u64 = bp / 8u64
+          let cap_s: u64 = bs / 8u64
+          let cap_o: u64 = bo / 8u64
+          let mut i: i64 = 0i64
+          while i < hlen {
+            let cid: i64 = ptr_get64(ps, u64(i), cap_s)
+            ptr_setf64(po, u64(i * 2i64), cap_o, ptr_getf64(pp, u64(cid * 2i64), cap_p))
+            ptr_setf64(po, u64(i * 2i64 + 1i64), cap_o, ptr_getf64(pp, u64(cid * 2i64 + 1i64), cap_p))
+            i = i + 1i64
+          }
+        }
+      }
+    }
+  }
+  r6_free(stk)
+  r6_free(idx)
+  return out
+}
+
+// Haversine great-circle distance in kilometers (WGS84 mean radius R = 6371.0 km).
+export fn geo_haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+  let dlat: f64 = (lat2 - lat1) * GEO_DEG_TO_RAD
+  let dlon: f64 = (lon2 - lon1) * GEO_DEG_TO_RAD
+  let rlat1: f64 = lat1 * GEO_DEG_TO_RAD
+  let rlat2: f64 = lat2 * GEO_DEG_TO_RAD
+  let s1: f64 = _s6geo_sin(dlat * 0.5)
+  let s2: f64 = _s6geo_sin(dlon * 0.5)
+  let mut a: f64 = s1 * s1 + _s6geo_cos(rlat1) * _s6geo_cos(rlat2) * s2 * s2
+  if a < 0.0 { a = 0.0 }
+  if a > 1.0 { a = 1.0 }
+  let c: f64 = 2.0 * _s6geo_atan2(sqrt(a), sqrt(1.0 - a))
+  return GEO_EARTH_KM * c
+}

@@ -3,6 +3,8 @@
 const {
   KEYWORD_DOCS,
   BUILTIN_DOCS,
+  STAGE6_INTRINSIC_DOCS,
+  STAGE6_RUNTIME_DOCS,
   TYPE_DOCS,
 } = require('./stdlib-catalog');
 const {
@@ -10,6 +12,7 @@ const {
   COLLECTION_METHODS,
   findEnclosingScope,
   inferReceiverType,
+  stripGenericArgs,
 } = require('./analyzer');
 
 const CompletionItemKind = Object.freeze({
@@ -36,16 +39,18 @@ const HOST_OP_BY_TYPE = Object.freeze({
 });
 
 const SPELL_PRIORITY_KEYWORDS = [
-  'art', 'form', 'element', 'aspect', 'rune', 'bind', 'mut', 'set', 'grant', 'access', 'geis',
+  'spell', 'art', 'form', 'element', 'aspect', 'foundation', 'channel', 'anchor', 'as',
+  'rune', 'bind', 'mut', 'set', 'grant', 'manifest', 'access', 'geis', 'ward',
   'generate', 'invoke', 'ensures', 'release', 'export', 'extern', 'incantation', 'return', 'if',
-  'else', 'while', 'break', 'continue', 'match', 'repeat', 'ward', 'weave', 'trait', 'collection',
+  'else', 'while', 'break', 'continue', 'match', 'repeat', 'weave', 'trait', 'collection',
   'for', 'authority', 'true', 'false', 'result',
 ];
 
 const STANDARD_PRIORITY_KEYWORDS = [
-  'fn', 'struct', 'enum', 'const', 'let', 'mut', 'set', 'export', 'extern', 'kernel', 'import', 'impl',
-  'trait', 'requires', 'ensures', 'geis', 'collection', 'return', 'if',
-  'else', 'while', 'break', 'continue', 'match', 'repeat', 'for', 'drop', 'true', 'false', 'result',
+  'fn', 'struct', 'enum', 'service', 'provide', 'tether', 'as', 'const', 'let', 'mut', 'set',
+  'export', 'pub', 'extern', 'kernel', 'import', 'impl', 'trait', 'requires', 'ensures', 'geis',
+  'collection', 'return', 'if', 'else', 'while', 'break', 'continue', 'match', 'repeat',
+  'for', 'drop', 'true', 'false', 'result',
 ];
 
 const EFFECT_PRAGMAS = Object.freeze([
@@ -66,7 +71,7 @@ const EFFECT_FAULTS = Object.freeze([
 ]);
 
 const HEADER_KEYWORDS = [
-  'program', 'system', 'module', 'domain', 'job',
+  'program', 'system', 'spell', 'module', 'domain', 'job',
 ];
 
 function mdDoc(value) {
@@ -243,6 +248,61 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     return { isIncomplete: false, items: filterByPrefix(items, prefix) };
   }
 
+  // 2b. Path member completion: `Enum::`, `Service::`, `Struct::`
+  const pathMatch = /([A-Za-z_]\w*)::([A-Za-z_]\w*)?$/.exec(lineBefore);
+  if (pathMatch) {
+    const qual = pathMatch[1];
+    const prefix = pathMatch[2] || '';
+    const items = [];
+    const seen = new Set();
+
+    const en = analysis.enumsByName.get(qual);
+    if (en) {
+      for (const v of en.variants) {
+        seen.add(v.name);
+        items.push({
+          label: v.name,
+          kind: CompletionItemKind.EnumMember,
+          detail: v.payloadType ? `${en.name}::${v.name}(${v.payloadType})` : `${en.name}::${v.name}`,
+          sortText: '0_' + v.name,
+        });
+      }
+    }
+
+    const svc = analysis.servicesByName?.get(qual);
+    if (svc) {
+      for (const m of svc.methods || []) {
+        if (seen.has(m.name)) continue;
+        seen.add(m.name);
+        items.push({
+          label: m.name,
+          kind: CompletionItemKind.Method,
+          detail: m.signature,
+          documentation: mdDoc(`\`\`\`runelle\n${m.signature}\n\`\`\`\n\nOperation of lexical ${svc.keyword} \`${svc.name}\`.`),
+          sortText: '0_' + m.name,
+        });
+      }
+    }
+
+    for (const imp of analysis.impls || []) {
+      if (imp.targetType === qual) {
+        for (const m of imp.methods || []) {
+          if (seen.has(m.name)) continue;
+          seen.add(m.name);
+          items.push({
+            label: m.name,
+            kind: CompletionItemKind.Method,
+            detail: m.signature,
+            documentation: mdDoc(`\`\`\`runelle\n${m.signature}\n\`\`\``),
+            sortText: '0_' + m.name,
+          });
+        }
+      }
+    }
+
+    return { isIncomplete: false, items: filterByPrefix(items, prefix) };
+  }
+
   // 3. Dot member completion: `hero.` or `wand.core.` or `Kind.` or `items.`
   const dotMatch = /\.([A-Za-z_]\w*)?$/.exec(lineBefore);
   if (dotMatch) {
@@ -252,10 +312,12 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     const dotOffset = lineStart + dotChar;
     const dotIdx = findDotTokenBeforeOffset(analysis.codeTokens, dotOffset);
     const scope = findEnclosingScope(analysis, position);
-    const recvType = dotIdx >= 0 ? inferReceiverType(analysis, analysis.codeTokens, dotIdx, scope) : null;
+    const recvTypeRaw = dotIdx >= 0 ? inferReceiverType(analysis, analysis.codeTokens, dotIdx, scope) : null;
+    const recvType = recvTypeRaw && !recvTypeRaw.includes(':') ? stripGenericArgs(recvTypeRaw) : recvTypeRaw;
 
     if (recvType) {
       const items = [];
+      const seen = new Set();
       if (recvType.startsWith('enum:')) {
         const en = analysis.enumsByName.get(recvType.slice(5));
         if (en) {
@@ -288,6 +350,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
       const st = analysis.structsByName.get(recvType);
       if (st) {
         for (const f of st.fields) {
+          seen.add(f.name);
           items.push({
             label: f.name,
             kind: CompletionItemKind.Field,
@@ -295,6 +358,23 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
             documentation: mdDoc(`\`\`\`runelle\n${st.name}.${f.name}: ${f.type}\n\`\`\``),
             sortText: '0_' + f.name,
           });
+        }
+        for (const imp of analysis.impls || []) {
+          if (imp.targetType === recvType) {
+            for (const m of imp.methods || []) {
+              if (seen.has(m.name)) continue;
+              if (m.params.some(p => p.name === 'self')) {
+                seen.add(m.name);
+                items.push({
+                  label: m.name,
+                  kind: CompletionItemKind.Method,
+                  detail: m.signature,
+                  documentation: mdDoc(`\`\`\`runelle\n${m.signature}\n\`\`\``),
+                  sortText: '1_' + m.name,
+                });
+              }
+            }
+          }
         }
         return { isIncomplete: false, items: filterByPrefix(items, prefix) };
       }
@@ -329,16 +409,22 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     return { isIncomplete: false, items: [] };
   }
 
-  // 4. Type position after `:` or `->`
-  const typePosMatch = /(?::|->)\s*([A-Za-z_]\w*)?$/.exec(lineBefore);
+  // 4. Type position after `:` (not `::`) or `->`
+  const typePosMatch = /(?:(?<!:):(?!:)|->)\s*([A-Za-z_]\w*)?$/.exec(lineBefore);
   if (typePosMatch) {
     const prefix = typePosMatch[1] || '';
     const items = [];
+    const seenTypes = new Set();
+    const addType = item => {
+      if (seenTypes.has(item.label)) return;
+      seenTypes.add(item.label);
+      items.push(item);
+    };
     const scope = findEnclosingScope(analysis, position);
 
     if (scope?.genericParams?.length) {
       for (const gp of scope.genericParams) {
-        items.push({
+        addType({
           label: gp,
           kind: CompletionItemKind.TypeParameter,
           detail: `type parameter of ${scope.name}`,
@@ -346,7 +432,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
         });
       }
     } else if (scope?.genericParam) {
-      items.push({
+      addType({
         label: scope.genericParam,
         kind: CompletionItemKind.TypeParameter,
         detail: `type parameter of ${scope.name}`,
@@ -354,7 +440,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
       });
     }
     for (const st of analysis.structs) {
-      items.push({
+      addType({
         label: st.name,
         kind: CompletionItemKind.Struct,
         detail: st.signature,
@@ -362,7 +448,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
       });
     }
     for (const en of analysis.enums) {
-      items.push({
+      addType({
         label: en.name,
         kind: CompletionItemKind.Enum,
         detail: en.signature,
@@ -370,7 +456,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
       });
     }
     for (const col of analysis.collections) {
-      items.push({
+      addType({
         label: col.name,
         kind: CompletionItemKind.Class,
         detail: col.signature,
@@ -378,31 +464,44 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
       });
     }
     for (const tr of analysis.traits) {
-      items.push({
+      addType({
         label: tr.name,
         kind: CompletionItemKind.Interface,
         detail: tr.signature,
         sortText: '1_' + tr.name,
       });
     }
-    const coreTypes = ['Int', 'Bool'];
-    if (analysis.hasInput) coreTypes.push('Bytes');
-    if (analysis.hasStrings) coreTypes.push('String');
-    if (analysis.isStage4) coreTypes.push('Option', 'Result', 'Fn', 'i32', 'u32', 'f32', 'LaneI32', 'LaneF32');
-    if (analysis.unitKind === 'job') coreTypes.push('Owned', 'PrivateText', 'Result', 'Fault', 'Host');
+    const coreTypes = analysis.isStage6
+      ? ['i32', 'i64', 'u64', 'f32', 'f64', 'v2f64', 'v4f32', 'Bool', 'Handle', 'str', 'String', 'Fn', 'fn']
+      : ['Int', 'Bool'];
+    if (!analysis.isStage6) {
+      if (analysis.hasInput) coreTypes.push('Bytes');
+      if (analysis.hasStrings) coreTypes.push('String');
+      if (analysis.isStage4) coreTypes.push('Option', 'Result', 'Fn', 'i32', 'u32', 'f32', 'LaneI32', 'LaneF32');
+      if (analysis.unitKind === 'job') coreTypes.push('Owned', 'PrivateText', 'Result', 'Fault', 'Host');
+    }
     for (const t of coreTypes) {
-      items.push({
+      const isFnPtr = t === 'fn';
+      const detail = isFnPtr
+        ? 'fn(...) -> R function pointer type'
+        : t === 'Fn' && analysis.isStage6
+          ? 'Fn(...) -> R closure type'
+          : 'built-in type';
+      const docText = isFnPtr
+        ? (KEYWORD_DOCS.fn ? `${KEYWORD_DOCS.fn.summary}\n\n${KEYWORD_DOCS.fn.detail}` : undefined)
+        : TYPE_DOCS[t];
+      addType({
         label: t,
-        kind: CompletionItemKind.Class,
-        detail: 'built-in type',
-        documentation: TYPE_DOCS[t] ? mdDoc(TYPE_DOCS[t]) : undefined,
+        kind: isFnPtr ? CompletionItemKind.Keyword : CompletionItemKind.Class,
+        detail,
+        documentation: docText ? mdDoc(docText) : undefined,
         sortText: '1_' + t,
       });
     }
     return { isIncomplete: false, items: filterByPrefix(items, prefix) };
   }
 
-  // 5. General completion: in-scope symbols + dialect-prioritized keywords + builtins (+ stage4 exports)
+  // 5. General completion: in-scope symbols + dialect-prioritized keywords + builtins (+ stage6/stage4 exports)
   const prefixMatch = /([A-Za-z_]\w*)$/.exec(lineBefore);
   const prefix = prefixMatch ? prefixMatch[1] : '';
   const items = [];
@@ -427,7 +526,7 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     }
   }
 
-  // 5a. Enclosing scope parameters, locals, match bindings
+  // 5a. Enclosing scope parameters, locals, tether bindings, match bindings
   const scope = findEnclosingScope(analysis, position);
   if (scope) {
     if (scope.params) {
@@ -447,6 +546,16 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
           kind: CompletionItemKind.Variable,
           detail: `(${b.keyword}${b.mutable ? ' mut' : ''}) ${b.name}: ${b.type}`,
           sortText: '0_0_' + b.name,
+        });
+      }
+    }
+    if (scope.tetherBindings) {
+      for (const tb of scope.tetherBindings) {
+        add({
+          label: tb.name,
+          kind: CompletionItemKind.Variable,
+          detail: `(${tb.keyword} ${tb.role}) ${tb.name}: ${tb.type}`,
+          sortText: '0_0_' + tb.name,
         });
       }
     }
@@ -496,7 +605,15 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     });
   }
 
-  // 5e. Structs / forms, enums / elements / aspects, collections, traits
+  // 5e. Services / foundations, structs / forms, enums / elements / aspects, collections, traits
+  for (const svc of analysis.services || []) {
+    add({
+      label: svc.name,
+      kind: CompletionItemKind.Interface,
+      detail: svc.signature,
+      sortText: '0_3_' + svc.name,
+    });
+  }
   for (const st of analysis.structs) {
     add({
       label: st.name,
@@ -545,8 +662,31 @@ function provideCompletion(analysis, position, workspaceAnalyses, stdlibCatalog)
     });
   }
 
+  // 5f2. Stage-6 intrinsics (`ptr_*`, `v2f64_*`, `v4f32_*`, scalar casts) & `r6_*` runtime functions
+  const wantsStage6Intrinsics = analysis.isStage6 || /^(?:ptr_|v2f64|v4f32|r6_|f64_from|f32_from|i64_from)/.test(prefix);
+  if (wantsStage6Intrinsics) {
+    for (const [name, doc] of Object.entries(STAGE6_INTRINSIC_DOCS)) {
+      add({
+        label: name,
+        kind: CompletionItemKind.Function,
+        detail: doc.signature,
+        documentation: mdDoc(`\`\`\`runelle\n${doc.signature}\n\`\`\`\n\n${doc.summary}\n\n${doc.detail}`),
+        sortText: '1_s6i_' + name,
+      });
+    }
+    for (const [name, doc] of Object.entries(STAGE6_RUNTIME_DOCS)) {
+      add({
+        label: name,
+        kind: CompletionItemKind.Function,
+        detail: doc.signature,
+        documentation: mdDoc(`\`\`\`runelle\n${doc.signature}\n\`\`\`\n\n${doc.summary}\n\n${doc.detail}`),
+        sortText: '1_s6r_' + name,
+      });
+    }
+  }
+
   // 5g. Stage-4 stdlib exports (direct call convention without explicit `import`)
-  if (analysis.isStage4 && stdlibCatalog) {
+  if (analysis.isStage4 && !analysis.isStage6 && stdlibCatalog) {
     for (const mod of stdlibCatalog.values()) {
       if (mod.tier !== 'stage4') continue;
       const capTag = mod.capabilities?.length ? ` [${mod.capabilities.join(', ')}]` : '';

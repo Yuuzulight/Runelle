@@ -1,0 +1,487 @@
+// Runelle Stage-6d Standard Library: Arbitrary-Precision Unsigned BigInt
+// Pure Stage-6c Runelle (little-endian u32 limbs in a single vheap Handle, zero leaks)
+module s6_bigint
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+// Internal helpers (little-endian u32 limbs stored in pinned byte buffers)
+
+fn s6bi_load32(p: u64, nbytes: u64, idx: u64) -> u64 {
+  let off: u64 = idx * 4u64
+  let b0: u64 = u64(ptr_get8(p, off, nbytes)) & 255u64
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, nbytes)) & 255u64
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, nbytes)) & 255u64
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, nbytes)) & 255u64
+  return b0 | shl(b1, 8u64) | shl(b2, 16u64) | shl(b3, 24u64)
+}
+
+fn s6bi_store32(p: u64, nbytes: u64, idx: u64, v: u64) -> i64 {
+  let off: u64 = idx * 4u64
+  ptr_set8(p, off, nbytes, i64(v & 255u64))
+  ptr_set8(p, off + 1u64, nbytes, i64(shr(v, 8u64) & 255u64))
+  ptr_set8(p, off + 2u64, nbytes, i64(shr(v, 16u64) & 255u64))
+  ptr_set8(p, off + 3u64, nbytes, i64(shr(v, 24u64) & 255u64))
+  return 0i64
+}
+
+fn s6bi_hex_val(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return c - 48i64 }
+  if c >= 65i64 && c <= 70i64 { return c - 55i64 }
+  if c >= 97i64 && c <= 102i64 { return c - 87i64 }
+  return -1i64
+}
+
+fn s6bi_hex_char(v: u64) -> i64 {
+  if v < 10u64 { return 48i64 + i64(v) }
+  return 87i64 + i64(v)
+}
+
+fn s6bi_trim(h: Handle) -> Handle {
+  let nbytes: u64 = r6_len(h)
+  let mut nl: u64 = nbytes / 4u64
+  if nl == 0u64 {
+    return h
+  }
+  tether h as p, n {
+    while nl > 0u64 && s6bi_load32(p, n, nl - 1u64) == 0u64 {
+      nl = nl - 1u64
+    }
+  }
+  let target: u64 = nl * 4u64
+  if target != nbytes {
+    return r6_realloc(h, target)
+  }
+  return h
+}
+
+fn s6bi_clone(a: Handle) -> Handle {
+  let alen: u64 = r6_len(a)
+  let out: Handle = r6_alloc(alen)
+  if alen > 0u64 {
+    tether a as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < sn {
+          ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn s6bi_bit_len_ptr(p: u64, nbytes: u64, nlimbs: u64) -> u64 {
+  if nlimbs == 0u64 {
+    return 0u64
+  }
+  let mut top: u64 = s6bi_load32(p, nbytes, nlimbs - 1u64)
+  let mut bits: u64 = (nlimbs - 1u64) * 32u64
+  while top > 0u64 {
+    top = shr(top, 1u64)
+    bits = bits + 1u64
+  }
+  return bits
+}
+
+fn s6bi_get_bit_ptr(p: u64, nbytes: u64, bit_idx: u64) -> u64 {
+  let limb_idx: u64 = bit_idx / 32u64
+  let bit_off: u64 = bit_idx % 32u64
+  let limb: u64 = s6bi_load32(p, nbytes, limb_idx)
+  return shr(limb, bit_off) & 1u64
+}
+
+fn s6bi_cmp_raw(ap: u64, an: u64, al: u64, bp: u64, bn: u64, bl: u64) -> i64 {
+  let mut na: u64 = al
+  while na > 0u64 && s6bi_load32(ap, an, na - 1u64) == 0u64 {
+    na = na - 1u64
+  }
+  let mut nb: u64 = bl
+  while nb > 0u64 && s6bi_load32(bp, bn, nb - 1u64) == 0u64 {
+    nb = nb - 1u64
+  }
+  if na < nb { return -1i64 }
+  if na > nb { return 1i64 }
+  let mut i: u64 = na
+  while i > 0u64 {
+    i = i - 1u64
+    let va: u64 = s6bi_load32(ap, an, i)
+    let vb: u64 = s6bi_load32(bp, bn, i)
+    if va < vb { return -1i64 }
+    if va > vb { return 1i64 }
+  }
+  return 0i64
+}
+
+// Frees a BigInt handle.
+export fn big_free(a: Handle) -> i64 {
+  return r6_free(a)
+}
+
+// Creates a canonical unsigned BigInt from a 64-bit unsigned integer.
+export fn big_from_u64(v: u64) -> Handle {
+  if v == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let lo: u64 = v & 0xFFFFFFFFu64
+  let hi: u64 = shr(v, 32u64) & 0xFFFFFFFFu64
+  if hi == 0u64 {
+    let out: Handle = r6_alloc(4u64)
+    tether out as p, n {
+      s6bi_store32(p, n, 0u64, lo)
+    }
+    return out
+  }
+  let out: Handle = r6_alloc(8u64)
+  tether out as p, n {
+    s6bi_store32(p, n, 0u64, lo)
+    s6bi_store32(p, n, 1u64, hi)
+  }
+  return out
+}
+
+// Parses a hexadecimal string (optional `0x`/`0X` prefix) into a canonical unsigned BigInt.
+export fn big_from_hex(s: str) -> Handle {
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let mut start: u64 = 0u64
+  let mut valid: i64 = 1i64
+  let mut eff_len: u64 = 0u64
+
+  tether s as sp, sn {
+    if sn >= 2u64 && ptr_get8(sp, 0u64, sn) == 48i64 {
+      let c1: i64 = ptr_get8(sp, 1u64, sn)
+      if c1 == 120i64 || c1 == 88i64 {
+        start = 2u64
+      }
+    }
+    let mut k: u64 = start
+    while k < sn {
+      if s6bi_hex_val(ptr_get8(sp, k, sn)) < 0i64 {
+        valid = 0i64
+        break
+      }
+      k = k + 1u64
+    }
+    if valid != 0i64 {
+      while start < sn && ptr_get8(sp, start, sn) == 48i64 {
+        start = start + 1u64
+      }
+      eff_len = sn - start
+    }
+  }
+
+  if valid == 0i64 || eff_len == 0u64 {
+    return r6_alloc(0u64)
+  }
+
+  let nlimbs: u64 = (eff_len + 7u64) / 8u64
+  let out: Handle = r6_alloc(nlimbs * 4u64)
+  tether s as sp, sn {
+    tether out as dp, dn {
+      let mut li: u64 = 0u64
+      while li < nlimbs {
+        let mut limb: u64 = 0u64
+        let mut shift: u64 = 0u64
+        let mut d: u64 = 0u64
+        while d < 8u64 {
+          let rpos: u64 = li * 8u64 + d
+          if rpos >= eff_len {
+            break
+          }
+          let ch: i64 = ptr_get8(sp, sn - 1u64 - rpos, sn)
+          let hv: u64 = u64(s6bi_hex_val(ch))
+          limb = limb | shl(hv, shift)
+          shift = shift + 4u64
+          d = d + 1u64
+        }
+        s6bi_store32(dp, dn, li, limb)
+        li = li + 1u64
+      }
+    }
+  }
+  return s6bi_trim(out)
+}
+
+// Formats a canonical unsigned BigInt as minimal lowercase hexadecimal (returns `"0"` for zero).
+export fn big_to_hex(a: Handle) -> String {
+  let nbytes: u64 = r6_len(a)
+  let nlimbs: u64 = nbytes / 4u64
+  if nlimbs == 0u64 {
+    let z: Handle = r6_alloc(1u64)
+    tether z as zp, zn {
+      ptr_set8(zp, 0u64, zn, 48i64)
+    }
+    return z
+  }
+  let mut top_limb: u64 = 0u64
+  tether a as ap, an {
+    top_limb = s6bi_load32(ap, an, nlimbs - 1u64)
+  }
+  let mut top_digits: u64 = 1u64
+  let mut tmp: u64 = shr(top_limb, 4u64)
+  while tmp > 0u64 {
+    top_digits = top_digits + 1u64
+    tmp = shr(tmp, 4u64)
+  }
+  let total_chars: u64 = top_digits + (nlimbs - 1u64) * 8u64
+  let out: Handle = r6_alloc(total_chars)
+  tether a as ap, an {
+    tether out as dp, dn {
+      let mut wp: u64 = 0u64
+      let mut td: u64 = top_digits
+      while td > 0u64 {
+        td = td - 1u64
+        let nib: u64 = shr(top_limb, td * 4u64) & 15u64
+        ptr_set8(dp, wp, dn, s6bi_hex_char(nib))
+        wp = wp + 1u64
+      }
+      let mut li: u64 = nlimbs - 1u64
+      while li > 0u64 {
+        li = li - 1u64
+        let lv: u64 = s6bi_load32(ap, an, li)
+        let mut nib_i: u64 = 8u64
+        while nib_i > 0u64 {
+          nib_i = nib_i - 1u64
+          let nib: u64 = shr(lv, nib_i * 4u64) & 15u64
+          ptr_set8(dp, wp, dn, s6bi_hex_char(nib))
+          wp = wp + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+// Compares two unsigned BigInts: returns -1 if a < b, 0 if a == b, 1 if a > b.
+export fn big_cmp(a: Handle, b: Handle) -> i64 {
+  let na: u64 = r6_len(a) / 4u64
+  let nb: u64 = r6_len(b) / 4u64
+  if na < nb { return -1i64 }
+  if na > nb { return 1i64 }
+  if na == 0u64 { return 0i64 }
+  tether a as ap, an {
+    tether b as bp, bn {
+      let mut i: u64 = na
+      while i > 0u64 {
+        i = i - 1u64
+        let va: u64 = s6bi_load32(ap, an, i)
+        let vb: u64 = s6bi_load32(bp, bn, i)
+        if va < vb { return -1i64 }
+        if va > vb { return 1i64 }
+      }
+    }
+  }
+  return 0i64
+}
+
+// Returns a + b as a newly allocated unsigned BigInt.
+export fn big_add(a: Handle, b: Handle) -> Handle {
+  let na: u64 = r6_len(a) / 4u64
+  let nb: u64 = r6_len(b) / 4u64
+  if na == 0u64 { return s6bi_clone(b) }
+  if nb == 0u64 { return s6bi_clone(a) }
+  let max_n: u64 = if na >= nb { na } else { nb }
+  let out: Handle = r6_alloc((max_n + 1u64) * 4u64)
+  tether a as ap, an {
+    tether b as bp, bn {
+      tether out as dp, dn {
+        let mut carry: u64 = 0u64
+        let mut i: u64 = 0u64
+        while i < max_n {
+          let va: u64 = if i < na { s6bi_load32(ap, an, i) } else { 0u64 }
+          let vb: u64 = if i < nb { s6bi_load32(bp, bn, i) } else { 0u64 }
+          let sum: u64 = va + vb + carry
+          s6bi_store32(dp, dn, i, sum & 0xFFFFFFFFu64)
+          carry = shr(sum, 32u64)
+          i = i + 1u64
+        }
+        s6bi_store32(dp, dn, max_n, carry)
+      }
+    }
+  }
+  return s6bi_trim(out)
+}
+
+// Returns a - b as a newly allocated unsigned BigInt (traps exit 2 if a < b).
+export fn big_sub(a: Handle, b: Handle) -> Handle {
+  geis big_cmp(a, b) >= 0i64
+  let na: u64 = r6_len(a) / 4u64
+  let nb: u64 = r6_len(b) / 4u64
+  if na == 0u64 {
+    return r6_alloc(0u64)
+  }
+  if nb == 0u64 {
+    return s6bi_clone(a)
+  }
+  let out: Handle = r6_alloc(na * 4u64)
+  tether a as ap, an {
+    tether b as bp, bn {
+      tether out as dp, dn {
+        let mut borrow: u64 = 0u64
+        let mut i: u64 = 0u64
+        while i < na {
+          let va: u64 = s6bi_load32(ap, an, i)
+          let vb: u64 = if i < nb { s6bi_load32(bp, bn, i) } else { 0u64 }
+          let sub_v: u64 = vb + borrow
+          if va >= sub_v {
+            s6bi_store32(dp, dn, i, va - sub_v)
+            borrow = 0u64
+          } else {
+            s6bi_store32(dp, dn, i, (0x100000000u64 + va) - sub_v)
+            borrow = 1u64
+          }
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return s6bi_trim(out)
+}
+
+// Returns a * b as a newly allocated unsigned BigInt (exact schoolbook u32 -> u64).
+export fn big_mul(a: Handle, b: Handle) -> Handle {
+  let na: u64 = r6_len(a) / 4u64
+  let nb: u64 = r6_len(b) / 4u64
+  if na == 0u64 || nb == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let out: Handle = r6_alloc((na + nb) * 4u64)
+  tether a as ap, an {
+    tether b as bp, bn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < na {
+          let ai: u64 = s6bi_load32(ap, an, i)
+          let mut carry: u64 = 0u64
+          let mut j: u64 = 0u64
+          while j < nb {
+            let bj: u64 = s6bi_load32(bp, bn, j)
+            let cur: u64 = s6bi_load32(dp, dn, i + j)
+            let prod: u64 = ai * bj + cur + carry
+            s6bi_store32(dp, dn, i + j, prod & 0xFFFFFFFFu64)
+            carry = shr(prod, 32u64)
+            j = j + 1u64
+          }
+          let top_cur: u64 = s6bi_load32(dp, dn, i + nb)
+          s6bi_store32(dp, dn, i + nb, top_cur + carry)
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return s6bi_trim(out)
+}
+
+// Returns a mod m as a newly allocated unsigned BigInt (traps exit 2 if m == 0).
+export fn big_mod(a: Handle, m: Handle) -> Handle {
+  let nm: u64 = r6_len(m) / 4u64
+  geis nm > 0u64
+  let c: i64 = big_cmp(a, m)
+  if c < 0i64 {
+    return s6bi_clone(a)
+  }
+  if c == 0i64 {
+    return r6_alloc(0u64)
+  }
+  let na: u64 = r6_len(a) / 4u64
+  let rem_limbs: u64 = nm + 1u64
+  let rem: Handle = r6_alloc(rem_limbs * 4u64)
+  tether a as ap, an {
+    tether m as mp, mn {
+      tether rem as rp, rn {
+        let total_bits: u64 = s6bi_bit_len_ptr(ap, an, na)
+        let mut bi: u64 = total_bits
+        while bi > 0u64 {
+          bi = bi - 1u64
+          // rem = (rem << 1) | bit(a, bi)
+          let mut carry: u64 = s6bi_get_bit_ptr(ap, an, bi)
+          let mut k: u64 = 0u64
+          while k < rem_limbs {
+            let lv: u64 = s6bi_load32(rp, rn, k)
+            let next_c: u64 = shr(lv, 31u64) & 1u64
+            let shifted: u64 = (shl(lv, 1u64) & 0xFFFFFFFFu64) | carry
+            s6bi_store32(rp, rn, k, shifted)
+            carry = next_c
+            k = k + 1u64
+          }
+          // if rem >= m: rem -= m in place
+          if s6bi_cmp_raw(rp, rn, rem_limbs, mp, mn, nm) >= 0i64 {
+            let mut borrow: u64 = 0u64
+            let mut j: u64 = 0u64
+            while j < rem_limbs {
+              let rv: u64 = s6bi_load32(rp, rn, j)
+              let mv: u64 = if j < nm { s6bi_load32(mp, mn, j) } else { 0u64 }
+              let sv: u64 = mv + borrow
+              if rv >= sv {
+                s6bi_store32(rp, rn, j, rv - sv)
+                borrow = 0u64
+              } else {
+                s6bi_store32(rp, rn, j, (0x100000000u64 + rv) - sv)
+                borrow = 1u64
+              }
+              j = j + 1u64
+            }
+          }
+        }
+      }
+    }
+  }
+  return s6bi_trim(rem)
+}
+
+// Modular exponentiation: computes (base ^ exp) mod modulus via square-and-multiply.
+// Supports arbitrary 256-bit+ crypto/math operands with zero handle leaks.
+export fn big_modpow(base: Handle, exp: Handle, modulus: Handle) -> Handle {
+  let nm: u64 = r6_len(modulus) / 4u64
+  geis nm > 0u64
+  // Any x^e mod 1 == 0
+  if nm == 1u64 {
+    let mut m0: u64 = 0u64
+    tether modulus as mp, mn {
+      m0 = s6bi_load32(mp, mn, 0u64)
+    }
+    if m0 == 1u64 {
+      return r6_alloc(0u64)
+    }
+  }
+  let mut res: Handle = big_from_u64(1u64)
+  let ne: u64 = r6_len(exp) / 4u64
+  if ne == 0u64 {
+    return res
+  }
+  let mut cur_b: Handle = big_mod(base, modulus)
+  let mut ebits: u64 = 0u64
+  tether exp as ep, en {
+    ebits = s6bi_bit_len_ptr(ep, en, ne)
+  }
+  let mut bi: u64 = 0u64
+  while bi < ebits {
+    let mut bit_set: u64 = 0u64
+    tether exp as ep, en {
+      bit_set = s6bi_get_bit_ptr(ep, en, bi)
+    }
+    if bit_set != 0u64 {
+      let prod: Handle = big_mul(res, cur_b)
+      let next_res: Handle = big_mod(prod, modulus)
+      r6_free(prod)
+      r6_free(res)
+      res = next_res
+    }
+    if bi + 1u64 < ebits {
+      let sq: Handle = big_mul(cur_b, cur_b)
+      let next_b: Handle = big_mod(sq, modulus)
+      r6_free(sq)
+      r6_free(cur_b)
+      cur_b = next_b
+    }
+    bi = bi + 1u64
+  }
+  r6_free(cur_b)
+  return res
+}

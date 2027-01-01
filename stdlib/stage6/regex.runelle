@@ -1,0 +1,957 @@
+// Runelle Stage-6 Standard Library: Linear-Time Thompson NFA Regex Engine
+// Pure Stage-6c implementation: O(n*m) worst-case time, 100% immune to ReDoS.
+// Supports literals, ., *, +, ?, ^, $, |, (...), [a-z0-9], [^...],
+// and escapes (\d, \D, \w, \W, \s, \S, \n, \t, \r, \., \\, etc.).
+module s6_regex
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+
+const RX_MAGIC: i64 = 0x52583631i64
+const RX_HDR_QWORDS: u64 = 8u64
+const RX_MAX_DEPTH: i64 = 128i64
+
+// NFA state opcodes
+const RX_OP_MATCH: i64 = 0i64
+const RX_OP_CHAR: i64 = 1i64
+const RX_OP_ANY: i64 = 2i64
+const RX_OP_CLASS: i64 = 3i64
+const RX_OP_SPLIT: i64 = 4i64
+const RX_OP_BOL: i64 = 5i64
+const RX_OP_EOL: i64 = 6i64
+
+// Compiler context indices (16 qwords in region)
+const RXC_PAT_PTR: u64 = 0u64
+const RXC_PAT_LEN: u64 = 1u64
+const RXC_POS: u64 = 2u64
+const RXC_ERR: u64 = 3u64
+const RXC_STATES_PTR: u64 = 4u64
+const RXC_NUM_STATES: u64 = 5u64
+const RXC_CAP_STATES: u64 = 6u64
+const RXC_CLASSES_PTR: u64 = 7u64
+const RXC_NUM_CLASSES: u64 = 8u64
+const RXC_CAP_CLASSES: u64 = 9u64
+const RXC_DEPTH: u64 = 10u64
+
+// Simulator context indices (16 qwords in region)
+const RXS_RP: u64 = 0u64
+const RXS_NQ: u64 = 1u64
+const RXS_M: u64 = 2u64
+const RXS_ST_OFF: u64 = 3u64
+const RXS_CL_OFF: u64 = 4u64
+const RXS_TLEN: u64 = 5u64
+const RXS_SEEN_P: u64 = 6u64
+const RXS_STK_P: u64 = 7u64
+const RXS_START_P: u64 = 8u64
+const RXS_GEN: u64 = 9u64
+
+struct RxFrag {
+  st: i64,
+  en: i64,
+}
+
+// ============================================================================
+// 1. NFA Builder Helpers (Region-Backed Compiler Context)
+// ============================================================================
+
+fn rx_ctx_get(ctx: u64, k: u64) -> i64 {
+  return ptr_get64(ctx, k, 16u64)
+}
+
+fn rx_ctx_set(ctx: u64, k: u64, v: i64) -> i64 {
+  ptr_set64(ctx, k, 16u64, v)
+  return 0i64
+}
+
+fn rx_set_err(ctx: u64) -> i64 {
+  rx_ctx_set(ctx, RXC_ERR, 1i64)
+  return 0i64
+}
+
+fn rx_peek(ctx: u64) -> i64 {
+  let pos: u64 = u64(rx_ctx_get(ctx, RXC_POS))
+  let plen: u64 = u64(rx_ctx_get(ctx, RXC_PAT_LEN))
+  if pos >= plen {
+    return -1i64
+  }
+  let pp: u64 = u64(rx_ctx_get(ctx, RXC_PAT_PTR))
+  return ptr_get8(pp, pos, plen)
+}
+
+fn rx_next(ctx: u64) -> i64 {
+  let pos: u64 = u64(rx_ctx_get(ctx, RXC_POS))
+  let plen: u64 = u64(rx_ctx_get(ctx, RXC_PAT_LEN))
+  if pos >= plen {
+    return -1i64
+  }
+  let pp: u64 = u64(rx_ctx_get(ctx, RXC_PAT_PTR))
+  let ch: i64 = ptr_get8(pp, pos, plen)
+  rx_ctx_set(ctx, RXC_POS, i64(pos + 1u64))
+  return ch
+}
+
+fn rx_add_node(ctx: u64, op: i64, arg0: i64, out0: i64, out1: i64) -> i64 {
+  let n: u64 = u64(rx_ctx_get(ctx, RXC_NUM_STATES))
+  let cap: u64 = u64(rx_ctx_get(ctx, RXC_CAP_STATES))
+  if n >= cap {
+    rx_set_err(ctx)
+    return -1i64
+  }
+  let sp: u64 = u64(rx_ctx_get(ctx, RXC_STATES_PTR))
+  let total_q: u64 = cap * 4u64
+  let base: u64 = n * 4u64
+  ptr_set64(sp, base, total_q, op)
+  ptr_set64(sp, base + 1u64, total_q, arg0)
+  ptr_set64(sp, base + 2u64, total_q, out0)
+  ptr_set64(sp, base + 3u64, total_q, out1)
+  rx_ctx_set(ctx, RXC_NUM_STATES, i64(n + 1u64))
+  return i64(n)
+}
+
+fn rx_set_out0(ctx: u64, sid: i64, target: i64) -> i64 {
+  if sid < 0i64 {
+    return 0i64
+  }
+  let cap: u64 = u64(rx_ctx_get(ctx, RXC_CAP_STATES))
+  let sp: u64 = u64(rx_ctx_get(ctx, RXC_STATES_PTR))
+  ptr_set64(sp, u64(sid) * 4u64 + 2u64, cap * 4u64, target)
+  return 0i64
+}
+
+fn rx_new_class(ctx: u64) -> i64 {
+  let n: u64 = u64(rx_ctx_get(ctx, RXC_NUM_CLASSES))
+  let cap: u64 = u64(rx_ctx_get(ctx, RXC_CAP_CLASSES))
+  if n >= cap {
+    rx_set_err(ctx)
+    return -1i64
+  }
+  let cp: u64 = u64(rx_ctx_get(ctx, RXC_CLASSES_PTR))
+  let total_q: u64 = cap * 4u64
+  let base: u64 = n * 4u64
+  ptr_set64(cp, base, total_q, 0i64)
+  ptr_set64(cp, base + 1u64, total_q, 0i64)
+  ptr_set64(cp, base + 2u64, total_q, 0i64)
+  ptr_set64(cp, base + 3u64, total_q, 0i64)
+  rx_ctx_set(ctx, RXC_NUM_CLASSES, i64(n + 1u64))
+  return i64(n)
+}
+
+fn rx_class_set_bit(ctx: u64, cid: i64, byte_v: i64) -> i64 {
+  if cid < 0i64 || byte_v < 0i64 || byte_v > 255i64 {
+    return 0i64
+  }
+  let cap: u64 = u64(rx_ctx_get(ctx, RXC_CAP_CLASSES))
+  let cp: u64 = u64(rx_ctx_get(ctx, RXC_CLASSES_PTR))
+  let total_q: u64 = cap * 4u64
+  let b: u64 = u64(byte_v)
+  let widx: u64 = u64(cid) * 4u64 + (b >> 6u64)
+  let cur: u64 = u64(ptr_get64(cp, widx, total_q))
+  let nv: u64 = cur | (1u64 << (b & 63u64))
+  ptr_set64(cp, widx, total_q, i64(nv))
+  return 0i64
+}
+
+fn rx_class_set_range(ctx: u64, cid: i64, lo: i64, hi: i64) -> i64 {
+  let mut b: i64 = lo
+  while b <= hi {
+    rx_class_set_bit(ctx, cid, b)
+    b = b + 1i64
+  }
+  return 0i64
+}
+
+fn rx_class_invert(ctx: u64, cid: i64) -> i64 {
+  if cid < 0i64 {
+    return 0i64
+  }
+  let cap: u64 = u64(rx_ctx_get(ctx, RXC_CAP_CLASSES))
+  let cp: u64 = u64(rx_ctx_get(ctx, RXC_CLASSES_PTR))
+  let total_q: u64 = cap * 4u64
+  let base: u64 = u64(cid) * 4u64
+  let mut k: u64 = 0u64
+  while k < 4u64 {
+    let w: u64 = u64(ptr_get64(cp, base + k, total_q))
+    ptr_set64(cp, base + k, total_q, i64(w ^ 0xFFFFFFFFFFFFFFFFu64))
+    k = k + 1u64
+  }
+  return 0i64
+}
+
+fn rx_class_add_shorthand(ctx: u64, cid: i64, ec: i64) -> i64 {
+  if ec == 100i64 {
+    // \d
+    rx_class_set_range(ctx, cid, 48i64, 57i64)
+    return 1i64
+  }
+  if ec == 68i64 {
+    // \D
+    rx_class_set_range(ctx, cid, 0i64, 47i64)
+    rx_class_set_range(ctx, cid, 58i64, 255i64)
+    return 1i64
+  }
+  if ec == 119i64 {
+    // \w: 0-9, A-Z, a-z, _
+    rx_class_set_range(ctx, cid, 48i64, 57i64)
+    rx_class_set_range(ctx, cid, 65i64, 90i64)
+    rx_class_set_range(ctx, cid, 97i64, 122i64)
+    rx_class_set_bit(ctx, cid, 95i64)
+    return 1i64
+  }
+  if ec == 87i64 {
+    // \W
+    let mut b: i64 = 0i64
+    while b <= 255i64 {
+      let is_w: i64 = if (b >= 48i64 && b <= 57i64) || (b >= 65i64 && b <= 90i64) || (b >= 97i64 && b <= 122i64) || b == 95i64 { 1i64 } else { 0i64 }
+      if is_w == 0i64 {
+        rx_class_set_bit(ctx, cid, b)
+      }
+      b = b + 1i64
+    }
+    return 1i64
+  }
+  if ec == 115i64 {
+    // \s: space, \t, \n, \v, \f, \r
+    rx_class_set_bit(ctx, cid, 32i64)
+    rx_class_set_bit(ctx, cid, 9i64)
+    rx_class_set_bit(ctx, cid, 10i64)
+    rx_class_set_bit(ctx, cid, 11i64)
+    rx_class_set_bit(ctx, cid, 12i64)
+    rx_class_set_bit(ctx, cid, 13i64)
+    return 1i64
+  }
+  if ec == 83i64 {
+    // \S
+    let mut b: i64 = 0i64
+    while b <= 255i64 {
+      let is_s: i64 = if b == 32i64 || (b >= 9i64 && b <= 13i64) { 1i64 } else { 0i64 }
+      if is_s == 0i64 {
+        rx_class_set_bit(ctx, cid, b)
+      }
+      b = b + 1i64
+    }
+    return 1i64
+  }
+  return 0i64
+}
+
+fn rx_unescape_lit(ec: i64) -> i64 {
+  if ec == 110i64 { return 10i64 }
+  if ec == 116i64 { return 9i64 }
+  if ec == 114i64 { return 13i64 }
+  return ec
+}
+
+fn rx_make_single(ctx: u64, op: i64, arg0: i64) -> RxFrag {
+  let e: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, -1i64, -1i64)
+  let s: i64 = rx_add_node(ctx, op, arg0, e, -1i64)
+  return RxFrag { st: s, en: e }
+}
+
+// ============================================================================
+// 2. Recursive-Descent Regex Parser -> Thompson NFA
+// ============================================================================
+
+fn rx_parse_class(ctx: u64) -> RxFrag {
+  let cid: i64 = rx_new_class(ctx)
+  if cid < 0i64 {
+    return RxFrag { st: -1i64, en: -1i64 }
+  }
+  let mut neg: i64 = 0i64
+  if rx_peek(ctx) == 94i64 {
+    neg = 1i64
+    rx_next(ctx)
+  }
+  let mut first: i64 = 1i64
+  let mut closed: i64 = 0i64
+  while rx_ctx_get(ctx, RXC_ERR) == 0i64 {
+    let pk: i64 = rx_peek(ctx)
+    if pk < 0i64 {
+      rx_set_err(ctx)
+      break
+    }
+    if pk == 93i64 && first == 0i64 {
+      rx_next(ctx)
+      closed = 1i64
+      break
+    }
+    first = 0i64
+    let ch0: i64 = rx_next(ctx)
+    let mut is_single: i64 = 1i64
+    let mut val0: i64 = ch0
+    if ch0 == 92i64 {
+      let ec: i64 = rx_next(ctx)
+      if ec < 0i64 {
+        rx_set_err(ctx)
+        break
+      }
+      if rx_class_add_shorthand(ctx, cid, ec) != 0i64 {
+        is_single = 0i64
+      } else {
+        val0 = rx_unescape_lit(ec)
+      }
+    }
+    if is_single != 0i64 {
+      // Check for range a-z (only if '-' is followed by a char other than ']')
+      let pos_now: u64 = u64(rx_ctx_get(ctx, RXC_POS))
+      let plen: u64 = u64(rx_ctx_get(ctx, RXC_PAT_LEN))
+      let pp: u64 = u64(rx_ctx_get(ctx, RXC_PAT_PTR))
+      if pos_now + 1u64 < plen && ptr_get8(pp, pos_now, plen) == 45i64 && ptr_get8(pp, pos_now + 1u64, plen) != 93i64 {
+        rx_next(ctx) // consume '-'
+        let ch1: i64 = rx_next(ctx)
+        let mut val1: i64 = ch1
+        if ch1 == 92i64 {
+          let ec2: i64 = rx_next(ctx)
+          if ec2 < 0i64 || ec2 == 100i64 || ec2 == 68i64 || ec2 == 119i64 || ec2 == 87i64 || ec2 == 115i64 || ec2 == 83i64 {
+            rx_set_err(ctx)
+            break
+          }
+          val1 = rx_unescape_lit(ec2)
+        }
+        if val1 < val0 {
+          rx_set_err(ctx)
+          break
+        }
+        rx_class_set_range(ctx, cid, val0, val1)
+      } else {
+        rx_class_set_bit(ctx, cid, val0)
+      }
+    }
+  }
+  if closed == 0i64 || rx_ctx_get(ctx, RXC_ERR) != 0i64 {
+    rx_set_err(ctx)
+    return RxFrag { st: -1i64, en: -1i64 }
+  }
+  if neg != 0i64 {
+    rx_class_invert(ctx, cid)
+  }
+  return rx_make_single(ctx, RX_OP_CLASS, cid)
+}
+
+fn rx_parse_atom(ctx: u64) -> RxFrag {
+  let ch: i64 = rx_next(ctx)
+  if ch < 0i64 {
+    rx_set_err(ctx)
+    return RxFrag { st: -1i64, en: -1i64 }
+  }
+  if ch == 40i64 {
+    // '('
+    let d: i64 = rx_ctx_get(ctx, RXC_DEPTH)
+    if d >= RX_MAX_DEPTH {
+      rx_set_err(ctx)
+      return RxFrag { st: -1i64, en: -1i64 }
+    }
+    rx_ctx_set(ctx, RXC_DEPTH, d + 1i64)
+    let sub: RxFrag = rx_parse_expr(ctx)
+    rx_ctx_set(ctx, RXC_DEPTH, d)
+    if rx_ctx_get(ctx, RXC_ERR) != 0i64 {
+      return RxFrag { st: -1i64, en: -1i64 }
+    }
+    if rx_peek(ctx) != 41i64 {
+      rx_set_err(ctx)
+      return RxFrag { st: -1i64, en: -1i64 }
+    }
+    rx_next(ctx)
+    return sub
+  }
+  if ch == 41i64 || ch == 42i64 || ch == 43i64 || ch == 63i64 {
+    rx_set_err(ctx)
+    return RxFrag { st: -1i64, en: -1i64 }
+  }
+  if ch == 91i64 {
+    return rx_parse_class(ctx)
+  }
+  if ch == 46i64 {
+    return rx_make_single(ctx, RX_OP_ANY, 0i64)
+  }
+  if ch == 94i64 {
+    return rx_make_single(ctx, RX_OP_BOL, 0i64)
+  }
+  if ch == 36i64 {
+    return rx_make_single(ctx, RX_OP_EOL, 0i64)
+  }
+  if ch == 92i64 {
+    let ec: i64 = rx_next(ctx)
+    if ec < 0i64 {
+      rx_set_err(ctx)
+      return RxFrag { st: -1i64, en: -1i64 }
+    }
+    if ec == 100i64 || ec == 68i64 || ec == 119i64 || ec == 87i64 || ec == 115i64 || ec == 83i64 {
+      let cid: i64 = rx_new_class(ctx)
+      if cid < 0i64 {
+        return RxFrag { st: -1i64, en: -1i64 }
+      }
+      rx_class_add_shorthand(ctx, cid, ec)
+      return rx_make_single(ctx, RX_OP_CLASS, cid)
+    }
+    return rx_make_single(ctx, RX_OP_CHAR, rx_unescape_lit(ec))
+  }
+  return rx_make_single(ctx, RX_OP_CHAR, ch)
+}
+
+fn rx_parse_quant(ctx: u64) -> RxFrag {
+  let mut cur: RxFrag = rx_parse_atom(ctx)
+  if rx_ctx_get(ctx, RXC_ERR) != 0i64 {
+    return cur
+  }
+  while rx_ctx_get(ctx, RXC_ERR) == 0i64 {
+    let pk: i64 = rx_peek(ctx)
+    if pk == 42i64 {
+      // '*'
+      rx_next(ctx)
+      let e: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, -1i64, -1i64)
+      let s: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, cur.st, e)
+      rx_set_out0(ctx, cur.en, s)
+      cur = RxFrag { st: s, en: e }
+    } else if pk == 43i64 {
+      // '+'
+      rx_next(ctx)
+      let e: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, -1i64, -1i64)
+      let lp: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, cur.st, e)
+      rx_set_out0(ctx, cur.en, lp)
+      cur = RxFrag { st: cur.st, en: e }
+    } else if pk == 63i64 {
+      // '?'
+      rx_next(ctx)
+      let e: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, -1i64, -1i64)
+      let s: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, cur.st, e)
+      rx_set_out0(ctx, cur.en, e)
+      cur = RxFrag { st: s, en: e }
+    } else {
+      break
+    }
+  }
+  return cur
+}
+
+fn rx_parse_seq(ctx: u64) -> RxFrag {
+  let mut has_any: i64 = 0i64
+  let mut cur: RxFrag = RxFrag { st: -1i64, en: -1i64 }
+  while rx_ctx_get(ctx, RXC_ERR) == 0i64 {
+    let pk: i64 = rx_peek(ctx)
+    if pk < 0i64 || pk == 124i64 || pk == 41i64 {
+      break
+    }
+    let item: RxFrag = rx_parse_quant(ctx)
+    if rx_ctx_get(ctx, RXC_ERR) != 0i64 {
+      return RxFrag { st: -1i64, en: -1i64 }
+    }
+    if has_any == 0i64 {
+      cur = item
+      has_any = 1i64
+    } else {
+      rx_set_out0(ctx, cur.en, item.st)
+      cur = RxFrag { st: cur.st, en: item.en }
+    }
+  }
+  if has_any == 0i64 {
+    let s: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, -1i64, -1i64)
+    return RxFrag { st: s, en: s }
+  }
+  return cur
+}
+
+fn rx_parse_expr(ctx: u64) -> RxFrag {
+  let mut cur: RxFrag = rx_parse_seq(ctx)
+  while rx_ctx_get(ctx, RXC_ERR) == 0i64 && rx_peek(ctx) == 124i64 {
+    rx_next(ctx)
+    let rhs: RxFrag = rx_parse_seq(ctx)
+    if rx_ctx_get(ctx, RXC_ERR) != 0i64 {
+      return RxFrag { st: -1i64, en: -1i64 }
+    }
+    let s: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, cur.st, rhs.st)
+    let e: i64 = rx_add_node(ctx, RX_OP_SPLIT, 0i64, -1i64, -1i64)
+    rx_set_out0(ctx, cur.en, e)
+    rx_set_out0(ctx, rhs.en, e)
+    cur = RxFrag { st: s, en: e }
+  }
+  return cur
+}
+
+export fn regex_compile(pat: Handle) -> Handle {
+  let plen: u64 = r6_len(pat)
+  let cap_st: u64 = plen * 4u64 + 16u64
+  let cap_cl: u64 = plen + 8u64
+
+  let mark: u64 = r6_region_enter()
+  let ctx: u64 = r6_region_alloc_u64(128u64)
+  let st_buf: u64 = r6_region_alloc_u64(cap_st * 32u64)
+  let cl_buf: u64 = r6_region_alloc_u64(cap_cl * 32u64)
+
+  let mut ok: i64 = 0i64
+  let mut start_st: i64 = -1i64
+  let mut match_st: i64 = -1i64
+  let mut num_st: u64 = 0u64
+  let mut num_cl: u64 = 0u64
+
+  tether pat as pp, pn {
+    rx_ctx_set(ctx, RXC_PAT_PTR, i64(pp))
+    rx_ctx_set(ctx, RXC_PAT_LEN, i64(pn))
+    rx_ctx_set(ctx, RXC_POS, 0i64)
+    rx_ctx_set(ctx, RXC_ERR, 0i64)
+    rx_ctx_set(ctx, RXC_STATES_PTR, i64(st_buf))
+    rx_ctx_set(ctx, RXC_NUM_STATES, 0i64)
+    rx_ctx_set(ctx, RXC_CAP_STATES, i64(cap_st))
+    rx_ctx_set(ctx, RXC_CLASSES_PTR, i64(cl_buf))
+    rx_ctx_set(ctx, RXC_NUM_CLASSES, 0i64)
+    rx_ctx_set(ctx, RXC_CAP_CLASSES, i64(cap_cl))
+    rx_ctx_set(ctx, RXC_DEPTH, 0i64)
+
+    let body: RxFrag = rx_parse_expr(ctx)
+    if rx_ctx_get(ctx, RXC_ERR) == 0i64 && u64(rx_ctx_get(ctx, RXC_POS)) == pn {
+      match_st = rx_add_node(ctx, RX_OP_MATCH, 0i64, -1i64, -1i64)
+      if rx_ctx_get(ctx, RXC_ERR) == 0i64 && match_st >= 0i64 {
+        rx_set_out0(ctx, body.en, match_st)
+        start_st = body.st
+        num_st = u64(rx_ctx_get(ctx, RXC_NUM_STATES))
+        num_cl = u64(rx_ctx_get(ctx, RXC_NUM_CLASSES))
+        ok = 1i64
+      }
+    }
+  }
+
+  if ok == 0i64 {
+    r6_region_exit(mark)
+    return Handle(0u64)
+  }
+
+  let st_off: u64 = RX_HDR_QWORDS
+  let cl_off: u64 = st_off + num_st * 4u64
+  let total_q: u64 = cl_off + num_cl * 4u64
+  let out: Handle = r6_alloc(total_q * 8u64)
+
+  tether out as op, obytes {
+    let nq: u64 = obytes / 8u64
+    ptr_set64(op, 0u64, nq, RX_MAGIC)
+    ptr_set64(op, 1u64, nq, i64(num_st))
+    ptr_set64(op, 2u64, nq, start_st)
+    ptr_set64(op, 3u64, nq, match_st)
+    ptr_set64(op, 4u64, nq, i64(num_cl))
+    ptr_set64(op, 5u64, nq, i64(st_off))
+    ptr_set64(op, 6u64, nq, i64(cl_off))
+    ptr_set64(op, 7u64, nq, 0i64)
+
+    let st_q: u64 = num_st * 4u64
+    let mut i: u64 = 0u64
+    while i < st_q {
+      ptr_set64(op, st_off + i, nq, ptr_get64(st_buf, i, cap_st * 4u64))
+      i = i + 1u64
+    }
+    let cl_q: u64 = num_cl * 4u64
+    i = 0u64
+    while i < cl_q {
+      ptr_set64(op, cl_off + i, nq, ptr_get64(cl_buf, i, cap_cl * 4u64))
+      i = i + 1u64
+    }
+  }
+
+  r6_region_exit(mark)
+  return out
+}
+
+export fn regex_free(re: Handle) -> i64 {
+  if u64(re) != 0u64 {
+    r6_free(re)
+  }
+  return 0i64
+}
+
+// ============================================================================
+// 3. Linear-Time O(n*m) Thompson NFA Simulator
+// ============================================================================
+
+fn rx_state_matches_byte(rp: u64, nq: u64, st_off: u64, cl_off: u64, sid: i64, ch: i64) -> i64 {
+  let base: u64 = st_off + u64(sid) * 4u64
+  let op: i64 = ptr_get64(rp, base, nq)
+  if op == RX_OP_CHAR {
+    if ptr_get64(rp, base + 1u64, nq) == ch {
+      return 1i64
+    }
+    return 0i64
+  }
+  if op == RX_OP_ANY {
+    if ch != 10i64 {
+      return 1i64
+    }
+    return 0i64
+  }
+  if op == RX_OP_CLASS {
+    let cid: u64 = u64(ptr_get64(rp, base + 1u64, nq))
+    let b: u64 = u64(ch)
+    let word: u64 = u64(ptr_get64(rp, cl_off + cid * 4u64 + (b >> 6u64), nq))
+    if ((word >> (b & 63u64)) & 1u64) != 0u64 {
+      return 1i64
+    }
+    return 0i64
+  }
+  return 0i64
+}
+
+// Iterative epsilon-closure (no recursion, O(m) worst-case across an entire step).
+fn rx_closure(sim: u64, init_st: i64, pos: u64, list_p: u64, list_len: u64, track_start: i64) -> u64 {
+  if init_st < 0i64 {
+    return list_len
+  }
+  let rp: u64 = u64(ptr_get64(sim, RXS_RP, 16u64))
+  let nq: u64 = u64(ptr_get64(sim, RXS_NQ, 16u64))
+  let m: u64 = u64(ptr_get64(sim, RXS_M, 16u64))
+  let st_off: u64 = u64(ptr_get64(sim, RXS_ST_OFF, 16u64))
+  let tlen: u64 = u64(ptr_get64(sim, RXS_TLEN, 16u64))
+  let seen_p: u64 = u64(ptr_get64(sim, RXS_SEEN_P, 16u64))
+  let stk_p: u64 = u64(ptr_get64(sim, RXS_STK_P, 16u64))
+  let start_p: u64 = u64(ptr_get64(sim, RXS_START_P, 16u64))
+  let gen: i64 = ptr_get64(sim, RXS_GEN, 16u64)
+
+  let iu: u64 = u64(init_st)
+  if iu >= m || ptr_get64(seen_p, iu, m) == gen {
+    return list_len
+  }
+  ptr_set64(seen_p, iu, m, gen)
+  if track_start >= 0i64 {
+    ptr_set64(start_p, iu, m, track_start)
+  }
+
+  let mut out_len: u64 = list_len
+  ptr_set64(stk_p, 0u64, m, init_st)
+  let mut sp: u64 = 1u64
+
+  while sp > 0u64 {
+    sp = sp - 1u64
+    let cur: i64 = ptr_get64(stk_p, sp, m)
+    let cu: u64 = u64(cur)
+    let base: u64 = st_off + cu * 4u64
+    let op: i64 = ptr_get64(rp, base, nq)
+    if op == RX_OP_SPLIT {
+      let o1: i64 = ptr_get64(rp, base + 3u64, nq)
+      let o0: i64 = ptr_get64(rp, base + 2u64, nq)
+      if o1 >= 0i64 && u64(o1) < m {
+        let u1: u64 = u64(o1)
+        if ptr_get64(seen_p, u1, m) != gen {
+          ptr_set64(seen_p, u1, m, gen)
+          if track_start >= 0i64 {
+            ptr_set64(start_p, u1, m, track_start)
+          }
+          ptr_set64(stk_p, sp, m, o1)
+          sp = sp + 1u64
+        }
+      }
+      if o0 >= 0i64 && u64(o0) < m {
+        let u0: u64 = u64(o0)
+        if ptr_get64(seen_p, u0, m) != gen {
+          ptr_set64(seen_p, u0, m, gen)
+          if track_start >= 0i64 {
+            ptr_set64(start_p, u0, m, track_start)
+          }
+          ptr_set64(stk_p, sp, m, o0)
+          sp = sp + 1u64
+        }
+      }
+    } else if op == RX_OP_BOL {
+      if pos == 0u64 {
+        let o0: i64 = ptr_get64(rp, base + 2u64, nq)
+        if o0 >= 0i64 && u64(o0) < m {
+          let u0: u64 = u64(o0)
+          if ptr_get64(seen_p, u0, m) != gen {
+            ptr_set64(seen_p, u0, m, gen)
+            if track_start >= 0i64 {
+              ptr_set64(start_p, u0, m, track_start)
+            }
+            ptr_set64(stk_p, sp, m, o0)
+            sp = sp + 1u64
+          }
+        }
+      }
+    } else if op == RX_OP_EOL {
+      if pos == tlen {
+        let o0: i64 = ptr_get64(rp, base + 2u64, nq)
+        if o0 >= 0i64 && u64(o0) < m {
+          let u0: u64 = u64(o0)
+          if ptr_get64(seen_p, u0, m) != gen {
+            ptr_set64(seen_p, u0, m, gen)
+            if track_start >= 0i64 {
+              ptr_set64(start_p, u0, m, track_start)
+            }
+            ptr_set64(stk_p, sp, m, o0)
+            sp = sp + 1u64
+          }
+        }
+      }
+    } else {
+      ptr_set64(list_p, out_len, m, cur)
+      out_len = out_len + 1u64
+    }
+  }
+  return out_len
+}
+
+export fn regex_is_match(re: Handle, text: Handle) -> i64 {
+  if u64(re) == 0u64 || r6_len(re) < 64u64 {
+    return 0i64
+  }
+  let mut found: i64 = 0i64
+  let mark: u64 = r6_region_enter()
+  tether re as rp, rbytes {
+    let nq: u64 = rbytes / 8u64
+    if ptr_get64(rp, 0u64, nq) == RX_MAGIC {
+      let m: u64 = u64(ptr_get64(rp, 1u64, nq))
+      let start_st: i64 = ptr_get64(rp, 2u64, nq)
+      let match_st: i64 = ptr_get64(rp, 3u64, nq)
+      let st_off: u64 = u64(ptr_get64(rp, 5u64, nq))
+      let cl_off: u64 = u64(ptr_get64(rp, 6u64, nq))
+
+      let sim: u64 = r6_region_alloc_u64(128u64)
+      let list_a: u64 = r6_region_alloc_u64(m * 8u64)
+      let list_b: u64 = r6_region_alloc_u64(m * 8u64)
+      let seen_p: u64 = r6_region_alloc_u64(m * 8u64)
+      let stk_p: u64 = r6_region_alloc_u64(m * 8u64)
+
+      let mut zi: u64 = 0u64
+      while zi < m {
+        ptr_set64(seen_p, zi, m, 0i64)
+        zi = zi + 1u64
+      }
+
+      tether text as tp, tlen {
+        ptr_set64(sim, RXS_RP, 16u64, i64(rp))
+        ptr_set64(sim, RXS_NQ, 16u64, i64(nq))
+        ptr_set64(sim, RXS_M, 16u64, i64(m))
+        ptr_set64(sim, RXS_ST_OFF, 16u64, i64(st_off))
+        ptr_set64(sim, RXS_CL_OFF, 16u64, i64(cl_off))
+        ptr_set64(sim, RXS_TLEN, 16u64, i64(tlen))
+        ptr_set64(sim, RXS_SEEN_P, 16u64, i64(seen_p))
+        ptr_set64(sim, RXS_STK_P, 16u64, i64(stk_p))
+        ptr_set64(sim, RXS_START_P, 16u64, 0i64)
+
+        let mut cur_list: u64 = list_a
+        let mut nxt_list: u64 = list_b
+        let mut gen: i64 = 1i64
+        ptr_set64(sim, RXS_GEN, 16u64, gen)
+        let mut cur_len: u64 = rx_closure(sim, start_st, 0u64, cur_list, 0u64, -1i64)
+        if ptr_get64(seen_p, u64(match_st), m) == gen {
+          found = 1i64
+        }
+
+        let mut pos: u64 = 0u64
+        while pos < tlen && found == 0i64 {
+          let ch: i64 = ptr_get8(tp, pos, tlen)
+          gen = gen + 1i64
+          ptr_set64(sim, RXS_GEN, 16u64, gen)
+          let mut nxt_len: u64 = 0u64
+          let mut idx: u64 = 0u64
+          while idx < cur_len {
+            let sid: i64 = ptr_get64(cur_list, idx, m)
+            if rx_state_matches_byte(rp, nq, st_off, cl_off, sid, ch) != 0i64 {
+              let out0: i64 = ptr_get64(rp, st_off + u64(sid) * 4u64 + 2u64, nq)
+              nxt_len = rx_closure(sim, out0, pos + 1u64, nxt_list, nxt_len, -1i64)
+            }
+            idx = idx + 1u64
+          }
+          // Unanchored: also allow a fresh match starting at pos + 1
+          nxt_len = rx_closure(sim, start_st, pos + 1u64, nxt_list, nxt_len, -1i64)
+          if ptr_get64(seen_p, u64(match_st), m) == gen {
+            found = 1i64
+            break
+          }
+          let tmp: u64 = cur_list
+          cur_list = nxt_list
+          nxt_list = tmp
+          cur_len = nxt_len
+          pos = pos + 1u64
+        }
+      }
+    }
+  }
+  r6_region_exit(mark)
+  return found
+}
+
+export fn regex_find_start(re: Handle, text: Handle) -> i64 {
+  if u64(re) == 0u64 || r6_len(re) < 64u64 {
+    return -1i64
+  }
+  let mut best: i64 = -1i64
+  let mark: u64 = r6_region_enter()
+  tether re as rp, rbytes {
+    let nq: u64 = rbytes / 8u64
+    if ptr_get64(rp, 0u64, nq) == RX_MAGIC {
+      let m: u64 = u64(ptr_get64(rp, 1u64, nq))
+      let start_st: i64 = ptr_get64(rp, 2u64, nq)
+      let match_st: i64 = ptr_get64(rp, 3u64, nq)
+      let st_off: u64 = u64(ptr_get64(rp, 5u64, nq))
+      let cl_off: u64 = u64(ptr_get64(rp, 6u64, nq))
+
+      let sim: u64 = r6_region_alloc_u64(128u64)
+      let list_a: u64 = r6_region_alloc_u64(m * 8u64)
+      let list_b: u64 = r6_region_alloc_u64(m * 8u64)
+      let start_a: u64 = r6_region_alloc_u64(m * 8u64)
+      let start_b: u64 = r6_region_alloc_u64(m * 8u64)
+      let seen_p: u64 = r6_region_alloc_u64(m * 8u64)
+      let stk_p: u64 = r6_region_alloc_u64(m * 8u64)
+
+      let mut zi: u64 = 0u64
+      while zi < m {
+        ptr_set64(seen_p, zi, m, 0i64)
+        zi = zi + 1u64
+      }
+
+      tether text as tp, tlen {
+        ptr_set64(sim, RXS_RP, 16u64, i64(rp))
+        ptr_set64(sim, RXS_NQ, 16u64, i64(nq))
+        ptr_set64(sim, RXS_M, 16u64, i64(m))
+        ptr_set64(sim, RXS_ST_OFF, 16u64, i64(st_off))
+        ptr_set64(sim, RXS_CL_OFF, 16u64, i64(cl_off))
+        ptr_set64(sim, RXS_TLEN, 16u64, i64(tlen))
+        ptr_set64(sim, RXS_SEEN_P, 16u64, i64(seen_p))
+        ptr_set64(sim, RXS_STK_P, 16u64, i64(stk_p))
+
+        let mut cur_list: u64 = list_a
+        let mut nxt_list: u64 = list_b
+        let mut cur_start: u64 = start_a
+        let mut nxt_start: u64 = start_b
+        let mut gen: i64 = 1i64
+        ptr_set64(sim, RXS_START_P, 16u64, i64(cur_start))
+        ptr_set64(sim, RXS_GEN, 16u64, gen)
+
+        let mut cur_len: u64 = rx_closure(sim, start_st, 0u64, cur_list, 0u64, 0i64)
+        if ptr_get64(seen_p, u64(match_st), m) == gen {
+          best = 0i64
+        }
+
+        let mut pos: u64 = 0u64
+        while pos < tlen && best != 0i64 {
+          let ch: i64 = ptr_get8(tp, pos, tlen)
+          gen = gen + 1i64
+          ptr_set64(sim, RXS_GEN, 16u64, gen)
+          ptr_set64(sim, RXS_START_P, 16u64, i64(nxt_start))
+          let mut nxt_len: u64 = 0u64
+          let mut idx: u64 = 0u64
+          while idx < cur_len {
+            let sid: i64 = ptr_get64(cur_list, idx, m)
+            let st_pos: i64 = ptr_get64(cur_start, u64(sid), m)
+            if best >= 0i64 && st_pos >= best {
+              break
+            }
+            if rx_state_matches_byte(rp, nq, st_off, cl_off, sid, ch) != 0i64 {
+              let out0: i64 = ptr_get64(rp, st_off + u64(sid) * 4u64 + 2u64, nq)
+              nxt_len = rx_closure(sim, out0, pos + 1u64, nxt_list, nxt_len, st_pos)
+            }
+            idx = idx + 1u64
+          }
+          if best < 0i64 {
+            nxt_len = rx_closure(sim, start_st, pos + 1u64, nxt_list, nxt_len, i64(pos + 1u64))
+          }
+          if ptr_get64(seen_p, u64(match_st), m) == gen {
+            let ms: i64 = ptr_get64(nxt_start, u64(match_st), m)
+            if best < 0i64 || ms < best {
+              best = ms
+            }
+          }
+          let tmp_l: u64 = cur_list
+          cur_list = nxt_list
+          nxt_list = tmp_l
+          let tmp_s: u64 = cur_start
+          cur_start = nxt_start
+          nxt_start = tmp_s
+          cur_len = nxt_len
+
+          if best >= 0i64 {
+            if cur_len == 0u64 {
+              break
+            }
+            let first_sid: i64 = ptr_get64(cur_list, 0u64, m)
+            if ptr_get64(cur_start, u64(first_sid), m) >= best {
+              break
+            }
+          }
+          pos = pos + 1u64
+        }
+      }
+    }
+  }
+  r6_region_exit(mark)
+  return best
+}
+
+export fn regex_find_end(re: Handle, text: Handle, start: i64) -> i64 {
+  if u64(re) == 0u64 || r6_len(re) < 64u64 || start < 0i64 {
+    return -1i64
+  }
+  let mut last_end: i64 = -1i64
+  let mark: u64 = r6_region_enter()
+  tether re as rp, rbytes {
+    let nq: u64 = rbytes / 8u64
+    if ptr_get64(rp, 0u64, nq) == RX_MAGIC {
+      let m: u64 = u64(ptr_get64(rp, 1u64, nq))
+      let start_st: i64 = ptr_get64(rp, 2u64, nq)
+      let match_st: i64 = ptr_get64(rp, 3u64, nq)
+      let st_off: u64 = u64(ptr_get64(rp, 5u64, nq))
+      let cl_off: u64 = u64(ptr_get64(rp, 6u64, nq))
+
+      tether text as tp, tlen {
+        let su: u64 = u64(start)
+        if su <= tlen {
+          let sim: u64 = r6_region_alloc_u64(128u64)
+          let list_a: u64 = r6_region_alloc_u64(m * 8u64)
+          let list_b: u64 = r6_region_alloc_u64(m * 8u64)
+          let seen_p: u64 = r6_region_alloc_u64(m * 8u64)
+          let stk_p: u64 = r6_region_alloc_u64(m * 8u64)
+
+          let mut zi: u64 = 0u64
+          while zi < m {
+            ptr_set64(seen_p, zi, m, 0i64)
+            zi = zi + 1u64
+          }
+
+          ptr_set64(sim, RXS_RP, 16u64, i64(rp))
+          ptr_set64(sim, RXS_NQ, 16u64, i64(nq))
+          ptr_set64(sim, RXS_M, 16u64, i64(m))
+          ptr_set64(sim, RXS_ST_OFF, 16u64, i64(st_off))
+          ptr_set64(sim, RXS_CL_OFF, 16u64, i64(cl_off))
+          ptr_set64(sim, RXS_TLEN, 16u64, i64(tlen))
+          ptr_set64(sim, RXS_SEEN_P, 16u64, i64(seen_p))
+          ptr_set64(sim, RXS_STK_P, 16u64, i64(stk_p))
+          ptr_set64(sim, RXS_START_P, 16u64, 0i64)
+
+          let mut cur_list: u64 = list_a
+          let mut nxt_list: u64 = list_b
+          let mut gen: i64 = 1i64
+          ptr_set64(sim, RXS_GEN, 16u64, gen)
+          let mut cur_len: u64 = rx_closure(sim, start_st, su, cur_list, 0u64, -1i64)
+          if ptr_get64(seen_p, u64(match_st), m) == gen {
+            last_end = start
+          }
+
+          let mut pos: u64 = su
+          while pos < tlen && cur_len > 0u64 {
+            let ch: i64 = ptr_get8(tp, pos, tlen)
+            gen = gen + 1i64
+            ptr_set64(sim, RXS_GEN, 16u64, gen)
+            let mut nxt_len: u64 = 0u64
+            let mut idx: u64 = 0u64
+            while idx < cur_len {
+              let sid: i64 = ptr_get64(cur_list, idx, m)
+              if rx_state_matches_byte(rp, nq, st_off, cl_off, sid, ch) != 0i64 {
+                let out0: i64 = ptr_get64(rp, st_off + u64(sid) * 4u64 + 2u64, nq)
+                nxt_len = rx_closure(sim, out0, pos + 1u64, nxt_list, nxt_len, -1i64)
+              }
+              idx = idx + 1u64
+            }
+            pos = pos + 1u64
+            if ptr_get64(seen_p, u64(match_st), m) == gen {
+              last_end = i64(pos)
+            }
+            let tmp: u64 = cur_list
+            cur_list = nxt_list
+            nxt_list = tmp
+            cur_len = nxt_len
+          }
+        }
+      }
+    }
+  }
+  r6_region_exit(mark)
+  return last_end
+}

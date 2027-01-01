@@ -1,0 +1,117 @@
+// Runelle 2.0 (Stage-6) Showcase 04: Native SIMD (v4f32 & v2f64) N-Body & Tethered Reduction
+//
+// Demonstrates:
+//   1. 4-wide single-precision `v4f32` orbital integration (4 bodies stepped simultaneously
+//      in hardware SSE2 / NEON registers with `v4f32_sqrt` and `v4f32_hsum`).
+//   2. 2-wide double-precision `v2f64` physics kernel reading and updating heap buffers
+//      directly through zero-copy `tether` + `ptr_getf64`/`ptr_setf64` pointers.
+
+program
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_print_u64(v: u64) -> i64
+extern fn r6_f64_to_bits(v: f64) -> u64
+extern fn r6_vheap_live_handles() -> u64
+
+// 4-body softened central-field orbital simulation using packed v4f32 SIMD lanes
+fn simd_nbody_v4f32(steps: i64) -> f64 {
+  let mut px: v4f32 = v4f32_make(1.0f32, -1.5f32, 0.5f32, -2.0f32)
+  let mut py: v4f32 = v4f32_make(0.5f32, 1.0f32, -1.25f32, -0.75f32)
+  let mut vx: v4f32 = v4f32_make(-0.2f32, 0.3f32, 0.4f32, -0.1f32)
+  let mut vy: v4f32 = v4f32_make(0.6f32, -0.4f32, 0.25f32, 0.5f32)
+  let mass: v4f32 = v4f32_make(1.0f32, 1.5f32, 2.0f32, 0.75f32)
+
+  let dt: v4f32 = v4f32_splat(0.01f32)
+  let eps: v4f32 = v4f32_splat(0.25f32)
+  let mu: v4f32 = v4f32_splat(-1.0f32)
+  let half: v4f32 = v4f32_splat(0.5f32)
+
+  let mut step: i64 = 0i64
+  while step < steps {
+    let r2: v4f32 = px * px + py * py + eps
+    let dist: v4f32 = v4f32_sqrt(r2)
+    let denom: v4f32 = r2 * dist
+    let ax: v4f32 = (mu * px) / denom
+    let ay: v4f32 = (mu * py) / denom
+    vx = vx + ax * dt
+    vy = vy + ay * dt
+    px = px + vx * dt
+    py = py + vy * dt
+    step = step + 1i64
+  }
+
+  let ke: v4f32 = half * mass * (vx * vx + vy * vy)
+  return f64_from_f32(v4f32_hsum(ke))
+}
+
+// 2-wide double-precision v2f64 tethered particle energy & position update
+fn simd_tether_v2f64_energy(pos_h: Handle, vel_h: Handle, dt_s: f64) -> f64 {
+  let dt: v2f64 = v2f64_splat(dt_s)
+  let damp: v2f64 = v2f64_splat(0.995)
+  let half: v2f64 = v2f64_splat(0.5)
+  let mut energy_vec: v2f64 = v2f64_splat(0.0)
+
+  tether pos_h as pp, np {
+    tether vel_h as pv, nv {
+      let count: u64 = np / 8u64
+      geis count == nv / 8u64
+      let mut i: u64 = 0u64
+      while i + 1u64 < count {
+        let vp: v2f64 = v2f64_make(ptr_getf64(pp, i, count), ptr_getf64(pp, i + 1u64, count))
+        let vv: v2f64 = v2f64_make(ptr_getf64(pv, i, count), ptr_getf64(pv, i + 1u64, count))
+        let next_v: v2f64 = vv * damp
+        let next_p: v2f64 = vp + next_v * dt
+        ptr_setf64(pp, i, count, v2f64_lo(next_p))
+        ptr_setf64(pp, i + 1u64, count, v2f64_hi(next_p))
+        ptr_setf64(pv, i, count, v2f64_lo(next_v))
+        ptr_setf64(pv, i + 1u64, count, v2f64_hi(next_v))
+        energy_vec = energy_vec + half * (next_v * next_v)
+        i = i + 2u64
+      }
+    }
+  }
+  return v2f64_hsum(v2f64_sqrt(energy_vec + v2f64_splat(1.0)))
+}
+
+fn main() -> i64 {
+  let title: str = "Runelle 2.0 Stage-6: SIMD (v4f32/v2f64) N-Body & Tether"
+  r6_print_str(title)
+  r6_free(title)
+
+  // Part 1: 4-body v4f32 orbital energy after 128 timesteps
+  let ke_f32: f64 = simd_nbody_v4f32(128i64)
+  r6_print_i64(i64_from_f64(ke_f32 * 1000000.0))
+  r6_print_u64(r6_f64_to_bits(ke_f32))
+
+  // Part 2: Tethered 64-element f64 buffer integrated with v2f64 SIMD
+  let elems: u64 = 64u64
+  let pos_h: Handle = r6_alloc(elems * 8u64)
+  let vel_h: Handle = r6_alloc(elems * 8u64)
+  tether pos_h as pp, np {
+    tether vel_h as pv, nv {
+      let n: u64 = np / 8u64
+      geis n == nv / 8u64
+      let mut i: u64 = 0u64
+      while i < n {
+        ptr_setf64(pp, i, n, f64(i) * 0.25)
+        ptr_setf64(pv, i, n, 1.0 + f64(i & 7u64) * 0.125)
+        i = i + 1u64
+      }
+    }
+  }
+
+  let e_v2: f64 = simd_tether_v2f64_energy(pos_h, vel_h, 0.05)
+  r6_print_i64(i64_from_f64(e_v2 * 1000000.0))
+  r6_print_u64(r6_f64_to_bits(e_v2))
+
+  r6_free(pos_h)
+  r6_free(vel_h)
+
+  let live: u64 = r6_vheap_live_handles()
+  geis live == 0u64
+  r6_print_u64(live)
+  return 0i64
+}

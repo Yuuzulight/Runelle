@@ -1,0 +1,928 @@
+module s6_table
+
+// Stage-6 Native Columnar Typed DataFrame (i64 / f64 / str)
+// - Pure Stage-6 Runelle (pure vheap runtime, zero handle leaks)
+// - True Structure-of-Arrays (SoA) columnar storage: contiguous i64/f64 arrays + pooled string columns
+// - SIMD v2f64 accelerated f64 column sum + full sum/avg/min/max aggregations
+// - Relational filter (OP_EQ..OP_GE + first-class fn(i64)->i64 predicate) and stable O(N log N) sort_by
+// - Ownership: table_get_str & table_col_name return newly allocated Handles (caller frees with r6_free)
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_getf64(h: Handle, idx: u64) -> f64
+extern fn r6_setf64(h: Handle, idx: u64, v: f64) -> i64
+
+// Column type tags
+const TB_COL_I64: i64 = 1i64
+const TB_COL_F64: i64 = 2i64
+const TB_COL_STR: i64 = 3i64
+
+// Filter operator codes
+const TB_OP_EQ: i64 = 0i64
+const TB_OP_NE: i64 = 1i64
+const TB_OP_LT: i64 = 2i64
+const TB_OP_LE: i64 = 3i64
+const TB_OP_GT: i64 = 4i64
+const TB_OP_GE: i64 = 5i64
+
+// Table header layout (6 x i64 = 48 bytes):
+//   0: ncols
+//   1: col_cap
+//   2: cols_h
+//   3: nrows
+//   4: row_cap
+//   5: reserved
+const TB_HDR_BYTES: u64 = 48u64
+const TB_HDR_NCOLS: u64 = 0u64
+const TB_HDR_CCAP: u64 = 1u64
+const TB_HDR_COLS: u64 = 2u64
+const TB_HDR_NROWS: u64 = 3u64
+const TB_HDR_RCAP: u64 = 4u64
+
+// Column descriptor layout (8 x i64 = 64 bytes per column):
+//   0: kind          (1=i64, 2=f64, 3=str)
+//   1: name_h        (owned Handle)
+//   2: data_h        (i64[row_cap] / f64[row_cap] / (off,len)[row_cap])
+//   3: str_pool_h    (byte pool for COL_STR, else Handle(0))
+//   4: str_pool_len
+//   5: str_pool_cap
+//   6: name_hash     (FNV-1a 64-bit)
+//   7: reserved
+const TB_DESC_WORDS: i64 = 8i64
+const TB_DESC_BYTES: u64 = 64u64
+const TB_D_KIND: i64 = 0i64
+const TB_D_NAME: i64 = 1i64
+const TB_D_DATA: i64 = 2i64
+const TB_D_POOL: i64 = 3i64
+const TB_D_PLEN: i64 = 4i64
+const TB_D_PCAP: i64 = 5i64
+const TB_D_NHASH: i64 = 6i64
+
+const TB_FNV_OFFSET: u64 = 14695981039346656037u64
+const TB_FNV_PRIME: u64 = 1099511628211u64
+
+export struct ColStatsF64 {
+  count: i64,
+  sum: f64,
+  avg: f64,
+  min_val: f64,
+  max_val: f64,
+}
+
+fn tb_fnv64(h: Handle) -> u64 {
+  let mut acc: u64 = TB_FNV_OFFSET
+  let ln: u64 = r6_len(h)
+  if ln == 0u64 {
+    return acc
+  }
+  tether h as p, n {
+    let mut i: u64 = 0u64
+    while i < ln {
+      acc = (acc ^ u64(ptr_get8(p, i, n))) * TB_FNV_PRIME
+      i = i + 1u64
+    }
+  }
+  return acc
+}
+
+fn tb_clone_bytes(src: Handle) -> Handle {
+  if u64(src) == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let slen: u64 = r6_len(src)
+  let dst: Handle = r6_alloc(slen)
+  if slen == 0u64 {
+    return dst
+  }
+  tether src as sp, sn {
+    tether dst as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return dst
+}
+
+fn tb_bytes_eq(a: Handle, b: Handle) -> i64 {
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  if la != lb { return 0i64 }
+  if la == 0u64 { return 1i64 }
+  let mut eq: i64 = 1i64
+  tether a as pa, na {
+    tether b as pb, nb {
+      let mut i: u64 = 0u64
+      while i < la {
+        if ptr_get8(pa, i, na) != ptr_get8(pb, i, nb) {
+          eq = 0i64
+          break
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return eq
+}
+
+fn tb_pool_cmp_handle(pool: Handle, off: i64, ln: i64, rhs: Handle) -> i64 {
+  let rlen: i64 = i64(r6_len(rhs))
+  let mlen: i64 = if ln < rlen { ln } else { rlen }
+  let mut res: i64 = 0i64
+  if mlen > 0i64 {
+    tether pool as pp, pn {
+      tether rhs as rp, rn {
+        let mut i: i64 = 0i64
+        while i < mlen {
+          let a: i64 = ptr_get8(pp, u64(off + i), pn)
+          let b: i64 = ptr_get8(rp, u64(i), rn)
+          if a != b {
+            res = if a < b { -1i64 } else { 1i64 }
+            break
+          }
+          i = i + 1i64
+        }
+      }
+    }
+  }
+  if res != 0i64 { return res }
+  if ln < rlen { return -1i64 }
+  if ln > rlen { return 1i64 }
+  return 0i64
+}
+
+fn tb_pool_cmp_slices(pool: Handle, off1: i64, ln1: i64, off2: i64, ln2: i64) -> i64 {
+  let mlen: i64 = if ln1 < ln2 { ln1 } else { ln2 }
+  let mut res: i64 = 0i64
+  if mlen > 0i64 {
+    tether pool as pp, pn {
+      let mut i: i64 = 0i64
+      while i < mlen {
+        let a: i64 = ptr_get8(pp, u64(off1 + i), pn)
+        let b: i64 = ptr_get8(pp, u64(off2 + i), pn)
+        if a != b {
+          res = if a < b { -1i64 } else { 1i64 }
+          break
+        }
+        i = i + 1i64
+      }
+    }
+  }
+  if res != 0i64 { return res }
+  if ln1 < ln2 { return -1i64 }
+  if ln1 > ln2 { return 1i64 }
+  return 0i64
+}
+
+fn tb_cmp_op(cmp_res: i64, op: i64) -> i64 {
+  if op == TB_OP_EQ { return if cmp_res == 0i64 { 1i64 } else { 0i64 } }
+  if op == TB_OP_NE { return if cmp_res != 0i64 { 1i64 } else { 0i64 } }
+  if op == TB_OP_LT { return if cmp_res < 0i64 { 1i64 } else { 0i64 } }
+  if op == TB_OP_LE { return if cmp_res <= 0i64 { 1i64 } else { 0i64 } }
+  if op == TB_OP_GT { return if cmp_res > 0i64 { 1i64 } else { 0i64 } }
+  if op == TB_OP_GE { return if cmp_res >= 0i64 { 1i64 } else { 0i64 } }
+  return 0i64
+}
+
+export fn table_new() -> Handle {
+  let t: Handle = r6_alloc(TB_HDR_BYTES)
+  let ccap: i64 = 8i64
+  let rcap: i64 = 16i64
+  let cols: Handle = r6_alloc(u64(ccap) * TB_DESC_BYTES)
+  r6_set64(t, TB_HDR_NCOLS, 0i64)
+  r6_set64(t, TB_HDR_CCAP, ccap)
+  r6_set64(t, TB_HDR_COLS, i64(u64(cols)))
+  r6_set64(t, TB_HDR_NROWS, 0i64)
+  r6_set64(t, TB_HDR_RCAP, rcap)
+  return t
+}
+
+export fn table_free(t: Handle) -> i64 {
+  if u64(t) == 0u64 {
+    return 0i64
+  }
+  let ncols: i64 = r6_get64(t, TB_HDR_NCOLS)
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let mut c: i64 = 0i64
+  while c < ncols {
+    let base: i64 = c * TB_DESC_WORDS
+    let nh: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_NAME))))
+    let dh: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+    let ph: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_POOL))))
+    if u64(nh) != 0u64 { r6_free(nh) }
+    if u64(dh) != 0u64 { r6_free(dh) }
+    if u64(ph) != 0u64 { r6_free(ph) }
+    c = c + 1i64
+  }
+  if u64(cols) != 0u64 { r6_free(cols) }
+  r6_free(t)
+  return 0i64
+}
+
+fn tb_add_col(t: Handle, name: Handle, kind: i64) -> i64 {
+  if u64(t) == 0u64 || u64(name) == 0u64 {
+    return -1i64
+  }
+  let ncols: i64 = r6_get64(t, TB_HDR_NCOLS)
+  let mut ccap: i64 = r6_get64(t, TB_HDR_CCAP)
+  let mut cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  if ncols >= ccap {
+    ccap = ccap * 2i64
+    cols = r6_realloc(cols, u64(ccap) * TB_DESC_BYTES)
+    r6_set64(t, TB_HDR_COLS, i64(u64(cols)))
+    r6_set64(t, TB_HDR_CCAP, ccap)
+  }
+  let rcap: i64 = r6_get64(t, TB_HDR_RCAP)
+  let name_copy: Handle = tb_clone_bytes(name)
+  let nhash: u64 = tb_fnv64(name_copy)
+  let elem_bytes: u64 = if kind == TB_COL_STR { 16u64 } else { 8u64 }
+  let data: Handle = r6_alloc(u64(rcap) * elem_bytes)
+  let mut pool: Handle = Handle(0u64)
+  let mut pcap: i64 = 0i64
+  if kind == TB_COL_STR {
+    pcap = 256i64
+    pool = r6_alloc(u64(pcap))
+  }
+  let base: i64 = ncols * TB_DESC_WORDS
+  r6_set64(cols, u64(base + TB_D_KIND), kind)
+  r6_set64(cols, u64(base + TB_D_NAME), i64(u64(name_copy)))
+  r6_set64(cols, u64(base + TB_D_DATA), i64(u64(data)))
+  r6_set64(cols, u64(base + TB_D_POOL), i64(u64(pool)))
+  r6_set64(cols, u64(base + TB_D_PLEN), 0i64)
+  r6_set64(cols, u64(base + TB_D_PCAP), pcap)
+  r6_set64(cols, u64(base + TB_D_NHASH), i64(nhash))
+  r6_set64(t, TB_HDR_NCOLS, ncols + 1i64)
+  return ncols
+}
+
+export fn table_add_col_i64(t: Handle, name: Handle) -> i64 {
+  return tb_add_col(t, name, TB_COL_I64)
+}
+
+export fn table_add_col_f64(t: Handle, name: Handle) -> i64 {
+  return tb_add_col(t, name, TB_COL_F64)
+}
+
+export fn table_add_col_str(t: Handle, name: Handle) -> i64 {
+  return tb_add_col(t, name, TB_COL_STR)
+}
+
+export fn table_ncols(t: Handle) -> i64 {
+  if u64(t) == 0u64 { return 0i64 }
+  return r6_get64(t, TB_HDR_NCOLS)
+}
+
+export fn table_nrows(t: Handle) -> i64 {
+  if u64(t) == 0u64 { return 0i64 }
+  return r6_get64(t, TB_HDR_NROWS)
+}
+
+export fn table_col_idx(t: Handle, name: Handle) -> i64 {
+  if u64(t) == 0u64 || u64(name) == 0u64 {
+    return -1i64
+  }
+  let nh: u64 = tb_fnv64(name)
+  let ncols: i64 = r6_get64(t, TB_HDR_NCOLS)
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let mut c: i64 = 0i64
+  while c < ncols {
+    let base: i64 = c * TB_DESC_WORDS
+    if u64(r6_get64(cols, u64(base + TB_D_NHASH))) == nh {
+      let cn: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_NAME))))
+      if tb_bytes_eq(cn, name) != 0i64 {
+        return c
+      }
+    }
+    c = c + 1i64
+  }
+  return -1i64
+}
+
+export fn table_col_type(t: Handle, col: i64) -> i64 {
+  if u64(t) == 0u64 { return 0i64 }
+  if col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0i64 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  return r6_get64(cols, u64(col * TB_DESC_WORDS + TB_D_KIND))
+}
+
+export fn table_col_name(t: Handle, col: i64) -> Handle {
+  if u64(t) == 0u64 { return Handle(0u64) }
+  if col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return Handle(0u64) }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let nh: Handle = Handle(u64(r6_get64(cols, u64(col * TB_DESC_WORDS + TB_D_NAME))))
+  return tb_clone_bytes(nh)
+}
+
+fn tb_ensure_row_cap(t: Handle, needed: i64) -> i64 {
+  let mut rcap: i64 = r6_get64(t, TB_HDR_RCAP)
+  if needed <= rcap {
+    return 0i64
+  }
+  while needed > rcap {
+    rcap = rcap * 2i64
+  }
+  let ncols: i64 = r6_get64(t, TB_HDR_NCOLS)
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let mut c: i64 = 0i64
+  while c < ncols {
+    let base: i64 = c * TB_DESC_WORDS
+    let kind: i64 = r6_get64(cols, u64(base + TB_D_KIND))
+    let old_d: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+    let elem_bytes: u64 = if kind == TB_COL_STR { 16u64 } else { 8u64 }
+    let new_d: Handle = r6_realloc(old_d, u64(rcap) * elem_bytes)
+    r6_set64(cols, u64(base + TB_D_DATA), i64(u64(new_d)))
+    c = c + 1i64
+  }
+  r6_set64(t, TB_HDR_RCAP, rcap)
+  return 0i64
+}
+
+export fn table_push_row(t: Handle) -> i64 {
+  if u64(t) == 0u64 {
+    return -1i64
+  }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  tb_ensure_row_cap(t, nrows + 1i64)
+  r6_set64(t, TB_HDR_NROWS, nrows + 1i64)
+  return nrows
+}
+
+export fn table_set_i64(t: Handle, col: i64, row: i64, val: i64) -> i64 {
+  if u64(t) == 0u64 { return 0i64 }
+  if col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0i64 }
+  if row < 0i64 || row >= r6_get64(t, TB_HDR_NROWS) { return 0i64 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_I64 { return 0i64 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  r6_set64(data, u64(row), val)
+  return 1i64
+}
+
+export fn table_get_i64(t: Handle, col: i64, row: i64) -> i64 {
+  if u64(t) == 0u64 { return 0i64 }
+  if col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0i64 }
+  if row < 0i64 || row >= r6_get64(t, TB_HDR_NROWS) { return 0i64 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_I64 { return 0i64 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  return r6_get64(data, u64(row))
+}
+
+export fn table_set_f64(t: Handle, col: i64, row: i64, val: f64) -> i64 {
+  if u64(t) == 0u64 { return 0i64 }
+  if col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0i64 }
+  if row < 0i64 || row >= r6_get64(t, TB_HDR_NROWS) { return 0i64 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_F64 { return 0i64 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  r6_setf64(data, u64(row), val)
+  return 1i64
+}
+
+export fn table_get_f64(t: Handle, col: i64, row: i64) -> f64 {
+  if u64(t) == 0u64 { return 0.0 }
+  if col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0.0 }
+  if row < 0i64 || row >= r6_get64(t, TB_HDR_NROWS) { return 0.0 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_F64 { return 0.0 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  return r6_getf64(data, u64(row))
+}
+
+fn tb_str_pool_append(cols: Handle, base: i64, src: Handle, src_off: i64, slen: i64) -> i64 {
+  let plen: i64 = r6_get64(cols, u64(base + TB_D_PLEN))
+  if slen <= 0i64 {
+    return plen
+  }
+  let mut pcap: i64 = r6_get64(cols, u64(base + TB_D_PCAP))
+  let mut pool: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_POOL))))
+  if plen + slen > pcap {
+    while plen + slen > pcap {
+      pcap = pcap * 2i64
+    }
+    pool = r6_realloc(pool, u64(pcap))
+    r6_set64(cols, u64(base + TB_D_POOL), i64(u64(pool)))
+    r6_set64(cols, u64(base + TB_D_PCAP), pcap)
+  }
+  tether src as sp, sn {
+    tether pool as dp, dn {
+      let mut i: i64 = 0i64
+      while i < slen {
+        ptr_set8(dp, u64(plen + i), dn, ptr_get8(sp, u64(src_off + i), sn))
+        i = i + 1i64
+      }
+    }
+  }
+  r6_set64(cols, u64(base + TB_D_PLEN), plen + slen)
+  return plen
+}
+
+export fn table_set_str(t: Handle, col: i64, row: i64, val: Handle) -> i64 {
+  if u64(t) == 0u64 || u64(val) == 0u64 { return 0i64 }
+  if col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0i64 }
+  if row < 0i64 || row >= r6_get64(t, TB_HDR_NROWS) { return 0i64 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_STR { return 0i64 }
+  let slen: i64 = i64(r6_len(val))
+  let off: i64 = tb_str_pool_append(cols, base, val, 0i64, slen)
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  r6_set64(data, u64(row * 2i64), off)
+  r6_set64(data, u64(row * 2i64 + 1i64), slen)
+  return 1i64
+}
+
+export fn table_get_str(t: Handle, col: i64, row: i64) -> Handle {
+  if u64(t) == 0u64 { return Handle(0u64) }
+  if col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return Handle(0u64) }
+  if row < 0i64 || row >= r6_get64(t, TB_HDR_NROWS) { return Handle(0u64) }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_STR { return Handle(0u64) }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  let pool: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_POOL))))
+  let off: i64 = r6_get64(data, u64(row * 2i64))
+  let slen: i64 = r6_get64(data, u64(row * 2i64 + 1i64))
+  let out: Handle = r6_alloc(u64(slen))
+  if slen <= 0i64 {
+    return out
+  }
+  tether pool as pp, pn {
+    tether out as op, on {
+      let mut i: i64 = 0i64
+      while i < slen {
+        ptr_set8(op, u64(i), on, ptr_get8(pp, u64(off + i), pn))
+        i = i + 1i64
+      }
+    }
+  }
+  return out
+}
+
+// ============================================================================
+// Columnar Aggregations (i64 & SIMD v2f64-accelerated f64)
+// ============================================================================
+
+export fn table_sum_i64(t: Handle, col: i64) -> i64 {
+  if u64(t) == 0u64 { return 0i64 }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0i64 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_I64 { return 0i64 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  let mut acc: i64 = 0i64
+  tether data as p, n {
+    let wn: u64 = n / 8u64
+    let mut i: i64 = 0i64
+    while i < nrows {
+      acc = acc + ptr_get64(p, u64(i), wn)
+      i = i + 1i64
+    }
+  }
+  return acc
+}
+
+export fn table_avg_i64(t: Handle, col: i64) -> f64 {
+  if u64(t) == 0u64 { return 0.0 }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 { return 0.0 }
+  return f64(table_sum_i64(t, col)) / f64(nrows)
+}
+
+export fn table_min_i64(t: Handle, col: i64) -> i64 {
+  if u64(t) == 0u64 { return 0i64 }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0i64 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_I64 { return 0i64 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  let mut mn: i64 = 0i64
+  tether data as p, n {
+    let wn: u64 = n / 8u64
+    mn = ptr_get64(p, 0u64, wn)
+    let mut i: i64 = 1i64
+    while i < nrows {
+      let v: i64 = ptr_get64(p, u64(i), wn)
+      if v < mn { mn = v }
+      i = i + 1i64
+    }
+  }
+  return mn
+}
+
+export fn table_max_i64(t: Handle, col: i64) -> i64 {
+  if u64(t) == 0u64 { return 0i64 }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0i64 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_I64 { return 0i64 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  let mut mx: i64 = 0i64
+  tether data as p, n {
+    let wn: u64 = n / 8u64
+    mx = ptr_get64(p, 0u64, wn)
+    let mut i: i64 = 1i64
+    while i < nrows {
+      let v: i64 = ptr_get64(p, u64(i), wn)
+      if v > mx { mx = v }
+      i = i + 1i64
+    }
+  }
+  return mx
+}
+
+// SIMD v2f64-accelerated contiguous f64 column sum
+export fn table_sum_f64(t: Handle, col: i64) -> f64 {
+  if u64(t) == 0u64 { return 0.0 }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0.0 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_F64 { return 0.0 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  let un: u64 = u64(nrows)
+  let mut sum: f64 = 0.0
+  tether data as p, n {
+    let wn: u64 = n / 8u64
+    geis un <= wn
+    let mut acc: v2f64 = v2f64_splat(0.0)
+    let mut i: u64 = 0u64
+    while i + 2u64 <= un {
+      let v: v2f64 = v2f64_make(ptr_getf64(p, i, wn), ptr_getf64(p, i + 1u64, wn))
+      acc = acc + v
+      i = i + 2u64
+    }
+    sum = v2f64_hsum(acc)
+    while i < un {
+      sum = sum + ptr_getf64(p, i, wn)
+      i = i + 1u64
+    }
+  }
+  return sum
+}
+
+export fn table_avg_f64(t: Handle, col: i64) -> f64 {
+  if u64(t) == 0u64 { return 0.0 }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 { return 0.0 }
+  return table_sum_f64(t, col) / f64(nrows)
+}
+
+export fn table_min_f64(t: Handle, col: i64) -> f64 {
+  if u64(t) == 0u64 { return 0.0 }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0.0 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_F64 { return 0.0 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  let mut mn: f64 = 0.0
+  tether data as p, n {
+    let wn: u64 = n / 8u64
+    mn = ptr_getf64(p, 0u64, wn)
+    let mut i: i64 = 1i64
+    while i < nrows {
+      let v: f64 = ptr_getf64(p, u64(i), wn)
+      if v < mn { mn = v }
+      i = i + 1i64
+    }
+  }
+  return mn
+}
+
+export fn table_max_f64(t: Handle, col: i64) -> f64 {
+  if u64(t) == 0u64 { return 0.0 }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || col < 0i64 || col >= r6_get64(t, TB_HDR_NCOLS) { return 0.0 }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  if r6_get64(cols, u64(base + TB_D_KIND)) != TB_COL_F64 { return 0.0 }
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  let mut mx: f64 = 0.0
+  tether data as p, n {
+    let wn: u64 = n / 8u64
+    mx = ptr_getf64(p, 0u64, wn)
+    let mut i: i64 = 1i64
+    while i < nrows {
+      let v: f64 = ptr_getf64(p, u64(i), wn)
+      if v > mx { mx = v }
+      i = i + 1i64
+    }
+  }
+  return mx
+}
+
+export fn table_stats_f64(t: Handle, col: i64) -> ColStatsF64 {
+  if u64(t) == 0u64 {
+    return ColStatsF64 { count: 0i64, sum: 0.0, avg: 0.0, min_val: 0.0, max_val: 0.0 }
+  }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || table_col_type(t, col) != TB_COL_F64 {
+    return ColStatsF64 { count: 0i64, sum: 0.0, avg: 0.0, min_val: 0.0, max_val: 0.0 }
+  }
+  let s: f64 = table_sum_f64(t, col)
+  return ColStatsF64 {
+    count: nrows,
+    sum: s,
+    avg: s / f64(nrows),
+    min_val: table_min_f64(t, col),
+    max_val: table_max_f64(t, col),
+  }
+}
+
+// ============================================================================
+// Relational Filter & Stable O(N log N) Columnar Sort
+// ============================================================================
+
+fn tb_clone_schema(src: Handle) -> Handle {
+  let out: Handle = table_new()
+  let ncols: i64 = r6_get64(src, TB_HDR_NCOLS)
+  let cols: Handle = Handle(u64(r6_get64(src, TB_HDR_COLS)))
+  let mut c: i64 = 0i64
+  while c < ncols {
+    let base: i64 = c * TB_DESC_WORDS
+    let kind: i64 = r6_get64(cols, u64(base + TB_D_KIND))
+    let nh: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_NAME))))
+    tb_add_col(out, nh, kind)
+    c = c + 1i64
+  }
+  return out
+}
+
+// Materializes a new table by gathering rows listed in `row_idxs[0..out_cnt-1]`
+fn tb_gather(src: Handle, row_idxs: Handle, out_cnt: i64) -> Handle {
+  let out: Handle = tb_clone_schema(src)
+  if out_cnt <= 0i64 {
+    return out
+  }
+  tb_ensure_row_cap(out, out_cnt)
+  r6_set64(out, TB_HDR_NROWS, out_cnt)
+
+  let ncols: i64 = r6_get64(src, TB_HDR_NCOLS)
+  let scols: Handle = Handle(u64(r6_get64(src, TB_HDR_COLS)))
+  let dcols: Handle = Handle(u64(r6_get64(out, TB_HDR_COLS)))
+
+  let mut c: i64 = 0i64
+  while c < ncols {
+    let base: i64 = c * TB_DESC_WORDS
+    let kind: i64 = r6_get64(scols, u64(base + TB_D_KIND))
+    let sdata: Handle = Handle(u64(r6_get64(scols, u64(base + TB_D_DATA))))
+    let ddata: Handle = Handle(u64(r6_get64(dcols, u64(base + TB_D_DATA))))
+    if kind == TB_COL_I64 {
+      tether row_idxs as ip, inb {
+        let iwn: u64 = inb / 8u64
+        tether sdata as sp, sn {
+          let swn: u64 = sn / 8u64
+          tether ddata as dp, dn {
+            let dwn: u64 = dn / 8u64
+            let mut r: i64 = 0i64
+            while r < out_cnt {
+              let sr: i64 = ptr_get64(ip, u64(r), iwn)
+              ptr_set64(dp, u64(r), dwn, ptr_get64(sp, u64(sr), swn))
+              r = r + 1i64
+            }
+          }
+        }
+      }
+    } else if kind == TB_COL_F64 {
+      tether row_idxs as ip, inb {
+        let iwn: u64 = inb / 8u64
+        tether sdata as sp, sn {
+          let swn: u64 = sn / 8u64
+          tether ddata as dp, dn {
+            let dwn: u64 = dn / 8u64
+            let mut r: i64 = 0i64
+            while r < out_cnt {
+              let sr: i64 = ptr_get64(ip, u64(r), iwn)
+              ptr_setf64(dp, u64(r), dwn, ptr_getf64(sp, u64(sr), swn))
+              r = r + 1i64
+            }
+          }
+        }
+      }
+    } else {
+      let spool: Handle = Handle(u64(r6_get64(scols, u64(base + TB_D_POOL))))
+      let mut r: i64 = 0i64
+      while r < out_cnt {
+        let sr: i64 = r6_get64(row_idxs, u64(r))
+        let soff: i64 = r6_get64(sdata, u64(sr * 2i64))
+        let slen: i64 = r6_get64(sdata, u64(sr * 2i64 + 1i64))
+        let doff: i64 = tb_str_pool_append(dcols, base, spool, soff, slen)
+        r6_set64(ddata, u64(r * 2i64), doff)
+        r6_set64(ddata, u64(r * 2i64 + 1i64), slen)
+        r = r + 1i64
+      }
+    }
+    c = c + 1i64
+  }
+  return out
+}
+
+export fn table_filter_i64(t: Handle, col: i64, op: i64, rhs: i64) -> Handle {
+  if u64(t) == 0u64 { return Handle(0u64) }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || table_col_type(t, col) != TB_COL_I64 {
+    return tb_clone_schema(t)
+  }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let data: Handle = Handle(u64(r6_get64(cols, u64(col * TB_DESC_WORDS + TB_D_DATA))))
+  let idxs: Handle = r6_alloc(u64(nrows) * 8u64)
+  let mut cnt: i64 = 0i64
+  let mut r: i64 = 0i64
+  while r < nrows {
+    let v: i64 = r6_get64(data, u64(r))
+    let cmp: i64 = if v < rhs { -1i64 } else if v > rhs { 1i64 } else { 0i64 }
+    if tb_cmp_op(cmp, op) != 0i64 {
+      r6_set64(idxs, u64(cnt), r)
+      cnt = cnt + 1i64
+    }
+    r = r + 1i64
+  }
+  let out: Handle = tb_gather(t, idxs, cnt)
+  r6_free(idxs)
+  return out
+}
+
+export fn table_filter_f64(t: Handle, col: i64, op: i64, rhs: f64) -> Handle {
+  if u64(t) == 0u64 { return Handle(0u64) }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || table_col_type(t, col) != TB_COL_F64 {
+    return tb_clone_schema(t)
+  }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let data: Handle = Handle(u64(r6_get64(cols, u64(col * TB_DESC_WORDS + TB_D_DATA))))
+  let idxs: Handle = r6_alloc(u64(nrows) * 8u64)
+  let mut cnt: i64 = 0i64
+  let mut r: i64 = 0i64
+  while r < nrows {
+    let v: f64 = r6_getf64(data, u64(r))
+    let cmp: i64 = if v < rhs { -1i64 } else if v > rhs { 1i64 } else { 0i64 }
+    if tb_cmp_op(cmp, op) != 0i64 {
+      r6_set64(idxs, u64(cnt), r)
+      cnt = cnt + 1i64
+    }
+    r = r + 1i64
+  }
+  let out: Handle = tb_gather(t, idxs, cnt)
+  r6_free(idxs)
+  return out
+}
+
+export fn table_filter_str(t: Handle, col: i64, op: i64, rhs: Handle) -> Handle {
+  if u64(t) == 0u64 || u64(rhs) == 0u64 { return Handle(0u64) }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || table_col_type(t, col) != TB_COL_STR {
+    return tb_clone_schema(t)
+  }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  let pool: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_POOL))))
+  let idxs: Handle = r6_alloc(u64(nrows) * 8u64)
+  let mut cnt: i64 = 0i64
+  let mut r: i64 = 0i64
+  while r < nrows {
+    let off: i64 = r6_get64(data, u64(r * 2i64))
+    let ln: i64 = r6_get64(data, u64(r * 2i64 + 1i64))
+    let cmp: i64 = tb_pool_cmp_handle(pool, off, ln, rhs)
+    if tb_cmp_op(cmp, op) != 0i64 {
+      r6_set64(idxs, u64(cnt), r)
+      cnt = cnt + 1i64
+    }
+    r = r + 1i64
+  }
+  let out: Handle = tb_gather(t, idxs, cnt)
+  r6_free(idxs)
+  return out
+}
+
+// First-class function pointer filter over an i64 column
+export fn table_filter_i64_fn(t: Handle, col: i64, pred: fn(i64) -> i64) -> Handle {
+  if u64(t) == 0u64 { return Handle(0u64) }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  if nrows <= 0i64 || table_col_type(t, col) != TB_COL_I64 {
+    return tb_clone_schema(t)
+  }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let data: Handle = Handle(u64(r6_get64(cols, u64(col * TB_DESC_WORDS + TB_D_DATA))))
+  let idxs: Handle = r6_alloc(u64(nrows) * 8u64)
+  let mut cnt: i64 = 0i64
+  let mut r: i64 = 0i64
+  while r < nrows {
+    if pred(r6_get64(data, u64(r))) != 0i64 {
+      r6_set64(idxs, u64(cnt), r)
+      cnt = cnt + 1i64
+    }
+    r = r + 1i64
+  }
+  let out: Handle = tb_gather(t, idxs, cnt)
+  r6_free(idxs)
+  return out
+}
+
+fn tb_cmp_rows(kind: i64, data: Handle, pool: Handle, ra: i64, rb: i64, asc: i64) -> i64 {
+  let mut cmp: i64 = 0i64
+  if kind == TB_COL_I64 {
+    let a: i64 = r6_get64(data, u64(ra))
+    let b: i64 = r6_get64(data, u64(rb))
+    cmp = if a < b { -1i64 } else if a > b { 1i64 } else { 0i64 }
+  } else if kind == TB_COL_F64 {
+    let a: f64 = r6_getf64(data, u64(ra))
+    let b: f64 = r6_getf64(data, u64(rb))
+    cmp = if a < b { -1i64 } else if a > b { 1i64 } else { 0i64 }
+  } else {
+    let oa: i64 = r6_get64(data, u64(ra * 2i64))
+    let la: i64 = r6_get64(data, u64(ra * 2i64 + 1i64))
+    let ob: i64 = r6_get64(data, u64(rb * 2i64))
+    let lb: i64 = r6_get64(data, u64(rb * 2i64 + 1i64))
+    cmp = tb_pool_cmp_slices(pool, oa, la, ob, lb)
+  }
+  if asc == 0i64 {
+    return 0i64 - cmp
+  }
+  return cmp
+}
+
+// Stable O(N log N) bottom-up merge sort by any column (i64, f64, or str)
+export fn table_sort_by(t: Handle, col: i64, ascending: i64) -> Handle {
+  if u64(t) == 0u64 { return Handle(0u64) }
+  let nrows: i64 = r6_get64(t, TB_HDR_NROWS)
+  let kind: i64 = table_col_type(t, col)
+  if nrows <= 0i64 || kind == 0i64 {
+    return tb_clone_schema(t)
+  }
+  let cols: Handle = Handle(u64(r6_get64(t, TB_HDR_COLS)))
+  let base: i64 = col * TB_DESC_WORDS
+  let data: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_DATA))))
+  let pool: Handle = Handle(u64(r6_get64(cols, u64(base + TB_D_POOL))))
+
+  let mut perm: Handle = r6_alloc(u64(nrows) * 8u64)
+  let mut scratch: Handle = r6_alloc(u64(nrows) * 8u64)
+  let mut i: i64 = 0i64
+  while i < nrows {
+    r6_set64(perm, u64(i), i)
+    i = i + 1i64
+  }
+
+  let mut width: i64 = 1i64
+  while width < nrows {
+    let mut left: i64 = 0i64
+    while left < nrows {
+      let mid_raw: i64 = left + width
+      let mid: i64 = if mid_raw < nrows { mid_raw } else { nrows }
+      let right_raw: i64 = left + width * 2i64
+      let right: i64 = if right_raw < nrows { right_raw } else { nrows }
+      let mut li: i64 = left
+      let mut ri: i64 = mid
+      let mut wp: i64 = left
+      while li < mid && ri < right {
+        let ra: i64 = r6_get64(perm, u64(li))
+        let rb: i64 = r6_get64(perm, u64(ri))
+        // `<= 0` preserves original relative order on ties (stable sort)
+        if tb_cmp_rows(kind, data, pool, ra, rb, ascending) <= 0i64 {
+          r6_set64(scratch, u64(wp), ra)
+          li = li + 1i64
+        } else {
+          r6_set64(scratch, u64(wp), rb)
+          ri = ri + 1i64
+        }
+        wp = wp + 1i64
+      }
+      while li < mid {
+        r6_set64(scratch, u64(wp), r6_get64(perm, u64(li)))
+        li = li + 1i64
+        wp = wp + 1i64
+      }
+      while ri < right {
+        r6_set64(scratch, u64(wp), r6_get64(perm, u64(ri)))
+        ri = ri + 1i64
+        wp = wp + 1i64
+      }
+      left = right
+    }
+    let tmp_h: Handle = perm
+    perm = scratch
+    scratch = tmp_h
+    width = width * 2i64
+  }
+
+  let out: Handle = tb_gather(t, perm, nrows)
+  r6_free(perm)
+  r6_free(scratch)
+  return out
+}

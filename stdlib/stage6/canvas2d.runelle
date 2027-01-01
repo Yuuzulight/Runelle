@@ -1,0 +1,539 @@
+module s6_canvas2d
+
+// Runelle Stage-6 2D RGBA8 Framebuffer & Native PPM/PNG Image Encoders
+// Single-Handle layout:
+//   bytes 0..7   (qword 0): width  (i64)
+//   bytes 8..15  (qword 1): height (i64)
+//   bytes 16..   (w*h*4)  : RGBA8 pixels in row-major order
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+
+const C2D_HDR_BYTES: u64 = 16u64
+const C2D_CRC32_POLY: u64 = 0xEDB88320u64
+const C2D_ADLER_MOD: u64 = 65521u64
+
+export fn canvas_rgba(r: i64, g: i64, b: i64, a: i64) -> u64 {
+  let ur: u64 = u64(r & 255i64)
+  let ug: u64 = u64(g & 255i64)
+  let ub: u64 = u64(b & 255i64)
+  let ua: u64 = u64(a & 255i64)
+  return (ur << 24u64) | (ug << 16u64) | (ub << 8u64) | ua
+}
+
+export fn canvas_new(w: i64, h: i64) -> Handle {
+  geis w > 0i64
+  geis h > 0i64
+  let total: u64 = C2D_HDR_BYTES + u64(w) * u64(h) * 4u64
+  let c: Handle = r6_alloc(total)
+  tether c as p, n {
+    let cap64: u64 = n / 8u64
+    ptr_set64(p, 0u64, cap64, w)
+    ptr_set64(p, 1u64, cap64, h)
+  }
+  return c
+}
+
+export fn canvas_free(c: Handle) -> i64 {
+  return r6_free(c)
+}
+
+export fn canvas_width(c: Handle) -> i64 {
+  let mut w: i64 = 0i64
+  tether c as p, n {
+    w = ptr_get64(p, 0u64, n / 8u64)
+  }
+  return w
+}
+
+export fn canvas_height(c: Handle) -> i64 {
+  let mut h: i64 = 0i64
+  tether c as p, n {
+    h = ptr_get64(p, 1u64, n / 8u64)
+  }
+  return h
+}
+
+export fn canvas_clear(c: Handle, rgba: u64) -> i64 {
+  let r: i64 = i64((rgba >> 24u64) & 255u64)
+  let g: i64 = i64((rgba >> 16u64) & 255u64)
+  let b: i64 = i64((rgba >> 8u64) & 255u64)
+  let a: i64 = i64(rgba & 255u64)
+  tether c as p, n {
+    let w: i64 = ptr_get64(p, 0u64, n / 8u64)
+    let h: i64 = ptr_get64(p, 1u64, n / 8u64)
+    let end: u64 = C2D_HDR_BYTES + u64(w) * u64(h) * 4u64
+    geis end <= n
+    let mut off: u64 = C2D_HDR_BYTES
+    while off < end {
+      ptr_set8(p, off, n, r)
+      ptr_set8(p, off + 1u64, n, g)
+      ptr_set8(p, off + 2u64, n, b)
+      ptr_set8(p, off + 3u64, n, a)
+      off = off + 4u64
+    }
+  }
+  return 0i64
+}
+
+export fn canvas_put_pixel(c: Handle, x: i64, y: i64, rgba: u64) -> i64 {
+  if x < 0i64 || y < 0i64 {
+    return 0i64
+  }
+  tether c as p, n {
+    let w: i64 = ptr_get64(p, 0u64, n / 8u64)
+    let h: i64 = ptr_get64(p, 1u64, n / 8u64)
+    if x < w && y < h {
+      let off: u64 = C2D_HDR_BYTES + (u64(y) * u64(w) + u64(x)) * 4u64
+      ptr_set8(p, off, n, i64((rgba >> 24u64) & 255u64))
+      ptr_set8(p, off + 1u64, n, i64((rgba >> 16u64) & 255u64))
+      ptr_set8(p, off + 2u64, n, i64((rgba >> 8u64) & 255u64))
+      ptr_set8(p, off + 3u64, n, i64(rgba & 255u64))
+    }
+  }
+  return 0i64
+}
+
+export fn canvas_get_pixel(c: Handle, x: i64, y: i64) -> u64 {
+  if x < 0i64 || y < 0i64 {
+    return 0u64
+  }
+  let mut out: u64 = 0u64
+  tether c as p, n {
+    let w: i64 = ptr_get64(p, 0u64, n / 8u64)
+    let h: i64 = ptr_get64(p, 1u64, n / 8u64)
+    if x < w && y < h {
+      let off: u64 = C2D_HDR_BYTES + (u64(y) * u64(w) + u64(x)) * 4u64
+      let r: u64 = u64(ptr_get8(p, off, n))
+      let g: u64 = u64(ptr_get8(p, off + 1u64, n))
+      let b: u64 = u64(ptr_get8(p, off + 2u64, n))
+      let a: u64 = u64(ptr_get8(p, off + 3u64, n))
+      out = (r << 24u64) | (g << 16u64) | (b << 8u64) | a
+    }
+  }
+  return out
+}
+
+// Porter-Duff source-over straight-alpha compositing onto destination pixel.
+export fn canvas_alpha_blend_pixel(c: Handle, x: i64, y: i64, rgba: u64) -> i64 {
+  if x < 0i64 || y < 0i64 {
+    return 0i64
+  }
+  let sr: i64 = i64((rgba >> 24u64) & 255u64)
+  let sg: i64 = i64((rgba >> 16u64) & 255u64)
+  let sb: i64 = i64((rgba >> 8u64) & 255u64)
+  let sa: i64 = i64(rgba & 255u64)
+  if sa == 0i64 {
+    return 0i64
+  }
+  tether c as p, n {
+    let w: i64 = ptr_get64(p, 0u64, n / 8u64)
+    let h: i64 = ptr_get64(p, 1u64, n / 8u64)
+    if x < w && y < h {
+      let off: u64 = C2D_HDR_BYTES + (u64(y) * u64(w) + u64(x)) * 4u64
+      if sa == 255i64 {
+        ptr_set8(p, off, n, sr)
+        ptr_set8(p, off + 1u64, n, sg)
+        ptr_set8(p, off + 2u64, n, sb)
+        ptr_set8(p, off + 3u64, n, 255i64)
+      } else {
+        let dr: i64 = ptr_get8(p, off, n)
+        let dg: i64 = ptr_get8(p, off + 1u64, n)
+        let db: i64 = ptr_get8(p, off + 2u64, n)
+        let da: i64 = ptr_get8(p, off + 3u64, n)
+        let inv_a: i64 = 255i64 - sa
+        let out_a: i64 = sa + (da * inv_a + 127i64) / 255i64
+        if out_a <= 0i64 {
+          ptr_set8(p, off, n, 0i64)
+          ptr_set8(p, off + 1u64, n, 0i64)
+          ptr_set8(p, off + 2u64, n, 0i64)
+          ptr_set8(p, off + 3u64, n, 0i64)
+        } else {
+          let denom: i64 = out_a * 255i64
+          let half: i64 = denom / 2i64
+          let or: i64 = (sr * sa * 255i64 + dr * da * inv_a + half) / denom
+          let og: i64 = (sg * sa * 255i64 + dg * da * inv_a + half) / denom
+          let ob: i64 = (sb * sa * 255i64 + db * da * inv_a + half) / denom
+          ptr_set8(p, off, n, if or > 255i64 { 255i64 } else { or })
+          ptr_set8(p, off + 1u64, n, if og > 255i64 { 255i64 } else { og })
+          ptr_set8(p, off + 2u64, n, if ob > 255i64 { 255i64 } else { ob })
+          ptr_set8(p, off + 3u64, n, if out_a > 255i64 { 255i64 } else { out_a })
+        }
+      }
+    }
+  }
+  return 0i64
+}
+
+export fn canvas_fill_rect(c: Handle, x: i64, y: i64, rw: i64, rh: i64, rgba: u64) -> i64 {
+  if rw <= 0i64 || rh <= 0i64 {
+    return 0i64
+  }
+  let r: i64 = i64((rgba >> 24u64) & 255u64)
+  let g: i64 = i64((rgba >> 16u64) & 255u64)
+  let b: i64 = i64((rgba >> 8u64) & 255u64)
+  let a: i64 = i64(rgba & 255u64)
+  tether c as p, n {
+    let w: i64 = ptr_get64(p, 0u64, n / 8u64)
+    let h: i64 = ptr_get64(p, 1u64, n / 8u64)
+    let x0: i64 = if x < 0i64 { 0i64 } else { x }
+    let y0: i64 = if y < 0i64 { 0i64 } else { y }
+    let x1_raw: i64 = x + rw
+    let y1_raw: i64 = y + rh
+    let x1: i64 = if x1_raw > w { w } else { x1_raw }
+    let y1: i64 = if y1_raw > h { h } else { y1_raw }
+    let uw: u64 = u64(w)
+    let mut py: i64 = y0
+    while py < y1 {
+      let row_off: u64 = C2D_HDR_BYTES + u64(py) * uw * 4u64
+      let mut px: i64 = x0
+      while px < x1 {
+        let off: u64 = row_off + u64(px) * 4u64
+        ptr_set8(p, off, n, r)
+        ptr_set8(p, off + 1u64, n, g)
+        ptr_set8(p, off + 2u64, n, b)
+        ptr_set8(p, off + 3u64, n, a)
+        px = px + 1i64
+      }
+      py = py + 1i64
+    }
+  }
+  return 0i64
+}
+
+// Integer Bresenham line rasterizer.
+export fn canvas_draw_line(c: Handle, x0: i64, y0: i64, x1: i64, y1: i64, rgba: u64) -> i64 {
+  let r: i64 = i64((rgba >> 24u64) & 255u64)
+  let g: i64 = i64((rgba >> 16u64) & 255u64)
+  let b: i64 = i64((rgba >> 8u64) & 255u64)
+  let a: i64 = i64(rgba & 255u64)
+  let dx_raw: i64 = x1 - x0
+  let dy_raw: i64 = y1 - y0
+  let dx: i64 = if dx_raw < 0i64 { -dx_raw } else { dx_raw }
+  let dy: i64 = if dy_raw < 0i64 { dy_raw } else { -dy_raw }
+  let sx: i64 = if x0 < x1 { 1i64 } else { -1i64 }
+  let sy: i64 = if y0 < y1 { 1i64 } else { -1i64 }
+  let mut err: i64 = dx + dy
+  let mut cx: i64 = x0
+  let mut cy: i64 = y0
+  tether c as p, n {
+    let w: i64 = ptr_get64(p, 0u64, n / 8u64)
+    let h: i64 = ptr_get64(p, 1u64, n / 8u64)
+    let uw: u64 = u64(w)
+    let mut done: i64 = 0i64
+    while done == 0i64 {
+      if cx >= 0i64 && cx < w && cy >= 0i64 && cy < h {
+        let off: u64 = C2D_HDR_BYTES + (u64(cy) * uw + u64(cx)) * 4u64
+        ptr_set8(p, off, n, r)
+        ptr_set8(p, off + 1u64, n, g)
+        ptr_set8(p, off + 2u64, n, b)
+        ptr_set8(p, off + 3u64, n, a)
+      }
+      if cx == x1 && cy == y1 {
+        done = 1i64
+      } else {
+        let e2: i64 = err * 2i64
+        if e2 >= dy {
+          err = err + dy
+          cx = cx + sx
+        }
+        if e2 <= dx {
+          err = err + dx
+          cy = cy + sy
+        }
+      }
+    }
+  }
+  return 0i64
+}
+
+export fn canvas_fill_circle(c: Handle, cx: i64, cy: i64, radius: i64, rgba: u64) -> i64 {
+  if radius < 0i64 {
+    return 0i64
+  }
+  let r: i64 = i64((rgba >> 24u64) & 255u64)
+  let g: i64 = i64((rgba >> 16u64) & 255u64)
+  let b: i64 = i64((rgba >> 8u64) & 255u64)
+  let a: i64 = i64(rgba & 255u64)
+  let r2: i64 = radius * radius
+  tether c as p, n {
+    let w: i64 = ptr_get64(p, 0u64, n / 8u64)
+    let h: i64 = ptr_get64(p, 1u64, n / 8u64)
+    let uw: u64 = u64(w)
+    let x0: i64 = if cx - radius < 0i64 { 0i64 } else { cx - radius }
+    let y0: i64 = if cy - radius < 0i64 { 0i64 } else { cy - radius }
+    let x1: i64 = if cx + radius >= w { w - 1i64 } else { cx + radius }
+    let y1: i64 = if cy + radius >= h { h - 1i64 } else { cy + radius }
+    let mut py: i64 = y0
+    while py <= y1 {
+      let dy: i64 = py - cy
+      let dy2: i64 = dy * dy
+      let row_off: u64 = C2D_HDR_BYTES + u64(py) * uw * 4u64
+      let mut px: i64 = x0
+      while px <= x1 {
+        let dx: i64 = px - cx
+        if dx * dx + dy2 <= r2 {
+          let off: u64 = row_off + u64(px) * 4u64
+          ptr_set8(p, off, n, r)
+          ptr_set8(p, off + 1u64, n, g)
+          ptr_set8(p, off + 2u64, n, b)
+          ptr_set8(p, off + 3u64, n, a)
+        }
+        px = px + 1i64
+      }
+      py = py + 1i64
+    }
+  }
+  return 0i64
+}
+
+// ============================================================================
+// Private Binary Formatting & Checksum Helpers
+// ============================================================================
+
+fn c2d_dec_len(v: i64) -> u64 {
+  if v <= 0i64 {
+    return 1u64
+  }
+  let mut cur: i64 = v
+  let mut len: u64 = 0u64
+  while cur > 0i64 {
+    cur = cur / 10i64
+    len = len + 1u64
+  }
+  return len
+}
+
+fn c2d_write_dec(p: u64, off: u64, cap: u64, v: i64) -> u64 {
+  let dlen: u64 = c2d_dec_len(v)
+  let mut cur: i64 = v
+  let mut idx: u64 = dlen
+  while idx > 0u64 {
+    idx = idx - 1u64
+    ptr_set8(p, off + idx, cap, (cur % 10i64) + 48i64)
+    cur = cur / 10i64
+  }
+  return off + dlen
+}
+
+fn c2d_write_be32(p: u64, off: u64, cap: u64, v: u64) -> u64 {
+  ptr_set8(p, off, cap, i64((v >> 24u64) & 255u64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 16u64) & 255u64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 8u64) & 255u64))
+  ptr_set8(p, off + 3u64, cap, i64(v & 255u64))
+  return off + 4u64
+}
+
+fn c2d_crc32_range(p: u64, start: u64, len: u64, cap: u64) -> u64 {
+  let mut crc: u64 = 0xFFFFFFFFu64
+  let end: u64 = start + len
+  let mut i: u64 = start
+  while i < end {
+    let b: u64 = u64(ptr_get8(p, i, cap))
+    crc = crc ^ b
+    let mut bit: i64 = 0i64
+    while bit < 8i64 {
+      if (crc & 1u64) != 0u64 {
+        crc = (crc >> 1u64) ^ C2D_CRC32_POLY
+      } else {
+        crc = crc >> 1u64
+      }
+      bit = bit + 1i64
+    }
+    i = i + 1u64
+  }
+  return crc ^ 0xFFFFFFFFu64
+}
+
+// ============================================================================
+// Native Image Encoders: P6 Binary PPM & RFC 2083 RGBA PNG
+// ============================================================================
+
+export fn canvas_encode_ppm(c: Handle) -> Handle {
+  let w: i64 = canvas_width(c)
+  let h: i64 = canvas_height(c)
+  geis w > 0i64
+  geis h > 0i64
+  // Header: "P6\n" (3) + dec(w) + " " (1) + dec(h) + "\n255\n" (5)
+  let hdr_len: u64 = 3u64 + c2d_dec_len(w) + 1u64 + c2d_dec_len(h) + 5u64
+  let pix_cnt: u64 = u64(w) * u64(h)
+  let out: Handle = r6_alloc(hdr_len + pix_cnt * 3u64)
+  tether c as pc, nc {
+    tether out as po, no {
+      let mut pos: u64 = 0u64
+      ptr_set8(po, pos, no, 80i64) // 'P'
+      ptr_set8(po, pos + 1u64, no, 54i64) // '6'
+      ptr_set8(po, pos + 2u64, no, 10i64) // '\n'
+      pos = pos + 3u64
+      pos = c2d_write_dec(po, pos, no, w)
+      ptr_set8(po, pos, no, 32i64) // ' '
+      pos = pos + 1u64
+      pos = c2d_write_dec(po, pos, no, h)
+      ptr_set8(po, pos, no, 10i64) // '\n'
+      ptr_set8(po, pos + 1u64, no, 50i64) // '2'
+      ptr_set8(po, pos + 2u64, no, 53i64) // '5'
+      ptr_set8(po, pos + 3u64, no, 53i64) // '5'
+      ptr_set8(po, pos + 4u64, no, 10i64) // '\n'
+      pos = pos + 5u64
+
+      let mut i: u64 = 0u64
+      while i < pix_cnt {
+        let src_off: u64 = C2D_HDR_BYTES + i * 4u64
+        ptr_set8(po, pos, no, ptr_get8(pc, src_off, nc))
+        ptr_set8(po, pos + 1u64, no, ptr_get8(pc, src_off + 1u64, nc))
+        ptr_set8(po, pos + 2u64, no, ptr_get8(pc, src_off + 2u64, nc))
+        pos = pos + 3u64
+        i = i + 1u64
+      }
+      geis pos == no
+    }
+  }
+  return out
+}
+
+// Encodes valid RGBA8 PNG: 8-byte signature + IHDR + stored-DEFLATE IDAT (Adler32 + CRC32) + IEND.
+export fn canvas_encode_png(c: Handle) -> Handle {
+  let w: i64 = canvas_width(c)
+  let h: i64 = canvas_height(c)
+  geis w > 0i64
+  geis h > 0i64
+  let uw: u64 = u64(w)
+  let uh: u64 = u64(h)
+  let row_pix_bytes: u64 = uw * 4u64
+  let row_bytes: u64 = 1u64 + row_pix_bytes
+  let raw_len: u64 = uh * row_bytes
+  let num_blocks: u64 = (raw_len + 65534u64) / 65535u64
+  // Zlib stream: 2-byte header + num_blocks*(5-byte stored hdr) + raw_len + 4-byte Adler32
+  let zlib_len: u64 = 2u64 + num_blocks * 5u64 + raw_len + 4u64
+  // Total PNG: 8 sig + (12+13) IHDR + (12+zlib_len) IDAT + 12 IEND = 57 + zlib_len
+  let total_len: u64 = 57u64 + zlib_len
+  let out: Handle = r6_alloc(total_len)
+
+  tether c as pc, nc {
+    tether out as po, no {
+      let mut pos: u64 = 0u64
+
+      // 1. PNG Signature: 89 50 4E 47 0D 0A 1A 0A
+      ptr_set8(po, 0u64, no, 0x89i64)
+      ptr_set8(po, 1u64, no, 0x50i64)
+      ptr_set8(po, 2u64, no, 0x4Ei64)
+      ptr_set8(po, 3u64, no, 0x47i64)
+      ptr_set8(po, 4u64, no, 0x0Di64)
+      ptr_set8(po, 5u64, no, 0x0Ai64)
+      ptr_set8(po, 6u64, no, 0x1Ai64)
+      ptr_set8(po, 7u64, no, 0x0Ai64)
+      pos = 8u64
+
+      // 2. IHDR chunk (length = 13)
+      pos = c2d_write_be32(po, pos, no, 13u64)
+      let ihdr_start: u64 = pos
+      ptr_set8(po, pos, no, 73i64) // 'I'
+      ptr_set8(po, pos + 1u64, no, 72i64) // 'H'
+      ptr_set8(po, pos + 2u64, no, 68i64) // 'D'
+      ptr_set8(po, pos + 3u64, no, 82i64) // 'R'
+      pos = pos + 4u64
+      pos = c2d_write_be32(po, pos, no, uw)
+      pos = c2d_write_be32(po, pos, no, uh)
+      ptr_set8(po, pos, no, 8i64)      // bit depth = 8
+      ptr_set8(po, pos + 1u64, no, 6i64) // color type = 6 (RGBA)
+      ptr_set8(po, pos + 2u64, no, 0i64) // compression = 0 (deflate)
+      ptr_set8(po, pos + 3u64, no, 0i64) // filter = 0
+      ptr_set8(po, pos + 4u64, no, 0i64) // interlace = 0
+      pos = pos + 5u64
+      let ihdr_crc: u64 = c2d_crc32_range(po, ihdr_start, 17u64, no)
+      pos = c2d_write_be32(po, pos, no, ihdr_crc)
+
+      // 3. IDAT chunk (length = zlib_len)
+      pos = c2d_write_be32(po, pos, no, zlib_len)
+      let idat_start: u64 = pos
+      ptr_set8(po, pos, no, 73i64) // 'I'
+      ptr_set8(po, pos + 1u64, no, 68i64) // 'D'
+      ptr_set8(po, pos + 2u64, no, 65i64) // 'A'
+      ptr_set8(po, pos + 3u64, no, 84i64) // 'T'
+      pos = pos + 4u64
+
+      // Zlib header: CMF=0x78, FLG=0x01 (0x7801 % 31 == 0)
+      ptr_set8(po, pos, no, 0x78i64)
+      ptr_set8(po, pos + 1u64, no, 0x01i64)
+      pos = pos + 2u64
+
+      // Stream uncompressed stored DEFLATE blocks + compute Adler32
+      let mut raw_rem: u64 = raw_len
+      let mut blk_rem: u64 = 0u64
+      let mut s1: u64 = 1u64
+      let mut s2: u64 = 0u64
+      let mut y: u64 = 0u64
+      while y < uh {
+        // Filter byte 0 (None) at start of scanline
+        if blk_rem == 0u64 {
+          let blen: u64 = if raw_rem > 65535u64 { 65535u64 } else { raw_rem }
+          let bfinal: i64 = if raw_rem <= 65535u64 { 1i64 } else { 0i64 }
+          let nlen: u64 = 65535u64 - blen
+          ptr_set8(po, pos, no, bfinal)
+          ptr_set8(po, pos + 1u64, no, i64(blen & 255u64))
+          ptr_set8(po, pos + 2u64, no, i64((blen >> 8u64) & 255u64))
+          ptr_set8(po, pos + 3u64, no, i64(nlen & 255u64))
+          ptr_set8(po, pos + 4u64, no, i64((nlen >> 8u64) & 255u64))
+          pos = pos + 5u64
+          blk_rem = blen
+        }
+        ptr_set8(po, pos, no, 0i64)
+        pos = pos + 1u64
+        blk_rem = blk_rem - 1u64
+        raw_rem = raw_rem - 1u64
+        s2 = (s2 + s1) % C2D_ADLER_MOD
+
+        // Scanline RGBA bytes
+        let row_src: u64 = C2D_HDR_BYTES + y * row_pix_bytes
+        let mut bx: u64 = 0u64
+        while bx < row_pix_bytes {
+          if blk_rem == 0u64 {
+            let blen: u64 = if raw_rem > 65535u64 { 65535u64 } else { raw_rem }
+            let bfinal: i64 = if raw_rem <= 65535u64 { 1i64 } else { 0i64 }
+            let nlen: u64 = 65535u64 - blen
+            ptr_set8(po, pos, no, bfinal)
+            ptr_set8(po, pos + 1u64, no, i64(blen & 255u64))
+            ptr_set8(po, pos + 2u64, no, i64((blen >> 8u64) & 255u64))
+            ptr_set8(po, pos + 3u64, no, i64(nlen & 255u64))
+            ptr_set8(po, pos + 4u64, no, i64((nlen >> 8u64) & 255u64))
+            pos = pos + 5u64
+            blk_rem = blen
+          }
+          let byte_val: i64 = ptr_get8(pc, row_src + bx, nc)
+          ptr_set8(po, pos, no, byte_val)
+          pos = pos + 1u64
+          blk_rem = blk_rem - 1u64
+          raw_rem = raw_rem - 1u64
+          s1 = (s1 + u64(byte_val)) % C2D_ADLER_MOD
+          s2 = (s2 + s1) % C2D_ADLER_MOD
+          bx = bx + 1u64
+        }
+        y = y + 1u64
+      }
+      geis raw_rem == 0u64
+      geis blk_rem == 0u64
+
+      // Zlib Adler-32 trailer (big-endian)
+      let adler: u64 = (s2 << 16u64) | s1
+      pos = c2d_write_be32(po, pos, no, adler)
+
+      // IDAT CRC32 over "IDAT" + zlib payload
+      let idat_crc: u64 = c2d_crc32_range(po, idat_start, 4u64 + zlib_len, no)
+      pos = c2d_write_be32(po, pos, no, idat_crc)
+
+      // 4. IEND chunk (length = 0)
+      pos = c2d_write_be32(po, pos, no, 0u64)
+      let iend_start: u64 = pos
+      ptr_set8(po, pos, no, 73i64) // 'I'
+      ptr_set8(po, pos + 1u64, no, 69i64) // 'E'
+      ptr_set8(po, pos + 2u64, no, 78i64) // 'N'
+      ptr_set8(po, pos + 3u64, no, 68i64) // 'D'
+      pos = pos + 4u64
+      let iend_crc: u64 = c2d_crc32_range(po, iend_start, 4u64, no)
+      pos = c2d_write_be32(po, pos, no, iend_crc)
+
+      geis pos == total_len
+    }
+  }
+  return out
+}

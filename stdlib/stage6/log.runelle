@@ -1,0 +1,624 @@
+// Runelle Stage-6 Standard Library: Structured Logging (JSON & logfmt)
+// Supports TRACE..ERROR severity levels, persistent logger context fields,
+// per-record typed fields, and lexical `service LogSink` injection
+// (compatible with both Standard `service`/`provide` and Spell `foundation`/`channel`).
+module s6_log
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+
+// ---------------------------------------------------------------------------
+// Severity Levels, Format Constants & Lexical LogSink Service
+// ---------------------------------------------------------------------------
+
+export fn log_level_trace() -> i64 { return 0i64 }
+export fn log_level_debug() -> i64 { return 1i64 }
+export fn log_level_info() -> i64 { return 2i64 }
+export fn log_level_warn() -> i64 { return 3i64 }
+export fn log_level_error() -> i64 { return 4i64 }
+
+export fn log_fmt_json() -> i64 { return 0i64 }
+export fn log_fmt_logfmt() -> i64 { return 1i64 }
+
+// Lexical capability service for log delivery.
+// Contract: caller owns `line` and frees it after `write_record` returns;
+// sinks wishing to retain `line` must copy its bytes.
+export service LogSink {
+  fn write_record(level: i64, line: Handle) -> i64
+}
+
+export fn log_sink_stdout(level: i64, line: Handle) -> i64 {
+  let _lvl: i64 = level
+  r6_print_str(line)
+  return 0i64
+}
+
+export fn log_sink_stderr(level: i64, line: Handle) -> i64 {
+  let _lvl: i64 = level
+  r6_eprint_str(line)
+  return 0i64
+}
+
+export fn log_sink_noop(level: i64, line: Handle) -> i64 {
+  let _lvl: i64 = level
+  let _ln: u64 = u64(line)
+  return 0i64
+}
+
+// ---------------------------------------------------------------------------
+// Internal Dynamic Byte Buffer & String Helpers (zero handle leaks)
+// ---------------------------------------------------------------------------
+
+fn log_priv_buf_new(init_cap: i64) -> Handle {
+  let cap: i64 = if init_cap < 32i64 { 32i64 } else { init_cap }
+  let b: Handle = r6_alloc(24u64)
+  let d: Handle = r6_alloc(u64(cap))
+  r6_set64(b, 0u64, i64(u64(d)))
+  r6_set64(b, 1u64, 0i64)
+  r6_set64(b, 2u64, cap)
+  return b
+}
+
+fn log_priv_buf_ensure(b: Handle, extra: i64) -> i64 {
+  let cur: i64 = r6_get64(b, 1u64)
+  let mut cap: i64 = r6_get64(b, 2u64)
+  let need: i64 = cur + extra
+  if need <= cap { return 0i64 }
+  while cap < need { cap = cap * 2i64 }
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let nd: Handle = r6_realloc(d, u64(cap))
+  r6_set64(b, 0u64, i64(u64(nd)))
+  r6_set64(b, 2u64, cap)
+  return 0i64
+}
+
+fn log_priv_buf_push(b: Handle, ch: i64) -> i64 {
+  log_priv_buf_ensure(b, 1i64)
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_set8(d, u64(cur), ch & 255i64)
+  r6_set64(b, 1u64, cur + 1i64)
+  return 0i64
+}
+
+fn log_priv_buf_append_h(b: Handle, src: Handle) -> i64 {
+  if u64(src) == 0u64 { return 0i64 }
+  let count: i64 = i64(r6_len(src))
+  if count <= 0i64 { return 0i64 }
+  log_priv_buf_ensure(b, count)
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  tether src as sp, sn {
+    tether d as dp, dn {
+      let mut i: i64 = 0i64
+      while i < count {
+        ptr_set8(dp, u64(cur + i), dn, ptr_get8(sp, u64(i), sn))
+        i = i + 1i64
+      }
+    }
+  }
+  r6_set64(b, 1u64, cur + count)
+  return 0i64
+}
+
+fn log_priv_buf_append_lit(b: Handle, lit: Handle) -> i64 {
+  log_priv_buf_append_h(b, lit)
+  r6_free(lit)
+  return 0i64
+}
+
+fn log_priv_hex_char(nib: i64) -> i64 {
+  if nib < 10i64 { return 48i64 + nib }
+  return 87i64 + nib
+}
+
+fn log_priv_buf_append_i64(b: Handle, val: i64) -> i64 {
+  if val == 0i64 { return log_priv_buf_push(b, 48i64) }
+  let mut uv: u64 = 0u64
+  if val < 0i64 {
+    log_priv_buf_push(b, 45i64)
+    uv = 0u64 - u64(val)
+  } else {
+    uv = u64(val)
+  }
+  let tmp: Handle = r6_alloc(32u64)
+  let mut cnt: i64 = 0i64
+  while uv > 0u64 {
+    let dig: i64 = i64(uv % 10u64)
+    r6_set8(tmp, u64(cnt), 48i64 + dig)
+    cnt = cnt + 1i64
+    uv = uv / 10u64
+  }
+  let mut i: i64 = cnt - 1i64
+  while i >= 0i64 {
+    log_priv_buf_push(b, r6_get8(tmp, u64(i)))
+    i = i - 1i64
+  }
+  r6_free(tmp)
+  return 0i64
+}
+
+fn log_priv_buf_append_json_str(b: Handle, s: Handle) -> i64 {
+  log_priv_buf_push(b, 34i64)
+  if u64(s) != 0u64 {
+    let n: i64 = i64(r6_len(s))
+    let mut i: i64 = 0i64
+    while i < n {
+      let c: i64 = r6_get8(s, u64(i))
+      if c == 34i64 {
+        log_priv_buf_push(b, 92i64)
+        log_priv_buf_push(b, 34i64)
+      } else if c == 92i64 {
+        log_priv_buf_push(b, 92i64)
+        log_priv_buf_push(b, 92i64)
+      } else if c == 8i64 {
+        log_priv_buf_push(b, 92i64)
+        log_priv_buf_push(b, 98i64)
+      } else if c == 12i64 {
+        log_priv_buf_push(b, 92i64)
+        log_priv_buf_push(b, 102i64)
+      } else if c == 10i64 {
+        log_priv_buf_push(b, 92i64)
+        log_priv_buf_push(b, 110i64)
+      } else if c == 13i64 {
+        log_priv_buf_push(b, 92i64)
+        log_priv_buf_push(b, 114i64)
+      } else if c == 9i64 {
+        log_priv_buf_push(b, 92i64)
+        log_priv_buf_push(b, 116i64)
+      } else if c < 32i64 {
+        log_priv_buf_push(b, 92i64)
+        log_priv_buf_push(b, 117i64)
+        log_priv_buf_push(b, 48i64)
+        log_priv_buf_push(b, 48i64)
+        log_priv_buf_push(b, log_priv_hex_char((c >> 4i64) & 15i64))
+        log_priv_buf_push(b, log_priv_hex_char(c & 15i64))
+      } else {
+        log_priv_buf_push(b, c)
+      }
+      i = i + 1i64
+    }
+  }
+  log_priv_buf_push(b, 34i64)
+  return 0i64
+}
+
+fn log_priv_needs_logfmt_quote(s: Handle) -> i64 {
+  if u64(s) == 0u64 { return 1i64 }
+  let n: i64 = i64(r6_len(s))
+  if n == 0i64 { return 1i64 }
+  let mut i: i64 = 0i64
+  while i < n {
+    let c: i64 = r6_get8(s, u64(i))
+    if c <= 32i64 || c == 34i64 || c == 61i64 || c == 92i64 || c >= 127i64 {
+      return 1i64
+    }
+    i = i + 1i64
+  }
+  return 0i64
+}
+
+fn log_priv_buf_append_logfmt_val(b: Handle, s: Handle) -> i64 {
+  if log_priv_needs_logfmt_quote(s) == 0i64 {
+    return log_priv_buf_append_h(b, s)
+  }
+  return log_priv_buf_append_json_str(b, s)
+}
+
+fn log_priv_buf_finish(b: Handle) -> Handle {
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let out: Handle = r6_realloc(d, u64(cur))
+  r6_free(b)
+  return out
+}
+
+fn log_priv_clone(src: Handle) -> Handle {
+  if u64(src) == 0u64 { return r6_alloc(0u64) }
+  let n: u64 = r6_len(src)
+  let out: Handle = r6_alloc(n)
+  if n == 0u64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < n {
+        ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+fn log_priv_lower(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c + 32i64 }
+  return c
+}
+
+fn log_priv_eq_ci_lit(a: Handle, lit: Handle) -> i64 {
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(lit)
+  let mut ok: i64 = if la == lb { 1i64 } else { 0i64 }
+  if ok != 0i64 {
+    let mut i: u64 = 0u64
+    while i < la {
+      if log_priv_lower(r6_get8(a, i)) != log_priv_lower(r6_get8(lit, i)) {
+        ok = 0i64
+        break
+      }
+      i = i + 1u64
+    }
+  }
+  r6_free(lit)
+  return ok
+}
+
+// ---------------------------------------------------------------------------
+// Level Name / Parse Helpers
+// ---------------------------------------------------------------------------
+
+export fn log_level_name(level: i64) -> Handle {
+  if level == 0i64 { return "TRACE" }
+  if level == 1i64 { return "DEBUG" }
+  if level == 2i64 { return "INFO" }
+  if level == 3i64 { return "WARN" }
+  if level == 4i64 { return "ERROR" }
+  return "UNKNOWN"
+}
+
+export fn log_level_parse(name: Handle) -> i64 {
+  if u64(name) == 0u64 { return -1i64 }
+  if log_priv_eq_ci_lit(name, "trace") != 0i64 { return 0i64 }
+  if log_priv_eq_ci_lit(name, "debug") != 0i64 { return 1i64 }
+  if log_priv_eq_ci_lit(name, "info") != 0i64 { return 2i64 }
+  if log_priv_eq_ci_lit(name, "warn") != 0i64 { return 3i64 }
+  if log_priv_eq_ci_lit(name, "warning") != 0i64 { return 3i64 }
+  if log_priv_eq_ci_lit(name, "error") != 0i64 { return 4i64 }
+  return -1i64
+}
+
+// ---------------------------------------------------------------------------
+// Internal Typed Field Table (shared by LogRecord and Logger context)
+// Layout (40 bytes = 5 x i64):
+//   [0] count
+//   [1] cap
+//   [2] keys_h  (array of owned Handle)
+//   [3] kinds_h (array of i64: 0=str, 1=i64, 2=bool)
+//   [4] vals_h  (array of i64: Handle for kind=0, raw i64 for kind=1/2)
+// ---------------------------------------------------------------------------
+
+fn log_priv_fields_new() -> Handle {
+  let cap: i64 = 8i64
+  let tbl: Handle = r6_alloc(40u64)
+  let keys: Handle = r6_alloc(u64(cap * 8i64))
+  let kinds: Handle = r6_alloc(u64(cap * 8i64))
+  let vals: Handle = r6_alloc(u64(cap * 8i64))
+  r6_set64(tbl, 0u64, 0i64)
+  r6_set64(tbl, 1u64, cap)
+  r6_set64(tbl, 2u64, i64(u64(keys)))
+  r6_set64(tbl, 3u64, i64(u64(kinds)))
+  r6_set64(tbl, 4u64, i64(u64(vals)))
+  return tbl
+}
+
+fn log_priv_fields_push(tbl: Handle, key: Handle, kind: i64, raw_val: i64) -> i64 {
+  if u64(tbl) == 0u64 || u64(key) == 0u64 { return -1i64 }
+  let cnt: i64 = r6_get64(tbl, 0u64)
+  let mut cap: i64 = r6_get64(tbl, 1u64)
+  let mut keys: Handle = Handle(u64(r6_get64(tbl, 2u64)))
+  let mut kinds: Handle = Handle(u64(r6_get64(tbl, 3u64)))
+  let mut vals: Handle = Handle(u64(r6_get64(tbl, 4u64)))
+  if cnt == cap {
+    cap = cap * 2i64
+    keys = r6_realloc(keys, u64(cap * 8i64))
+    kinds = r6_realloc(kinds, u64(cap * 8i64))
+    vals = r6_realloc(vals, u64(cap * 8i64))
+    r6_set64(tbl, 1u64, cap)
+    r6_set64(tbl, 2u64, i64(u64(keys)))
+    r6_set64(tbl, 3u64, i64(u64(kinds)))
+    r6_set64(tbl, 4u64, i64(u64(vals)))
+  }
+  let kc: Handle = log_priv_clone(key)
+  let stored_v: i64 = if kind == 0i64 {
+    i64(u64(log_priv_clone(Handle(u64(raw_val)))))
+  } else {
+    raw_val
+  }
+  r6_set64(keys, u64(cnt), i64(u64(kc)))
+  r6_set64(kinds, u64(cnt), kind)
+  r6_set64(vals, u64(cnt), stored_v)
+  r6_set64(tbl, 0u64, cnt + 1i64)
+  return 0i64
+}
+
+fn log_priv_fields_free(tbl: Handle) -> i64 {
+  if u64(tbl) == 0u64 { return 0i64 }
+  let cnt: i64 = r6_get64(tbl, 0u64)
+  let keys: Handle = Handle(u64(r6_get64(tbl, 2u64)))
+  let kinds: Handle = Handle(u64(r6_get64(tbl, 3u64)))
+  let vals: Handle = Handle(u64(r6_get64(tbl, 4u64)))
+  let mut i: i64 = 0i64
+  while i < cnt {
+    let kh: Handle = Handle(u64(r6_get64(keys, u64(i))))
+    if u64(kh) != 0u64 { r6_free(kh) }
+    if r6_get64(kinds, u64(i)) == 0i64 {
+      let vh: Handle = Handle(u64(r6_get64(vals, u64(i))))
+      if u64(vh) != 0u64 { r6_free(vh) }
+    }
+    i = i + 1i64
+  }
+  r6_free(keys)
+  r6_free(kinds)
+  r6_free(vals)
+  r6_free(tbl)
+  return 0i64
+}
+
+fn log_priv_append_fields_json(b: Handle, tbl: Handle) -> i64 {
+  if u64(tbl) == 0u64 { return 0i64 }
+  let cnt: i64 = r6_get64(tbl, 0u64)
+  let keys: Handle = Handle(u64(r6_get64(tbl, 2u64)))
+  let kinds: Handle = Handle(u64(r6_get64(tbl, 3u64)))
+  let vals: Handle = Handle(u64(r6_get64(tbl, 4u64)))
+  let mut i: i64 = 0i64
+  while i < cnt {
+    log_priv_buf_push(b, 44i64)
+    let kh: Handle = Handle(u64(r6_get64(keys, u64(i))))
+    log_priv_buf_append_json_str(b, kh)
+    log_priv_buf_push(b, 58i64)
+    let k: i64 = r6_get64(kinds, u64(i))
+    let v: i64 = r6_get64(vals, u64(i))
+    if k == 0i64 {
+      log_priv_buf_append_json_str(b, Handle(u64(v)))
+    } else if k == 1i64 {
+      log_priv_buf_append_i64(b, v)
+    } else {
+      if v != 0i64 {
+        log_priv_buf_append_lit(b, "true")
+      } else {
+        log_priv_buf_append_lit(b, "false")
+      }
+    }
+    i = i + 1i64
+  }
+  return 0i64
+}
+
+fn log_priv_append_fields_logfmt(b: Handle, tbl: Handle) -> i64 {
+  if u64(tbl) == 0u64 { return 0i64 }
+  let cnt: i64 = r6_get64(tbl, 0u64)
+  let keys: Handle = Handle(u64(r6_get64(tbl, 2u64)))
+  let kinds: Handle = Handle(u64(r6_get64(tbl, 3u64)))
+  let vals: Handle = Handle(u64(r6_get64(tbl, 4u64)))
+  let mut i: i64 = 0i64
+  while i < cnt {
+    log_priv_buf_push(b, 32i64)
+    let kh: Handle = Handle(u64(r6_get64(keys, u64(i))))
+    log_priv_buf_append_h(b, kh)
+    log_priv_buf_push(b, 61i64)
+    let k: i64 = r6_get64(kinds, u64(i))
+    let v: i64 = r6_get64(vals, u64(i))
+    if k == 0i64 {
+      log_priv_buf_append_logfmt_val(b, Handle(u64(v)))
+    } else if k == 1i64 {
+      log_priv_buf_append_i64(b, v)
+    } else {
+      if v != 0i64 {
+        log_priv_buf_append_lit(b, "true")
+      } else {
+        log_priv_buf_append_lit(b, "false")
+      }
+    }
+    i = i + 1i64
+  }
+  return 0i64
+}
+
+// ---------------------------------------------------------------------------
+// Structured Log Record API
+// Layout (32 bytes = 4 x i64):
+//   [0] level
+//   [1] ts_ms
+//   [2] msg_h (owned Handle)
+//   [3] fields_tbl_h (owned Handle)
+// ---------------------------------------------------------------------------
+
+export fn log_record_new(level: i64, ts_ms: i64, msg: Handle) -> Handle {
+  let rec: Handle = r6_alloc(32u64)
+  let msg_c: Handle = log_priv_clone(msg)
+  let tbl: Handle = log_priv_fields_new()
+  r6_set64(rec, 0u64, level)
+  r6_set64(rec, 1u64, ts_ms)
+  r6_set64(rec, 2u64, i64(u64(msg_c)))
+  r6_set64(rec, 3u64, i64(u64(tbl)))
+  return rec
+}
+
+export fn log_field_str(rec: Handle, key: Handle, val: Handle) -> i64 {
+  if u64(rec) == 0u64 { return -1i64 }
+  let tbl: Handle = Handle(u64(r6_get64(rec, 3u64)))
+  return log_priv_fields_push(tbl, key, 0i64, i64(u64(val)))
+}
+
+export fn log_field_i64(rec: Handle, key: Handle, val: i64) -> i64 {
+  if u64(rec) == 0u64 { return -1i64 }
+  let tbl: Handle = Handle(u64(r6_get64(rec, 3u64)))
+  return log_priv_fields_push(tbl, key, 1i64, val)
+}
+
+export fn log_field_bool(rec: Handle, key: Handle, val: i64) -> i64 {
+  if u64(rec) == 0u64 { return -1i64 }
+  let tbl: Handle = Handle(u64(r6_get64(rec, 3u64)))
+  let bv: i64 = if val != 0i64 { 1i64 } else { 0i64 }
+  return log_priv_fields_push(tbl, key, 2i64, bv)
+}
+
+export fn log_record_free(rec: Handle) -> i64 {
+  if u64(rec) == 0u64 { return 0i64 }
+  let msg_h: Handle = Handle(u64(r6_get64(rec, 2u64)))
+  let tbl_h: Handle = Handle(u64(r6_get64(rec, 3u64)))
+  if u64(msg_h) != 0u64 { r6_free(msg_h) }
+  log_priv_fields_free(tbl_h)
+  r6_free(rec)
+  return 0i64
+}
+
+fn log_priv_format_json_with_ctx(rec: Handle, ctx_tbl: Handle) -> Handle {
+  let level: i64 = r6_get64(rec, 0u64)
+  let ts_ms: i64 = r6_get64(rec, 1u64)
+  let msg_h: Handle = Handle(u64(r6_get64(rec, 2u64)))
+  let rec_tbl: Handle = Handle(u64(r6_get64(rec, 3u64)))
+  let lvl_name: Handle = log_level_name(level)
+
+  let b: Handle = log_priv_buf_new(128i64)
+  log_priv_buf_append_lit(b, "{\"ts\":")
+  log_priv_buf_append_i64(b, ts_ms)
+  log_priv_buf_append_lit(b, ",\"level\":")
+  log_priv_buf_append_json_str(b, lvl_name)
+  log_priv_buf_append_lit(b, ",\"msg\":")
+  log_priv_buf_append_json_str(b, msg_h)
+  r6_free(lvl_name)
+
+  log_priv_append_fields_json(b, ctx_tbl)
+  log_priv_append_fields_json(b, rec_tbl)
+  log_priv_buf_push(b, 125i64)
+  return log_priv_buf_finish(b)
+}
+
+fn log_priv_format_logfmt_with_ctx(rec: Handle, ctx_tbl: Handle) -> Handle {
+  let level: i64 = r6_get64(rec, 0u64)
+  let ts_ms: i64 = r6_get64(rec, 1u64)
+  let msg_h: Handle = Handle(u64(r6_get64(rec, 2u64)))
+  let rec_tbl: Handle = Handle(u64(r6_get64(rec, 3u64)))
+  let lvl_name: Handle = log_level_name(level)
+
+  let b: Handle = log_priv_buf_new(128i64)
+  log_priv_buf_append_lit(b, "ts=")
+  log_priv_buf_append_i64(b, ts_ms)
+  log_priv_buf_append_lit(b, " level=")
+  log_priv_buf_append_h(b, lvl_name)
+  log_priv_buf_append_lit(b, " msg=")
+  log_priv_buf_append_logfmt_val(b, msg_h)
+  r6_free(lvl_name)
+
+  log_priv_append_fields_logfmt(b, ctx_tbl)
+  log_priv_append_fields_logfmt(b, rec_tbl)
+  return log_priv_buf_finish(b)
+}
+
+export fn log_format_json(rec: Handle) -> Handle {
+  if u64(rec) == 0u64 { return r6_alloc(0u64) }
+  return log_priv_format_json_with_ctx(rec, Handle(0u64))
+}
+
+export fn log_format_logfmt(rec: Handle) -> Handle {
+  if u64(rec) == 0u64 { return r6_alloc(0u64) }
+  return log_priv_format_logfmt_with_ctx(rec, Handle(0u64))
+}
+
+// ---------------------------------------------------------------------------
+// Stateful Logger with Level Filter, Format Mode & Persistent Context Fields
+// Layout (40 bytes = 5 x i64):
+//   [0] min_level
+//   [1] format (0=json, 1=logfmt)
+//   [2] ctx_fields_tbl_h
+//   [3] emitted_count
+//   [4] dropped_count
+// ---------------------------------------------------------------------------
+
+export fn logger_new(min_level: i64, format: i64) -> Handle {
+  let lg: Handle = r6_alloc(40u64)
+  let ctx: Handle = log_priv_fields_new()
+  r6_set64(lg, 0u64, min_level)
+  r6_set64(lg, 1u64, format)
+  r6_set64(lg, 2u64, i64(u64(ctx)))
+  r6_set64(lg, 3u64, 0i64)
+  r6_set64(lg, 4u64, 0i64)
+  return lg
+}
+
+export fn logger_set_level(lg: Handle, min_level: i64) -> i64 {
+  if u64(lg) == 0u64 { return -1i64 }
+  r6_set64(lg, 0u64, min_level)
+  return 0i64
+}
+
+export fn logger_set_format(lg: Handle, format: i64) -> i64 {
+  if u64(lg) == 0u64 { return -1i64 }
+  r6_set64(lg, 1u64, format)
+  return 0i64
+}
+
+export fn logger_min_level(lg: Handle) -> i64 {
+  if u64(lg) == 0u64 { return 0i64 }
+  return r6_get64(lg, 0u64)
+}
+
+export fn logger_emitted_count(lg: Handle) -> i64 {
+  if u64(lg) == 0u64 { return 0i64 }
+  return r6_get64(lg, 3u64)
+}
+
+export fn logger_dropped_count(lg: Handle) -> i64 {
+  if u64(lg) == 0u64 { return 0i64 }
+  return r6_get64(lg, 4u64)
+}
+
+export fn logger_with_str(lg: Handle, key: Handle, val: Handle) -> i64 {
+  if u64(lg) == 0u64 { return -1i64 }
+  let ctx: Handle = Handle(u64(r6_get64(lg, 2u64)))
+  return log_priv_fields_push(ctx, key, 0i64, i64(u64(val)))
+}
+
+export fn logger_with_i64(lg: Handle, key: Handle, val: i64) -> i64 {
+  if u64(lg) == 0u64 { return -1i64 }
+  let ctx: Handle = Handle(u64(r6_get64(lg, 2u64)))
+  return log_priv_fields_push(ctx, key, 1i64, val)
+}
+
+export fn logger_emit(lg: Handle, rec: Handle) -> i64 {
+  if u64(lg) == 0u64 || u64(rec) == 0u64 { return -1i64 }
+  let min_lvl: i64 = r6_get64(lg, 0u64)
+  let rec_lvl: i64 = r6_get64(rec, 0u64)
+  if rec_lvl < min_lvl {
+    let dropped: i64 = r6_get64(lg, 4u64)
+    r6_set64(lg, 4u64, dropped + 1i64)
+    return 0i64
+  }
+  let fmt: i64 = r6_get64(lg, 1u64)
+  let ctx: Handle = Handle(u64(r6_get64(lg, 2u64)))
+  let line: Handle = if fmt == 1i64 {
+    log_priv_format_logfmt_with_ctx(rec, ctx)
+  } else {
+    log_priv_format_json_with_ctx(rec, ctx)
+  }
+  LogSink::write_record(rec_lvl, line)
+  r6_free(line)
+  let emitted: i64 = r6_get64(lg, 3u64)
+  r6_set64(lg, 3u64, emitted + 1i64)
+  return 1i64
+}
+
+export fn logger_log(lg: Handle, level: i64, ts_ms: i64, msg: Handle) -> i64 {
+  if u64(lg) == 0u64 { return -1i64 }
+  let rec: Handle = log_record_new(level, ts_ms, msg)
+  let rc: i64 = logger_emit(lg, rec)
+  log_record_free(rec)
+  return rc
+}
+
+export fn logger_free(lg: Handle) -> i64 {
+  if u64(lg) == 0u64 { return 0i64 }
+  let ctx: Handle = Handle(u64(r6_get64(lg, 2u64)))
+  log_priv_fields_free(ctx)
+  r6_free(lg)
+  return 0i64
+}

@@ -1,0 +1,286 @@
+// Runelle Stage-6d Standard Library: Binary Wire Codec (ULEB128, ZigZag, PackWriter/PackReader)
+// Pure Stage-6c Runelle (SROA LebDecode, pinned tether I/O, zero-leak streaming codec)
+module s6_binpack
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// 2-field SROA decode result: next_off > off on success, next_off == off on truncated/overflow error.
+export struct LebDecode {
+  val: u64,
+  next_off: u64,
+}
+
+// Branchless 64-bit ZigZag encode: maps signed i64 (0, -1, 1, -2, ...) -> (0, 1, 2, 3, ...).
+export fn zigzag_encode(v: i64) -> u64 {
+  return shl(u64(v), 1u64) ^ u64(shr(v, 63u64))
+}
+
+// Branchless 64-bit ZigZag decode: exact inverse of zigzag_encode across all 2^64 values.
+export fn zigzag_decode(u: u64) -> i64 {
+  return i64(shr(u, 1u64) ^ (0u64 - (u & 1u64)))
+}
+
+// Encodes unsigned 64-bit integer `v` into a newly allocated 1..10 byte ULEB128 buffer.
+export fn uleb128_encode(v: u64) -> Handle {
+  let mut cnt: u64 = 1u64
+  let mut t: u64 = shr(v, 7u64)
+  while t > 0u64 {
+    cnt = cnt + 1u64
+    t = shr(t, 7u64)
+  }
+  let out: Handle = r6_alloc(cnt)
+  tether out as dp, dn {
+    let mut cur: u64 = v
+    let mut i: u64 = 0u64
+    while i < cnt {
+      let mut byte: u64 = cur & 127u64
+      cur = shr(cur, 7u64)
+      if cur > 0u64 {
+        byte = byte | 128u64
+      }
+      ptr_set8(dp, i, dn, i64(byte))
+      i = i + 1u64
+    }
+  }
+  return out
+}
+
+fn s6bp_decode_leb_ptr(p: u64, n: u64, off: u64) -> LebDecode {
+  if off >= n {
+    return LebDecode { val: 0u64, next_off: off }
+  }
+  let mut res: u64 = 0u64
+  let mut shift: u64 = 0u64
+  let mut pos: u64 = off
+  while pos < n {
+    let b: u64 = u64(ptr_get8(p, pos, n)) & 255u64
+    pos = pos + 1u64
+    if shift == 63u64 {
+      // 10th byte may carry only bit 0 (value 0 or 1) and must terminate
+      if b > 1u64 {
+        return LebDecode { val: 0u64, next_off: off }
+      }
+      res = res | shl(b, 63u64)
+      return LebDecode { val: res, next_off: pos }
+    }
+    res = res | shl(b & 127u64, shift)
+    if (b & 128u64) == 0u64 {
+      return LebDecode { val: res, next_off: pos }
+    }
+    shift = shift + 7u64
+  }
+  return LebDecode { val: 0u64, next_off: off }
+}
+
+// Decodes a ULEB128 unsigned 64-bit integer from `buf` starting at `off`.
+// On success returns LebDecode { val, next_off } with next_off > off; on error next_off == off.
+export fn uleb128_decode(buf: Handle, off: u64) -> LebDecode {
+  if r6_len(buf) == 0u64 {
+    return LebDecode { val: 0u64, next_off: off }
+  }
+  tether buf as p, n {
+    return s6bp_decode_leb_ptr(p, n, off)
+  }
+  return LebDecode { val: 0u64, next_off: off }
+}
+
+// --- Streaming PackWriter (24-byte header: [0]=len, [1]=cap, [2]=data_handle) ---
+
+fn s6bp_writer_ensure(w: Handle, extra: u64) -> Handle {
+  let len: u64 = u64(r6_get64(w, 0u64))
+  let mut cap: u64 = u64(r6_get64(w, 1u64))
+  let mut data: Handle = Handle(u64(r6_get64(w, 2u64)))
+  geis extra <= 0xFFFFFFFFFFFFFFFFu64 - len
+  let need: u64 = len + extra
+  if need > cap {
+    if cap < 64u64 {
+      cap = 64u64
+    }
+    while cap < need {
+      cap = cap * 2u64
+    }
+    data = r6_realloc(data, cap)
+    r6_set64(w, 1u64, i64(cap))
+    r6_set64(w, 2u64, i64(u64(data)))
+  }
+  return data
+}
+
+// Allocates a new streaming binary PackWriter handle.
+export fn pack_writer_new() -> Handle {
+  let w: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(64u64)
+  r6_set64(w, 0u64, 0i64)
+  r6_set64(w, 1u64, 64i64)
+  r6_set64(w, 2u64, i64(u64(data)))
+  return w
+}
+
+// Frees a PackWriter and its backing buffer.
+export fn pack_writer_free(w: Handle) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(w, 2u64)))
+  r6_free(data)
+  return r6_free(w)
+}
+
+// Appends a ULEB128-encoded u64 to writer `w`. Returns new byte length.
+export fn pack_writer_write_u64(w: Handle, v: u64) -> i64 {
+  let data: Handle = s6bp_writer_ensure(w, 10u64)
+  let mut pos: u64 = u64(r6_get64(w, 0u64))
+  tether data as dp, dn {
+    let mut cur: u64 = v
+    let mut done: i64 = 0i64
+    while done == 0i64 {
+      let mut byte: u64 = cur & 127u64
+      cur = shr(cur, 7u64)
+      if cur > 0u64 {
+        byte = byte | 128u64
+      } else {
+        done = 1i64
+      }
+      ptr_set8(dp, pos, dn, i64(byte))
+      pos = pos + 1u64
+    }
+  }
+  r6_set64(w, 0u64, i64(pos))
+  return i64(pos)
+}
+
+// Appends a ZigZag + ULEB128-encoded signed i64 to writer `w`. Returns new byte length.
+export fn pack_writer_write_i64(w: Handle, v: i64) -> i64 {
+  return pack_writer_write_u64(w, zigzag_encode(v))
+}
+
+// Appends a length-prefixed (ULEB128 len + raw bytes) string/byte buffer to writer `w`.
+export fn pack_writer_write_str(w: Handle, s: str) -> i64 {
+  let slen: u64 = r6_len(s)
+  pack_writer_write_u64(w, slen)
+  if slen == 0u64 {
+    return r6_get64(w, 0u64)
+  }
+  let data: Handle = s6bp_writer_ensure(w, slen)
+  let pos: u64 = u64(r6_get64(w, 0u64))
+  tether s as sp, sn {
+    tether data as dp, dn {
+      let mut i: u64 = 0u64
+      while i < sn {
+        ptr_set8(dp, pos + i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  let next_pos: u64 = pos + slen
+  r6_set64(w, 0u64, i64(next_pos))
+  return i64(next_pos)
+}
+
+// Materializes the written bytes into a newly allocated exact-length Handle.
+// Caller still releases `w` via pack_writer_free(w).
+export fn pack_writer_finish(w: Handle) -> Handle {
+  let len: u64 = u64(r6_get64(w, 0u64))
+  let out: Handle = r6_alloc(len)
+  if len > 0u64 {
+    let data: Handle = Handle(u64(r6_get64(w, 2u64)))
+    tether data as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < len {
+          ptr_set8(dp, i, dn, ptr_get8(sp, i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+// --- Streaming PackReader (24-byte header: [0]=buf_handle (borrowed), [1]=pos, [2]=err) ---
+
+// Creates a streaming PackReader over borrowed buffer `buf` starting at offset 0.
+export fn pack_reader_new(buf: Handle) -> Handle {
+  let r: Handle = r6_alloc(24u64)
+  r6_set64(r, 0u64, i64(u64(buf)))
+  r6_set64(r, 1u64, 0i64)
+  r6_set64(r, 2u64, 0i64)
+  return r
+}
+
+// Frees a PackReader handle (does NOT free the borrowed input buffer).
+export fn pack_reader_free(r: Handle) -> i64 {
+  return r6_free(r)
+}
+
+// Returns current byte cursor position of reader `r`.
+export fn pack_reader_pos(r: Handle) -> u64 {
+  return u64(r6_get64(r, 1u64))
+}
+
+// Returns 1 if reader `r` has encountered no errors, else 0.
+export fn pack_reader_ok(r: Handle) -> i64 {
+  if r6_get64(r, 2u64) == 0i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+// Reads next ULEB128-encoded u64 from reader `r` (sets error flag & returns 0 on failure).
+export fn pack_reader_read_u64(r: Handle) -> u64 {
+  if r6_get64(r, 2u64) != 0i64 {
+    return 0u64
+  }
+  let buf: Handle = Handle(u64(r6_get64(r, 0u64)))
+  let pos: u64 = u64(r6_get64(r, 1u64))
+  let dec: LebDecode = uleb128_decode(buf, pos)
+  if dec.next_off == pos {
+    r6_set64(r, 2u64, 1i64)
+    return 0u64
+  }
+  r6_set64(r, 1u64, i64(dec.next_off))
+  return dec.val
+}
+
+// Reads next ZigZag + ULEB128-encoded signed i64 from reader `r`.
+export fn pack_reader_read_i64(r: Handle) -> i64 {
+  let u: u64 = pack_reader_read_u64(r)
+  if r6_get64(r, 2u64) != 0i64 {
+    return 0i64
+  }
+  return zigzag_decode(u)
+}
+
+// Reads next length-prefixed String from reader `r` (returns 0-byte String & sets error on truncation).
+export fn pack_reader_read_str(r: Handle) -> String {
+  if r6_get64(r, 2u64) != 0i64 {
+    return r6_alloc(0u64)
+  }
+  let slen: u64 = pack_reader_read_u64(r)
+  if r6_get64(r, 2u64) != 0i64 {
+    return r6_alloc(0u64)
+  }
+  let buf: Handle = Handle(u64(r6_get64(r, 0u64)))
+  let pos: u64 = u64(r6_get64(r, 1u64))
+  let total: u64 = r6_len(buf)
+  if pos > total || slen > total - pos {
+    r6_set64(r, 2u64, 1i64)
+    return r6_alloc(0u64)
+  }
+  let out: Handle = r6_alloc(slen)
+  if slen > 0u64 {
+    tether buf as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < slen {
+          ptr_set8(dp, i, dn, ptr_get8(sp, pos + i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  r6_set64(r, 1u64, i64(pos + slen))
+  return out
+}

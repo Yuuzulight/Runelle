@@ -3,6 +3,8 @@
 const {
   KEYWORD_DOCS,
   BUILTIN_DOCS,
+  STAGE6_BUILTIN_DOCS,
+  STAGE6_RUNTIME_DOCS,
   TYPE_DOCS,
   ensureStage4Effects,
   findStage4Export,
@@ -108,6 +110,11 @@ function formatExternHover(ext) {
   }
   const parts = [`\`\`\`runelle\n${ext.signature}\n\`\`\``];
   parts.push('External C runtime binding (`extern ' + ext.keyword + '`)');
+  const rtDoc = STAGE6_RUNTIME_DOCS[ext.name];
+  if (rtDoc) {
+    parts.push(rtDoc.summary);
+    if (rtDoc.detail) parts.push(rtDoc.detail);
+  }
   if (eff) {
     const caps = eff.caps || [];
     const faults = eff.faults || [];
@@ -117,6 +124,18 @@ function formatExternHover(ext) {
       inferredCapabilities: caps,
       inferredFaults: faults,
     }));
+  }
+  return parts.join('\n\n');
+}
+
+function formatServiceHover(svc, moduleName) {
+  const code = ['```runelle', svc.signature, '```'].join('\n');
+  const dialectNote = svc.keyword === 'foundation'
+    ? 'Spell dialect lexical service `foundation` ↔ `service`'
+    : 'Stage-6 lexical service `service` ↔ `foundation`';
+  const parts = [code, moduleName ? `${dialectNote} · Module \`${moduleName}\`` : dialectNote];
+  if (svc.methods && svc.methods.length > 0) {
+    parts.push('**Operations**\n' + svc.methods.map(m => `- \`${m.signature}\``).join('\n'));
   }
   return parts.join('\n\n');
 }
@@ -344,11 +363,30 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
       }
     }
   }
+  for (const svc of analysis.services || []) {
+    if (svc.keywordToken === token) return markdownHover(formatKeywordHover(word), range);
+    for (const m of svc.methods || []) {
+      if (m.keywordToken === token) return markdownHover(formatKeywordHover(word), range);
+      if (m.token === token) {
+        return markdownHover(
+          `\`\`\`runelle\n${m.signature}\n\`\`\`\n\nOperation of lexical ${svc.keyword} \`${svc.name}\` (\`${svc.name}::${m.name}\`).`,
+          range,
+        );
+      }
+    }
+  }
   for (const c of analysis.constants) {
     if (c.keywordToken === token) return markdownHover(formatKeywordHover(word), range);
   }
   for (const imp of analysis.impls) {
     if (imp.keywordToken === token) return markdownHover(formatKeywordHover(word), range);
+    for (const m of imp.methods || []) {
+      if (m.keywordToken === token) return markdownHover(formatKeywordHover(word), range);
+      if (m.token === token) {
+        const ctx = imp.traitName ? `Trait \`${imp.traitName}\` method on \`${imp.targetType}\`` : `Inherent method on \`${imp.targetType}\``;
+        return markdownHover(`\`\`\`runelle\n${m.signature}\n\`\`\`\n\n${ctx}.`, range);
+      }
+    }
   }
   for (const job of analysis.jobs) {
     if (job.keywordToken === token) return markdownHover(formatKeywordHover(word), range);
@@ -360,8 +398,62 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
     }
   }
 
-  // 4. Dot-member access (.field, .variant, .method)
+  // 4. Path (`::`), provide/channel handler key, and Dot (`.`) member access
   const scope = findEnclosingScope(analysis, position);
+  if (next?.word === ':') {
+    let d = 0;
+    let openB = index - 1;
+    while (openB >= 0) {
+      const w = codeTokens[openB].word;
+      if (w === '}') d++;
+      else if (w === '{') {
+        if (d === 0) break;
+        d--;
+      }
+      openB--;
+    }
+    const svcNameTok = codeTokens[openB - 1];
+    const provTok = codeTokens[openB - 2];
+    if ((provTok?.word === 'provide' || provTok?.word === 'channel') && svcNameTok?.kind === 'ident') {
+      const svc = analysis.servicesByName?.get(svcNameTok.word);
+      const m = svc?.methodsByName?.get(word);
+      if (m) {
+        return markdownHover(
+          `\`\`\`runelle\n${m.signature}\n\`\`\`\n\nHandler binding for lexical ${svc.keyword} operation \`${svc.name}::${m.name}\`.`,
+          range,
+        );
+      }
+    }
+  }
+  if (prev?.word === '::' && codeTokens[index - 2]?.kind === 'ident') {
+    const qual = codeTokens[index - 2].word;
+    const svc = analysis.servicesByName?.get(qual);
+    if (svc) {
+      const m = svc.methodsByName?.get(word);
+      if (m) {
+        return markdownHover(
+          `\`\`\`runelle\n${m.signature}\n\`\`\`\n\nOperation of lexical ${svc.keyword} \`${svc.name}\` (\`${svc.name}::${m.name}\`).`,
+          range,
+        );
+      }
+    }
+    const en = analysis.enumsByName.get(qual);
+    if (en) {
+      const variant = en.variantsByName.get(word);
+      if (variant) {
+        const sig = variant.payloadType ? `${en.name}::${variant.name}(${variant.payloadType})` : `${en.name}::${variant.name}`;
+        return markdownHover(`\`\`\`runelle\n(variant) ${sig}\n\`\`\`\n\nVariant of \`${en.signature}\`.`, range);
+      }
+    }
+    for (const imp of analysis.impls || []) {
+      if (imp.targetType === qual && imp.methodsByName?.has(word)) {
+        const m = imp.methodsByName.get(word);
+        const ctx = imp.traitName ? `Trait \`${imp.traitName}\` method on \`${qual}\`` : `Associated method on \`${qual}\``;
+        return markdownHover(`\`\`\`runelle\n${m.signature}\n\`\`\`\n\n${ctx}.`, range);
+      }
+    }
+  }
+
   if (prev?.word === '.') {
     const recvTypeRaw = inferReceiverType(analysis, codeTokens, index - 1, scope);
     const recvType = recvTypeRaw && !recvTypeRaw.includes(':') ? stripGenericArgs(recvTypeRaw) : recvTypeRaw;
@@ -387,6 +479,13 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
             range,
           );
         }
+        for (const imp of analysis.impls || []) {
+          if (imp.targetType === recvType && imp.methodsByName?.has(word)) {
+            const m = imp.methodsByName.get(word);
+            const ctx = imp.traitName ? `Trait \`${imp.traitName}\` method on \`${recvType}\`` : `Method on \`${recvType}\``;
+            return markdownHover(`\`\`\`runelle\n${m.signature}\n\`\`\`\n\n${ctx}.`, range);
+          }
+        }
       } else if (analysis.collectionsByName.has(recvType) && BUILTIN_DOCS[word]) {
         const b = BUILTIN_DOCS[word];
         return markdownHover(`\`\`\`runelle\n${b.signature}\n\`\`\`\n\n${b.summary}\n\n${b.detail}`, range);
@@ -400,11 +499,22 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
     }
   }
 
-  // 5. Enclosing scope parameters, local bindings, match bindings, generic param
+  // 5. Enclosing scope parameters, local bindings, tether bindings, match bindings, generic param
   if (scope) {
     if ((scope.genericParams && scope.genericParams.includes(word)) || (scope.genericParam && word === scope.genericParam)) {
       const bound = scope.genericBound ? `: ${scope.genericBound}` : '';
       return markdownHover(`\`\`\`runelle\n(type parameter) ${word}${bound}\n\`\`\`\n\nGeneric type parameter of \`${scope.name}\`.`, range);
+    }
+    if (scope.tetherBindings) {
+      for (const tb of scope.tetherBindings) {
+        if (tb.name === word && index >= tb.scopeStartIdx && index <= tb.scopeEndIdx) {
+          const roleDesc = tb.role === 'ptr' ? 'Pinned raw buffer address (`u64`)' : 'Pinned buffer byte length (`u64`)';
+          return markdownHover(
+            `\`\`\`runelle\n(${tb.keyword} ${tb.role}) ${tb.name}: ${tb.type}\n\`\`\`\n\n${roleDesc} bound by \`${tb.keyword} ... as ...\`.`,
+            range,
+          );
+        }
+      }
     }
     if (scope.matchBindings) {
       for (const mb of scope.matchBindings) {
@@ -428,7 +538,7 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
     }
   }
 
-  // 6. Local declarations (externs, functions, structs, enums, collections, traits, constants, jobs)
+  // 6. Local declarations (externs, functions, services, structs, enums, collections, traits, constants, jobs)
   const localExtern = analysis.externsByName?.get(word);
   if (localExtern && (localExtern.token === token || next?.word === '(')) {
     return markdownHover(formatExternHover(localExtern), range);
@@ -438,7 +548,8 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
   if (localFn) {
     const isDeclTok = localFn.token === token;
     const isCallOrRef = isDeclTok || next?.word === '(' || next?.word === '<' ||
-      prev?.word === ',' || prev?.word === '=' || prev?.word === '->' || next?.word === '->' || next?.word === ';';
+      prev?.word === ',' || prev?.word === '=' || prev?.word === '->' || next?.word === '->' || next?.word === ';' ||
+      prev?.word === ':';
     if (isCallOrRef) {
       const stdMod = analysis.unitName ? stdlibCatalog?.get(analysis.unitName) : null;
       const stdExport = stdMod?.exports.get(word);
@@ -452,6 +563,11 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
         range,
       );
     }
+  }
+
+  const localSvc = analysis.servicesByName?.get(word);
+  if (localSvc) {
+    return markdownHover(formatServiceHover(localSvc, analysis.unitName), range);
   }
 
   const localStruct = analysis.structsByName.get(word);
@@ -474,7 +590,10 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
 
   const localTrait = analysis.traitsByName.get(word);
   if (localTrait) {
-    return markdownHover(`\`\`\`runelle\n${localTrait.signature}\n\`\`\`\n\nComparison trait defining \`${localTrait.methodName}(Self, Self) -> Bool\`.`, range);
+    const methodList = (localTrait.methods && localTrait.methods.length > 0)
+      ? localTrait.methods.map(m => `- \`${m.signature}\``).join('\n')
+      : `- \`${localTrait.methodName}(Self, Self) -> Bool\``;
+    return markdownHover(`\`\`\`runelle\n${localTrait.signature}\n\`\`\`\n\nTrait interface:\n${methodList}`, range);
   }
 
   const localConst = analysis.constantsByName.get(word);
@@ -497,7 +616,7 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
   }
 
   // 7b. Direct stdlib/stage4/* export call (Stage-4 concatenated --lib convention)
-  if (analysis.isStage4 || next?.word === '(') {
+  if ((analysis.isStage4 && !analysis.isStage6) || (next?.word === '(' && !STAGE6_BUILTIN_DOCS[word])) {
     const s4Exp = findStage4Export(word);
     if (s4Exp) {
       ensureStage4Effects();
@@ -513,18 +632,41 @@ function provideHover(analysis, position, workspaceAnalyses, stdlibCatalog) {
     }
   }
 
-  // 8. Built-in types
+  // 8. Stage-6 intrinsics (`ptr_*`, `v2f64_*`, `v4f32_*`, scalar casts) & `r6_*` runtime functions
+  if (STAGE6_BUILTIN_DOCS[word]) {
+    const b = STAGE6_BUILTIN_DOCS[word];
+    const parts = [`\`\`\`runelle\n${b.signature}\n\`\`\``, b.summary];
+    if (b.detail) parts.push(b.detail);
+    if (word.startsWith('r6_')) {
+      try {
+        const eff = getEffectCheck().classifyExternSymbol(word, null);
+        if (eff && eff.known) {
+          parts.push(formatEffectsBlock({
+            pure: false,
+            declaredCapabilities: null,
+            inferredCapabilities: eff.caps || [],
+            inferredFaults: eff.faults || [],
+          }));
+        }
+      } catch {
+        // Ignore effect classifier error in hover
+      }
+    }
+    return markdownHover(parts.join('\n\n'), range);
+  }
+
+  // 9. Built-in types
   if (TYPE_DOCS[word]) {
     return markdownHover(`\`\`\`runelle\n(type) ${word}\n\`\`\`\n\n${TYPE_DOCS[word]}`, range);
   }
 
-  // 9. Built-in operators & scalar/byte primitives
+  // 10. Built-in operators & scalar/byte primitives
   if (BUILTIN_DOCS[word]) {
     const b = BUILTIN_DOCS[word];
     return markdownHover(`\`\`\`runelle\n${b.signature}\n\`\`\`\n\n${b.summary}\n\n${b.detail}`, range);
   }
 
-  // 10. Language keywords (standard <-> spell cross-references)
+  // 11. Language keywords (standard <-> spell cross-references)
   if (KEYWORD_DOCS[word]) {
     return markdownHover(formatKeywordHover(word), range);
   }

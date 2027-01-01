@@ -1,0 +1,223 @@
+module s6_proptest
+
+// Stage-6c Deterministic SplitMix64 PRNG, Property-Test Runner & Integer Shrinker,
+// and Deterministic Simulation Testing (DST) Harness
+// - Pure Stage-6c Runelle (pure vheap runtime, zero handle leaks)
+// - Uses Stage-6c first-class function pointers fn(i64) -> i64 and sret PropResult
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// SplitMix64 constants (Vigna)
+const PT_SM64_GAMMA: u64 = 0x9e3779b97f4a7c15u64
+const PT_SM64_MIX1: u64 = 0xbf58476d1ce4e5b9u64
+const PT_SM64_MIX2: u64 = 0x94d049bb133111ebu64
+
+// DST state layout (4 x i64 = 32 bytes):
+//   0: rng_state (SplitMix64 u64 state)
+//   1: now_ms    (virtual monotonic clock in ms)
+//   2: fault_cnt (total injected faults)
+//   3: step_cnt  (total fault decisions evaluated)
+const PT_DST_BYTES: u64 = 32u64
+const PT_DST_RNG: u64 = 0u64
+const PT_DST_NOW: u64 = 1u64
+const PT_DST_FAULTS: u64 = 2u64
+const PT_DST_STEPS: u64 = 3u64
+
+export struct PropResult {
+  passed: i64,
+  failing_val: i64,
+  shrunk_val: i64,
+  trials_run: i64,
+}
+
+fn pt_splitmix_step(state: u64) -> u64 {
+  let mut z: u64 = state
+  z = (z ^ shr(z, 30u64)) * PT_SM64_MIX1
+  z = (z ^ shr(z, 27u64)) * PT_SM64_MIX2
+  z = z ^ shr(z, 31u64)
+  return z
+}
+
+// ============================================================================
+// 1. Deterministic SplitMix64 PRNG
+// ============================================================================
+
+export fn rng_new(seed: u64) -> Handle {
+  let r: Handle = r6_alloc(8u64)
+  r6_set64(r, 0u64, i64(seed))
+  return r
+}
+
+export fn rng_free(r: Handle) -> i64 {
+  if u64(r) == 0u64 {
+    return 0i64
+  }
+  return r6_free(r)
+}
+
+export fn rng_next_u64(r: Handle) -> u64 {
+  let s1: u64 = u64(r6_get64(r, 0u64)) + PT_SM64_GAMMA
+  r6_set64(r, 0u64, i64(s1))
+  return pt_splitmix_step(s1)
+}
+
+// Unbiased uniform i64 in inclusive range [lo, hi] (overflow-safe across full i64)
+export fn rng_range_i64(r: Handle, lo: i64, hi: i64) -> i64 {
+  if hi <= lo {
+    return lo
+  }
+  let span: u64 = (u64(hi) - u64(lo)) + 1u64
+  if span == 0u64 {
+    return i64(rng_next_u64(r))
+  }
+  let limit: u64 = (0u64 - span) % span
+  let mut v: u64 = rng_next_u64(r)
+  while v < limit {
+    v = rng_next_u64(r)
+  }
+  return i64(u64(lo) + (v % span))
+}
+
+// ============================================================================
+// 2. Property-Test Runner & Binary-Search Integer Shrinker
+// ============================================================================
+
+// Shrinks a failing input `failing_val` toward 0 using binary search.
+// `pred(x)` returns non-zero (1) if the property passes, 0 if it fails.
+export fn proptest_shrink_i64(pred: fn(i64) -> i64, failing_val: i64) -> i64 {
+  if pred(failing_val) != 0i64 {
+    return failing_val
+  }
+  if failing_val == 0i64 {
+    return 0i64
+  }
+  if pred(0i64) == 0i64 {
+    return 0i64
+  }
+  if failing_val > 0i64 {
+    let mut lo: i64 = 0i64
+    let mut hi: i64 = failing_val
+    while hi - lo > 1i64 {
+      let mid: i64 = lo + (hi - lo) / 2i64
+      if pred(mid) == 0i64 {
+        hi = mid
+      } else {
+        lo = mid
+      }
+    }
+    return hi
+  }
+  // Negative failing_val: shrink upward toward 0 (safe even for INT64_MIN)
+  let mut lo: i64 = failing_val
+  let mut hi: i64 = 0i64
+  while u64(hi) - u64(lo) > 1u64 {
+    let half: u64 = (u64(hi) - u64(lo)) / 2u64
+    let mid: i64 = i64(u64(hi) - half)
+    if pred(mid) == 0i64 {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+// Runs `trials` deterministic property checks in [lo, hi] and automatically shrinks on first failure.
+export fn proptest_check_i64(pred: fn(i64) -> i64, seed: u64, trials: i64, lo: i64, hi: i64) -> PropResult {
+  let r: Handle = rng_new(seed)
+  let mut i: i64 = 0i64
+  while i < trials {
+    let cand: i64 = rng_range_i64(r, lo, hi)
+    if pred(cand) == 0i64 {
+      let shrunk: i64 = proptest_shrink_i64(pred, cand)
+      rng_free(r)
+      return PropResult { passed: 0i64, failing_val: cand, shrunk_val: shrunk, trials_run: i + 1i64 }
+    }
+    i = i + 1i64
+  }
+  rng_free(r)
+  return PropResult { passed: 1i64, failing_val: 0i64, shrunk_val: 0i64, trials_run: trials }
+}
+
+// ============================================================================
+// 3. Deterministic Simulation Testing (DST) Harness
+// ============================================================================
+
+export fn dst_new(seed: u64) -> Handle {
+  let dst: Handle = r6_alloc(PT_DST_BYTES)
+  r6_set64(dst, PT_DST_RNG, i64(seed))
+  r6_set64(dst, PT_DST_NOW, 0i64)
+  r6_set64(dst, PT_DST_FAULTS, 0i64)
+  r6_set64(dst, PT_DST_STEPS, 0i64)
+  return dst
+}
+
+export fn dst_free(dst: Handle) -> i64 {
+  if u64(dst) == 0u64 {
+    return 0i64
+  }
+  return r6_free(dst)
+}
+
+export fn dst_now_ms(dst: Handle) -> i64 {
+  return r6_get64(dst, PT_DST_NOW)
+}
+
+export fn dst_advance_ms(dst: Handle, delta_ms: i64) -> i64 {
+  let cur: i64 = r6_get64(dst, PT_DST_NOW)
+  if delta_ms <= 0i64 {
+    return cur
+  }
+  let nxt: i64 = cur + delta_ms
+  r6_set64(dst, PT_DST_NOW, nxt)
+  return nxt
+}
+
+export fn dst_next_u64(dst: Handle) -> u64 {
+  let s1: u64 = u64(r6_get64(dst, PT_DST_RNG)) + PT_SM64_GAMMA
+  r6_set64(dst, PT_DST_RNG, i64(s1))
+  return pt_splitmix_step(s1)
+}
+
+export fn dst_range_i64(dst: Handle, lo: i64, hi: i64) -> i64 {
+  if hi <= lo {
+    return lo
+  }
+  let span: u64 = (u64(hi) - u64(lo)) + 1u64
+  if span == 0u64 {
+    return i64(dst_next_u64(dst))
+  }
+  let limit: u64 = (0u64 - span) % span
+  let mut v: u64 = dst_next_u64(dst)
+  while v < limit {
+    v = dst_next_u64(dst)
+  }
+  return i64(u64(lo) + (v % span))
+}
+
+// Deterministic fault injector: rate_ppm in [0 .. 1_000_000] (parts per million).
+// Returns 1 if fault triggers, 0 otherwise. Identical seed replays identical fault timeline.
+export fn dst_should_fault(dst: Handle, rate_ppm: i64) -> i64 {
+  r6_set64(dst, PT_DST_STEPS, r6_get64(dst, PT_DST_STEPS) + 1i64)
+  if rate_ppm <= 0i64 {
+    return 0i64
+  }
+  if rate_ppm >= 1000000i64 {
+    r6_set64(dst, PT_DST_FAULTS, r6_get64(dst, PT_DST_FAULTS) + 1i64)
+    return 1i64
+  }
+  let u: u64 = dst_next_u64(dst)
+  let bucket: u64 = u % 1000000u64
+  if bucket < u64(rate_ppm) {
+    r6_set64(dst, PT_DST_FAULTS, r6_get64(dst, PT_DST_FAULTS) + 1i64)
+    return 1i64
+  }
+  return 0i64
+}
+
+export fn dst_fault_count(dst: Handle) -> i64 {
+  return r6_get64(dst, PT_DST_FAULTS)
+}

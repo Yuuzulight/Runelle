@@ -1,0 +1,582 @@
+program
+
+// ============================================================================
+// Runelle 2.0 Stage-6 Native Formatter & Dual-Syntax Translator (`runelle2-fmt`)
+//
+// Pure Stage-6c native executable compiled with `rc6_3` + `runtime-stage6-vheap.o`.
+// Zero Node.js dependency, zero Stage-4 runtime dependency, libc.so.6 only.
+//
+// Commands:
+//   runelle2-fmt --version
+//   runelle2-fmt --help
+//   runelle2-fmt <file>
+//   runelle2-fmt --check <file>
+//   runelle2-fmt --to-spell <file>
+//   runelle2-fmt --to-std <file>
+// ============================================================================
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_file_read(path_h: Handle) -> Handle
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_write_handle(data_h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+// ----------------------------------------------------------------------------
+// 1. Ownership, Character & Buffer Helpers (zero leaked handles)
+// ----------------------------------------------------------------------------
+
+fn print_lit(s: str) -> i64 {
+  let rc: i64 = r6_print_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_lit(s: str) -> i64 {
+  let rc: i64 = r6_eprint_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_pair(prefix: str, detail: Handle) -> i64 {
+  if u64(detail) == 0u64 {
+    r6_eprint_str(prefix)
+    r6_free(prefix)
+    return 0i64
+  }
+  let full: Handle = r6_str_concat(prefix, detail)
+  r6_free(prefix)
+  r6_eprint_str(full)
+  r6_free(full)
+  return 0i64
+}
+
+fn eq_lit(a: Handle, lit: str) -> i64 {
+  if u64(a) == 0u64 {
+    r6_free(lit)
+    return 0i64
+  }
+  let r: i64 = r6_str_eq(a, lit)
+  r6_free(lit)
+  return r
+}
+
+fn str_slice(s: Handle, start: u64, end_pos: u64) -> Handle {
+  let n: u64 = r6_len(s)
+  let mut st: u64 = start
+  let mut en: u64 = end_pos
+  if st > n { st = n }
+  if en > n { en = n }
+  if en < st { en = st }
+  let out_len: u64 = en - st
+  let out: Handle = r6_alloc(out_len)
+  if out_len > 0u64 {
+    r6_copy(out, 0u64, s, st, out_len)
+  }
+  return out
+}
+
+fn buf_new(init_cap: u64) -> Handle {
+  let cap: u64 = if init_cap < 64u64 { 64u64 } else { init_cap }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(cap)
+  r6_set64(hdr, 0u64, i64(u64(data)))
+  r6_set64(hdr, 1u64, 0i64)
+  r6_set64(hdr, 2u64, i64(cap))
+  return hdr
+}
+
+fn buf_ensure(hdr: Handle, extra: u64) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  let mut cap: u64 = u64(r6_get64(hdr, 2u64))
+  let need: u64 = cur_len + extra
+  if need <= cap { return 0i64 }
+  while cap < need {
+    cap = cap * 2u64
+  }
+  r6_realloc(data, cap)
+  r6_set64(hdr, 2u64, i64(cap))
+  return 0i64
+}
+
+fn buf_len(hdr: Handle) -> u64 {
+  return u64(r6_get64(hdr, 1u64))
+}
+
+fn buf_push_byte(hdr: Handle, b: i64) -> i64 {
+  buf_ensure(hdr, 1u64)
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_set8(data, cur_len, b)
+  r6_set64(hdr, 1u64, i64(cur_len + 1u64))
+  return 0i64
+}
+
+fn buf_push_spaces(hdr: Handle, count: u64) -> i64 {
+  if count == 0u64 { return 0i64 }
+  buf_ensure(hdr, count)
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  tether data as dp, dn {
+    let mut i: u64 = 0u64
+    while i < count {
+      ptr_set8(dp, cur_len + i, dn, 32i64)
+      i = i + 1u64
+    }
+  }
+  r6_set64(hdr, 1u64, i64(cur_len + count))
+  return 0i64
+}
+
+fn buf_push_slice(hdr: Handle, src: Handle, off: u64, n: u64) -> i64 {
+  if n == 0u64 { return 0i64 }
+  buf_ensure(hdr, n)
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_copy(data, cur_len, src, off, n)
+  r6_set64(hdr, 1u64, i64(cur_len + n))
+  return 0i64
+}
+
+fn buf_push_handle(hdr: Handle, s: Handle) -> i64 {
+  return buf_push_slice(hdr, s, 0u64, r6_len(s))
+}
+
+fn buf_finish(hdr: Handle) -> Handle {
+  let data: Handle = Handle(u64(r6_get64(hdr, 0u64)))
+  let cur_len: u64 = u64(r6_get64(hdr, 1u64))
+  r6_realloc(data, cur_len)
+  r6_free(hdr)
+  return data
+}
+
+fn is_ident_start(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return 1i64 }
+  if c >= 97i64 && c <= 122i64 { return 1i64 }
+  if c == 95i64 { return 1i64 }
+  return 0i64
+}
+
+fn is_ident_cont(c: i64) -> i64 {
+  if is_ident_start(c) != 0i64 { return 1i64 }
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  return 0i64
+}
+
+fn is_hws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 { return 1i64 }
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 2. Canonical 4-Space Stage-6 Formatter (Idempotent, Lexer-Aware Braces)
+// ----------------------------------------------------------------------------
+
+fn format_source(src: Handle) -> Handle {
+  let n: u64 = r6_len(src)
+  if n == 0u64 { return r6_alloc(0u64) }
+
+  let out: Handle = buf_new(n + 64u64)
+  let mut indent: i64 = 0i64
+  let mut in_block_comment: i64 = 0i64
+  let mut pending_blanks: u64 = 0u64
+  let mut emitted_any: i64 = 0i64
+
+  let mut pos: u64 = 0u64
+  while pos < n {
+    let line_start: u64 = pos
+    let mut line_end: u64 = pos
+    while line_end < n && r6_get8(src, line_end) != 10i64 {
+      line_end = line_end + 1u64
+    }
+    let next_pos: u64 = if line_end < n { line_end + 1u64 } else { n }
+
+    // Strip CR + trailing horizontal whitespace
+    let mut trim_end: u64 = line_end
+    if trim_end > line_start && r6_get8(src, trim_end - 1u64) == 13i64 {
+      trim_end = trim_end - 1u64
+    }
+    while trim_end > line_start && is_hws(r6_get8(src, trim_end - 1u64)) != 0i64 {
+      trim_end = trim_end - 1u64
+    }
+
+    // Strip leading horizontal whitespace
+    let mut trim_start: u64 = line_start
+    while trim_start < trim_end && is_hws(r6_get8(src, trim_start)) != 0i64 {
+      trim_start = trim_start + 1u64
+    }
+
+    if trim_start == trim_end {
+      // Blank line: defer until next non-empty line (drops leading & trailing blanks)
+      if emitted_any != 0i64 {
+        pending_blanks = pending_blanks + 1u64
+      }
+    } else {
+      // Emit deferred blank lines cleanly with zero trailing spaces
+      while pending_blanks > 0u64 {
+        buf_push_byte(out, 10i64)
+        pending_blanks = pending_blanks - 1u64
+      }
+
+      // Count leading closing braces '}' when not inside a block comment
+      let mut leading_close: i64 = 0i64
+      if in_block_comment == 0i64 {
+        let mut k: u64 = trim_start
+        while k < trim_end && r6_get8(src, k) == 125i64 {
+          leading_close = leading_close + 1i64
+          k = k + 1u64
+        }
+      }
+
+      let mut line_indent: i64 = indent - leading_close
+      if line_indent < 0i64 { line_indent = 0i64 }
+      buf_push_spaces(out, u64(line_indent) * 4u64)
+      buf_push_slice(out, src, trim_start, trim_end - trim_start)
+      buf_push_byte(out, 10i64)
+      emitted_any = 1i64
+
+      // Scan braces outside strings, char literals, // comments, and /* */ comments
+      let mut net: i64 = 0i64
+      let mut i: u64 = trim_start
+      while i < trim_end {
+        let c: i64 = r6_get8(src, i)
+        if in_block_comment != 0i64 {
+          if c == 42i64 && i + 1u64 < trim_end && r6_get8(src, i + 1u64) == 47i64 {
+            in_block_comment = 0i64
+            i = i + 2u64
+          } else {
+            i = i + 1u64
+          }
+        } else if c == 47i64 && i + 1u64 < trim_end && r6_get8(src, i + 1u64) == 47i64 {
+          // Line comment: ignore remainder of line
+          i = trim_end
+        } else if c == 47i64 && i + 1u64 < trim_end && r6_get8(src, i + 1u64) == 42i64 {
+          in_block_comment = 1i64
+          i = i + 2u64
+        } else if c == 34i64 {
+          // Double-quoted string literal
+          i = i + 1u64
+          while i < trim_end {
+            let sc: i64 = r6_get8(src, i)
+            if sc == 92i64 && i + 1u64 < trim_end {
+              i = i + 2u64
+            } else if sc == 34i64 {
+              i = i + 1u64
+              break
+            } else {
+              i = i + 1u64
+            }
+          }
+        } else if c == 39i64 {
+          // Single-quoted char/rune literal
+          i = i + 1u64
+          while i < trim_end {
+            let cc: i64 = r6_get8(src, i)
+            if cc == 92i64 && i + 1u64 < trim_end {
+              i = i + 2u64
+            } else if cc == 39i64 {
+              i = i + 1u64
+              break
+            } else {
+              i = i + 1u64
+            }
+          }
+        } else if c == 123i64 {
+          net = net + 1i64
+          i = i + 1u64
+        } else if c == 125i64 {
+          net = net - 1i64
+          i = i + 1u64
+        } else {
+          i = i + 1u64
+        }
+      }
+
+      indent = indent + net
+      if indent < 0i64 { indent = 0i64 }
+    }
+
+    pos = next_pos
+  }
+
+  return buf_finish(out)
+}
+
+// ----------------------------------------------------------------------------
+// 3. Bidirectional Token-Aware Standard <-> Fate-Spell Keyword Translator
+//
+// Bijective 1:1 token pairs in Stage-6c `rc6_3`:
+//   program <-> spell      fn     <-> art         let     <-> bind
+//   const   <-> rune       struct <-> form        enum    <-> element
+//   service <-> foundation provide <-> channel    tether  <-> anchor
+//   geis    <-> ward       module <-> domain      export  <-> manifest
+// ----------------------------------------------------------------------------
+
+fn map_kw_to_spell(tok: Handle) -> Handle {
+  if eq_lit(tok, "program") != 0i64 { return "spell" }
+  if eq_lit(tok, "fn") != 0i64 { return "art" }
+  if eq_lit(tok, "let") != 0i64 { return "bind" }
+  if eq_lit(tok, "const") != 0i64 { return "rune" }
+  if eq_lit(tok, "struct") != 0i64 { return "form" }
+  if eq_lit(tok, "enum") != 0i64 { return "element" }
+  if eq_lit(tok, "service") != 0i64 { return "foundation" }
+  if eq_lit(tok, "provide") != 0i64 { return "channel" }
+  if eq_lit(tok, "tether") != 0i64 { return "anchor" }
+  if eq_lit(tok, "geis") != 0i64 { return "ward" }
+  if eq_lit(tok, "module") != 0i64 { return "domain" }
+  if eq_lit(tok, "export") != 0i64 { return "manifest" }
+  return Handle(0u64)
+}
+
+fn map_kw_to_std(tok: Handle) -> Handle {
+  if eq_lit(tok, "spell") != 0i64 { return "program" }
+  if eq_lit(tok, "art") != 0i64 { return "fn" }
+  if eq_lit(tok, "bind") != 0i64 { return "let" }
+  if eq_lit(tok, "rune") != 0i64 { return "const" }
+  if eq_lit(tok, "form") != 0i64 { return "struct" }
+  if eq_lit(tok, "element") != 0i64 { return "enum" }
+  if eq_lit(tok, "foundation") != 0i64 { return "service" }
+  if eq_lit(tok, "channel") != 0i64 { return "provide" }
+  if eq_lit(tok, "anchor") != 0i64 { return "tether" }
+  if eq_lit(tok, "ward") != 0i64 { return "geis" }
+  if eq_lit(tok, "domain") != 0i64 { return "module" }
+  if eq_lit(tok, "manifest") != 0i64 { return "export" }
+  return Handle(0u64)
+}
+
+fn translate_source(src: Handle, to_spell: i64) -> Handle {
+  let n: u64 = r6_len(src)
+  if n == 0u64 { return r6_alloc(0u64) }
+
+  let out: Handle = buf_new(n + 64u64)
+  let mut i: u64 = 0u64
+  let mut prev_member: i64 = 0i64
+
+  while i < n {
+    let c: i64 = r6_get8(src, i)
+
+    if c == 47i64 && i + 1u64 < n && r6_get8(src, i + 1u64) == 47i64 {
+      // Line comment // ... \n (preserved verbatim)
+      let start: u64 = i
+      i = i + 2u64
+      while i < n && r6_get8(src, i) != 10i64 {
+        i = i + 1u64
+      }
+      buf_push_slice(out, src, start, i - start)
+    } else if c == 47i64 && i + 1u64 < n && r6_get8(src, i + 1u64) == 42i64 {
+      // Block comment /* ... */ (preserved verbatim)
+      let start: u64 = i
+      i = i + 2u64
+      while i < n {
+        if r6_get8(src, i) == 42i64 && i + 1u64 < n && r6_get8(src, i + 1u64) == 47i64 {
+          i = i + 2u64
+          break
+        }
+        i = i + 1u64
+      }
+      buf_push_slice(out, src, start, i - start)
+    } else if c == 34i64 {
+      // String literal "..." (preserved verbatim)
+      let start: u64 = i
+      i = i + 1u64
+      while i < n {
+        let sc: i64 = r6_get8(src, i)
+        if sc == 92i64 && i + 1u64 < n {
+          i = i + 2u64
+        } else if sc == 34i64 {
+          i = i + 1u64
+          break
+        } else {
+          i = i + 1u64
+        }
+      }
+      buf_push_slice(out, src, start, i - start)
+      prev_member = 0i64
+    } else if c == 39i64 {
+      // Char/rune literal '...' (preserved verbatim)
+      let start: u64 = i
+      i = i + 1u64
+      while i < n {
+        let cc: i64 = r6_get8(src, i)
+        if cc == 92i64 && i + 1u64 < n {
+          i = i + 2u64
+        } else if cc == 39i64 {
+          i = i + 1u64
+          break
+        } else if cc == 10i64 {
+          break
+        } else {
+          i = i + 1u64
+        }
+      }
+      buf_push_slice(out, src, start, i - start)
+      prev_member = 0i64
+    } else if is_ident_start(c) != 0i64 {
+      // Identifier or keyword token
+      let start: u64 = i
+      i = i + 1u64
+      while i < n && is_ident_cont(r6_get8(src, i)) != 0i64 {
+        i = i + 1u64
+      }
+      if prev_member != 0i64 {
+        buf_push_slice(out, src, start, i - start)
+      } else {
+        let tok: Handle = str_slice(src, start, i)
+        let rep: Handle = if to_spell != 0i64 { map_kw_to_spell(tok) } else { map_kw_to_std(tok) }
+        r6_free(tok)
+        if u64(rep) != 0u64 {
+          buf_push_handle(out, rep)
+          r6_free(rep)
+        } else {
+          buf_push_slice(out, src, start, i - start)
+        }
+      }
+      prev_member = 0i64
+    } else if c == 58i64 && i + 1u64 < n && r6_get8(src, i + 1u64) == 58i64 {
+      // Path separator ::
+      buf_push_slice(out, src, i, 2u64)
+      i = i + 2u64
+      prev_member = 1i64
+    } else if c == 46i64 {
+      // Member access .
+      buf_push_byte(out, c)
+      i = i + 1u64
+      prev_member = 1i64
+    } else {
+      buf_push_byte(out, c)
+      if c != 32i64 && c != 9i64 && c != 10i64 && c != 13i64 {
+        prev_member = 0i64
+      }
+      i = i + 1u64
+    }
+  }
+
+  return buf_finish(out)
+}
+
+// ----------------------------------------------------------------------------
+// 4. CLI Dispatch
+// ----------------------------------------------------------------------------
+
+fn print_help() -> i64 {
+  print_lit("Usage:")
+  print_lit("  runelle2-fmt --version")
+  print_lit("  runelle2-fmt --help")
+  print_lit("  runelle2-fmt <file>")
+  print_lit("  runelle2-fmt --check <file>")
+  print_lit("  runelle2-fmt --to-spell <file>")
+  print_lit("  runelle2-fmt --to-std <file>")
+  return 0i64
+}
+
+fn run_cli() -> i64 {
+  let argc: i64 = r6_argc()
+  if argc < 2i64 {
+    return print_help()
+  }
+  let arg1: Handle = r6_argv(1i64)
+
+  if eq_lit(arg1, "--version") != 0i64 || eq_lit(arg1, "-V") != 0i64 {
+    r6_free(arg1)
+    print_lit("runelle2-fmt 2.0.0-stage6")
+    return 0i64
+  }
+  if eq_lit(arg1, "--help") != 0i64 || eq_lit(arg1, "-h") != 0i64 || eq_lit(arg1, "help") != 0i64 {
+    r6_free(arg1)
+    return print_help()
+  }
+
+  let mut mode: i64 = 0i64 // 0=fmt, 1=check, 2=to-spell, 3=to-std
+  let mut file_path: Handle = Handle(0u64)
+
+  if eq_lit(arg1, "--check") != 0i64 {
+    r6_free(arg1)
+    if argc < 3i64 {
+      eprint_lit("runelle2-fmt: --check requires <file>")
+      return 1i64
+    }
+    mode = 1i64
+    file_path = r6_argv(2i64)
+  } else if eq_lit(arg1, "--to-spell") != 0i64 {
+    r6_free(arg1)
+    if argc < 3i64 {
+      eprint_lit("runelle2-fmt: --to-spell requires <file>")
+      return 1i64
+    }
+    mode = 2i64
+    file_path = r6_argv(2i64)
+  } else if eq_lit(arg1, "--to-std") != 0i64 {
+    r6_free(arg1)
+    if argc < 3i64 {
+      eprint_lit("runelle2-fmt: --to-std requires <file>")
+      return 1i64
+    }
+    mode = 3i64
+    file_path = r6_argv(2i64)
+  } else {
+    file_path = arg1
+  }
+
+  let src: Handle = r6_file_read(file_path)
+  if u64(src) == 0u64 {
+    eprint_pair("runelle2-fmt: failed to read file: ", file_path)
+    r6_free(file_path)
+    return 1i64
+  }
+
+  if mode == 0i64 {
+    let formatted: Handle = format_source(src)
+    r6_write_handle(formatted)
+    r6_free(formatted)
+    r6_free(src)
+    r6_free(file_path)
+    return 0i64
+  }
+  if mode == 1i64 {
+    let formatted: Handle = format_source(src)
+    let same: i64 = r6_str_eq(src, formatted)
+    r6_free(formatted)
+    r6_free(src)
+    if same != 0i64 {
+      r6_free(file_path)
+      return 0i64
+    }
+    eprint_pair("runelle2-fmt: needs formatting: ", file_path)
+    r6_free(file_path)
+    return 1i64
+  }
+  if mode == 2i64 {
+    let translated: Handle = translate_source(src, 1i64)
+    r6_write_handle(translated)
+    r6_free(translated)
+    r6_free(src)
+    r6_free(file_path)
+    return 0i64
+  }
+
+  let translated: Handle = translate_source(src, 0i64)
+  r6_write_handle(translated)
+  r6_free(translated)
+  r6_free(src)
+  r6_free(file_path)
+  return 0i64
+}
+
+fn main() -> i64 {
+  let rc: i64 = run_cli()
+  geis r6_vheap_live_handles() == 0u64
+  return rc
+}

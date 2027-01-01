@@ -1,0 +1,234 @@
+// Runelle Stage-6 Standard Library: Fixed-Size OS ThreadPool & Parallel Chunk Runner
+// Built on Stage-6d multithreaded C11 runtime (r6_thread_*, r6_chan_*, r6_atomic_*).
+module s6_pool
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_yield() -> i64
+extern fn r6_sleep_ms(ms: i64) -> i64
+
+extern fn r6_thread_spawn(fn_ptr: u64, arg: i64) -> Handle
+extern fn r6_thread_join(th: Handle) -> i64
+extern fn r6_atomic_new(init: i64) -> Handle
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_store(h: Handle, v: i64) -> i64
+extern fn r6_atomic_add(h: Handle, delta: i64) -> i64
+extern fn r6_chan_new(cap: i64) -> Handle
+extern fn r6_chan_send(h: Handle, val: i64) -> i64
+extern fn r6_chan_recv_ok(h: Handle, out_h: Handle) -> i64
+extern fn r6_chan_close(h: Handle) -> i64
+extern fn r6_chan_free(h: Handle) -> i64
+
+// ThreadPool layout (48 bytes = 6 x i64):
+//   [0] workers      (i64, 1..256)
+//   [1] chan_h       (Handle, job queue channel of 16-byte job packets)
+//   [2] pending_a    (Handle, atomic count of submitted-but-unfinished jobs)
+//   [3] threads_h    (Handle, workers * 8 bytes of thread handles)
+//   [4] closed_a     (Handle, atomic shutdown flag: 0=open, 1=closed)
+//   [5] completed_a  (Handle, atomic count of completed jobs)
+
+fn pool_priv_worker(pool_raw: i64) -> i64 {
+  let p: Handle = Handle(u64(pool_raw))
+  let chan_h: Handle = Handle(u64(r6_get64(p, 1u64)))
+  let pending_a: Handle = Handle(u64(r6_get64(p, 2u64)))
+  let completed_a: Handle = Handle(u64(r6_get64(p, 5u64)))
+  let out_h: Handle = r6_alloc(8u64)
+  while true {
+    let ok: i64 = r6_chan_recv_ok(chan_h, out_h)
+    if ok == 0i64 {
+      break
+    }
+    let job_h: Handle = Handle(u64(r6_get64(out_h, 0u64)))
+    let fp_u64: u64 = u64(r6_get64(job_h, 0u64))
+    let arg: i64 = r6_get64(job_h, 1u64)
+    r6_free(job_h)
+    let f: fn(i64) -> i64 = fp_u64
+    let _res: i64 = f(arg)
+    r6_atomic_add(completed_a, 1i64)
+    r6_atomic_add(pending_a, -1i64)
+  }
+  r6_free(out_h)
+  return 0i64
+}
+
+// Creates a fixed-size OS ThreadPool with `workers` threads (1..256).
+export fn pool_new(workers: i64) -> Handle {
+  geis workers >= 1i64 && workers <= 256i64
+  let mut qcap: i64 = workers * 64i64
+  if qcap < 256i64 { qcap = 256i64 }
+  if qcap > 4096i64 { qcap = 4096i64 }
+
+  let p: Handle = r6_alloc(48u64)
+  let chan_h: Handle = r6_chan_new(qcap)
+  let pending_a: Handle = r6_atomic_new(0i64)
+  let threads_h: Handle = r6_alloc(u64(workers) * 8u64)
+  let closed_a: Handle = r6_atomic_new(0i64)
+  let completed_a: Handle = r6_atomic_new(0i64)
+
+  // Publish immutable header slots before spawning threads (happens-before edge).
+  r6_set64(p, 0u64, workers)
+  r6_set64(p, 1u64, i64(u64(chan_h)))
+  r6_set64(p, 2u64, i64(u64(pending_a)))
+  r6_set64(p, 3u64, i64(u64(threads_h)))
+  r6_set64(p, 4u64, i64(u64(closed_a)))
+  r6_set64(p, 5u64, i64(u64(completed_a)))
+
+  let mut i: i64 = 0i64
+  while i < workers {
+    let th: Handle = r6_thread_spawn(u64(pool_priv_worker), i64(u64(p)))
+    r6_set64(threads_h, u64(i), i64(u64(th)))
+    i = i + 1i64
+  }
+  return p
+}
+
+// Submits fn_ptr(arg) to the pool; returns 1 if enqueued, 0 if pool is already shutting down.
+export fn pool_submit(p: Handle, fn_ptr: fn(i64) -> i64, arg: i64) -> i64 {
+  let fp_u64: u64 = u64(fn_ptr)
+  geis fp_u64 != 0u64
+  let closed_a: Handle = Handle(u64(r6_get64(p, 4u64)))
+  if r6_atomic_load(closed_a) != 0i64 {
+    return 0i64
+  }
+  let chan_h: Handle = Handle(u64(r6_get64(p, 1u64)))
+  let pending_a: Handle = Handle(u64(r6_get64(p, 2u64)))
+  r6_atomic_add(pending_a, 1i64)
+
+  let job_h: Handle = r6_alloc(16u64)
+  r6_set64(job_h, 0u64, i64(fp_u64))
+  r6_set64(job_h, 1u64, arg)
+
+  let sent: i64 = r6_chan_send(chan_h, i64(u64(job_h)))
+  if sent == 0i64 {
+    r6_free(job_h)
+    r6_atomic_add(pending_a, -1i64)
+    return 0i64
+  }
+  return 1i64
+}
+
+// Blocks until all currently submitted jobs have finished executing.
+export fn pool_wait_all(p: Handle) -> i64 {
+  let pending_a: Handle = Handle(u64(r6_get64(p, 2u64)))
+  let mut spins: i64 = 0i64
+  while r6_atomic_load(pending_a) > 0i64 {
+    if spins < 64i64 {
+      r6_yield()
+      spins = spins + 1i64
+    } else {
+      r6_sleep_ms(1i64)
+    }
+  }
+  return 0i64
+}
+
+// Returns configured worker count.
+export fn pool_workers(p: Handle) -> i64 {
+  return r6_get64(p, 0u64)
+}
+
+// Returns current pending (queued + running) job count.
+export fn pool_pending(p: Handle) -> i64 {
+  let pending_a: Handle = Handle(u64(r6_get64(p, 2u64)))
+  return r6_atomic_load(pending_a)
+}
+
+// Returns total completed job count.
+export fn pool_completed(p: Handle) -> i64 {
+  let completed_a: Handle = Handle(u64(r6_get64(p, 5u64)))
+  return r6_atomic_load(completed_a)
+}
+
+// Closes the job queue, drains queued work, joins all worker threads, and frees all handles.
+export fn pool_shutdown(p: Handle) -> i64 {
+  let workers: i64 = r6_get64(p, 0u64)
+  let chan_h: Handle = Handle(u64(r6_get64(p, 1u64)))
+  let pending_a: Handle = Handle(u64(r6_get64(p, 2u64)))
+  let threads_h: Handle = Handle(u64(r6_get64(p, 3u64)))
+  let closed_a: Handle = Handle(u64(r6_get64(p, 4u64)))
+  let completed_a: Handle = Handle(u64(r6_get64(p, 5u64)))
+
+  r6_atomic_store(closed_a, 1i64)
+  r6_chan_close(chan_h)
+
+  let mut i: i64 = 0i64
+  while i < workers {
+    let th: Handle = Handle(u64(r6_get64(threads_h, u64(i))))
+    r6_thread_join(th)
+    i = i + 1i64
+  }
+
+  r6_free(threads_h)
+  r6_chan_free(chan_h)
+  r6_atomic_free(pending_a)
+  r6_atomic_free(closed_a)
+  r6_atomic_free(completed_a)
+  r6_free(p)
+  return 0i64
+}
+
+// --- Parallel Chunk Runner ---
+// Descriptor layout (32 bytes = 4 x i64): [0]=start, [1]=end, [2]=fn_ptr, [3]=ctx
+
+fn pool_priv_chunk_worker(desc_raw: i64) -> i64 {
+  let d: Handle = Handle(u64(desc_raw))
+  let start: i64 = r6_get64(d, 0u64)
+  let end: i64 = r6_get64(d, 1u64)
+  let fp_u64: u64 = u64(r6_get64(d, 2u64))
+  let ctx: i64 = r6_get64(d, 3u64)
+  let f: fn(i64, i64, i64) -> i64 = fp_u64
+  return f(start, end, ctx)
+}
+
+// Partitions [0, total) into up to `chunks` balanced contiguous ranges [start, end),
+// runs fn_ptr(start, end, ctx) concurrently on OS threads, joins all, and returns the sum of results.
+export fn parallel_for_chunks(total: i64, chunks: i64, fn_ptr: fn(i64, i64, i64) -> i64, ctx: i64) -> i64 {
+  geis total >= 0i64
+  geis chunks >= 1i64
+  let fp_u64: u64 = u64(fn_ptr)
+  geis fp_u64 != 0u64
+  if total == 0i64 {
+    return 0i64
+  }
+  let nchunks: i64 = if chunks > total { total } else { chunks }
+  if nchunks == 1i64 {
+    return fn_ptr(0i64, total, ctx)
+  }
+
+  let threads_h: Handle = r6_alloc(u64(nchunks) * 8u64)
+  let descs_h: Handle = r6_alloc(u64(nchunks) * 8u64)
+  let base: i64 = total / nchunks
+  let rem: i64 = total % nchunks
+  let mut cur: i64 = 0i64
+  let mut i: i64 = 0i64
+  while i < nchunks {
+    let sz: i64 = base + (if i < rem { 1i64 } else { 0i64 })
+    let d: Handle = r6_alloc(32u64)
+    r6_set64(d, 0u64, cur)
+    r6_set64(d, 1u64, cur + sz)
+    r6_set64(d, 2u64, i64(fp_u64))
+    r6_set64(d, 3u64, ctx)
+    r6_set64(descs_h, u64(i), i64(u64(d)))
+    let th: Handle = r6_thread_spawn(u64(pool_priv_chunk_worker), i64(u64(d)))
+    r6_set64(threads_h, u64(i), i64(u64(th)))
+    cur = cur + sz
+    i = i + 1i64
+  }
+
+  let mut sum: i64 = 0i64
+  let mut j: i64 = 0i64
+  while j < nchunks {
+    let th: Handle = Handle(u64(r6_get64(threads_h, u64(j))))
+    sum = sum + r6_thread_join(th)
+    let d: Handle = Handle(u64(r6_get64(descs_h, u64(j))))
+    r6_free(d)
+    j = j + 1i64
+  }
+
+  r6_free(descs_h)
+  r6_free(threads_h)
+  return sum
+}

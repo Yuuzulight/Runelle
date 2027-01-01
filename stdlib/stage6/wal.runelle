@@ -1,0 +1,354 @@
+// Runelle Stage-6 Standard Library: Durable Framed Write-Ahead Log (WAL)
+// Binary framed records protected by IEEE 802.3 CRC32 + strictly monotonic LSN
+// with torn-tail / corrupt-tail crash recovery and file persistence.
+module s6_wal
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_file_read(path: str) -> Handle
+extern fn r6_file_write(path: str, data: Handle) -> i64
+
+// File header (16 bytes):
+//   [0..3]  magic   = "RWAL" (0x52, 0x57, 0x41, 0x4C)
+//   [4..7]  version = 1u32 LE
+//   [8..15] flags   = 0u64 LE
+//
+// Record frame (24-byte header + payload_len bytes):
+//   [0..3]  frame_magic = "REC1" (0x52, 0x45, 0x43, 0x31)
+//   [4..7]  rec_flags   = 0u32 LE
+//   [8..15] lsn         = u64 LE (strictly monotonic >= 1)
+//   [16..19] payload_len = u32 LE (0..67108864)
+//   [20..23] crc32       = IEEE 802.3 CRC32 over [rec_flags(4) || lsn(8) || payload_len(4) || payload]
+//   [24..]  payload bytes
+//
+// WAL handle layout (56 bytes = 7 x i64):
+//   [0] buf_h     (Handle, backing log byte buffer)
+//   [1] buf_len   (i64, valid committed byte length)
+//   [2] buf_cap   (i64, allocated byte capacity)
+//   [3] count     (i64, number of valid records)
+//   [4] last_lsn  (u64 stored as i64, 0 when empty)
+//   [5] idx_h     (Handle, record index: 3 x i64 per record: [lsn, payload_off, payload_len])
+//   [6] idx_cap   (i64, capacity in records)
+
+export struct WalRecover {
+  ok: i64,
+  wal: Handle,
+  valid_records: i64,
+  truncated_bytes: i64,
+}
+
+// ============================================================================
+// 1. IEEE 802.3 CRC32 & Little-Endian Encoding Helpers
+// ============================================================================
+
+fn wal_priv_crc32_step(crc_in: u64, b: u64) -> u64 {
+  let mut c: u64 = crc_in ^ (b & 0xFFu64)
+  let mut bit: i64 = 0i64
+  while bit < 8i64 {
+    if (c & 1u64) != 0u64 {
+      c = shr(c, 1u64) ^ 0xEDB88320u64
+    } else {
+      c = shr(c, 1u64)
+    }
+    bit = bit + 1i64
+  }
+  return c
+}
+
+fn wal_priv_crc32_slice_ptr(p: u64, n: u64, off: u64, len: u64, crc_init: u64) -> u64 {
+  let mut c: u64 = crc_init
+  let mut i: u64 = 0u64
+  while i < len {
+    c = wal_priv_crc32_step(c, u64(ptr_get8(p, off + i, n)))
+    i = i + 1u64
+  }
+  return c
+}
+
+// Computes IEEE 802.3 CRC32 over h[off .. off+len).
+export fn wal_crc32_bytes(h: Handle, off: u64, len: u64) -> u64 {
+  let mut crc: u64 = 0xFFFFFFFFu64
+  tether h as p, n {
+    geis off <= n && len <= n - off
+    crc = wal_priv_crc32_slice_ptr(p, n, off, len, crc)
+  }
+  return (crc ^ 0xFFFFFFFFu64) & 0xFFFFFFFFu64
+}
+
+fn wal_priv_put_u32(p: u64, n: u64, off: u64, v: u64) -> i64 {
+  ptr_set8(p, off, n, i64(v & 0xFFu64))
+  ptr_set8(p, off + 1u64, n, i64(shr(v, 8u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, n, i64(shr(v, 16u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, n, i64(shr(v, 24u64) & 0xFFu64))
+  return 0i64
+}
+
+fn wal_priv_put_u64(p: u64, n: u64, off: u64, v: u64) -> i64 {
+  wal_priv_put_u32(p, n, off, v & 0xFFFFFFFFu64)
+  wal_priv_put_u32(p, n, off + 4u64, shr(v, 32u64) & 0xFFFFFFFFu64)
+  return 0i64
+}
+
+fn wal_priv_get_u32(p: u64, n: u64, off: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, n))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, n))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, n))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, n))
+  return b0 | shl(b1, 8u64) | shl(b2, 16u64) | shl(b3, 24u64)
+}
+
+fn wal_priv_get_u64(p: u64, n: u64, off: u64) -> u64 {
+  let lo: u64 = wal_priv_get_u32(p, n, off)
+  let hi: u64 = wal_priv_get_u32(p, n, off + 4u64)
+  return lo | shl(hi, 32u64)
+}
+
+// ============================================================================
+// 2. WAL Lifecycle, Append, Read & Persistence
+// ============================================================================
+
+fn wal_priv_write_header(buf: Handle) -> i64 {
+  tether buf as p, n {
+    ptr_set8(p, 0u64, n, 82i64)  // 'R'
+    ptr_set8(p, 1u64, n, 87i64)  // 'W'
+    ptr_set8(p, 2u64, n, 65i64)  // 'A'
+    ptr_set8(p, 3u64, n, 76i64)  // 'L'
+    wal_priv_put_u32(p, n, 4u64, 1u64)
+    wal_priv_put_u64(p, n, 8u64, 0u64)
+  }
+  return 0i64
+}
+
+export fn wal_new() -> Handle {
+  let w: Handle = r6_alloc(56u64)
+  let init_cap: i64 = 4096i64
+  let buf: Handle = r6_alloc(u64(init_cap))
+  wal_priv_write_header(buf)
+  let idx_cap: i64 = 64i64
+  let idx_h: Handle = r6_alloc(u64(idx_cap) * 24u64)
+
+  r6_set64(w, 0u64, i64(u64(buf)))
+  r6_set64(w, 1u64, 16i64)
+  r6_set64(w, 2u64, init_cap)
+  r6_set64(w, 3u64, 0i64)
+  r6_set64(w, 4u64, 0i64)
+  r6_set64(w, 5u64, i64(u64(idx_h)))
+  r6_set64(w, 6u64, idx_cap)
+  return w
+}
+
+export fn wal_free(w: Handle) -> i64 {
+  if u64(w) == 0u64 { return 0i64 }
+  r6_free(Handle(u64(r6_get64(w, 0u64))))
+  r6_free(Handle(u64(r6_get64(w, 5u64))))
+  r6_free(w)
+  return 0i64
+}
+
+fn wal_priv_reserve_buf(w: Handle, extra: i64) -> i64 {
+  let len: i64 = r6_get64(w, 1u64)
+  let mut cap: i64 = r6_get64(w, 2u64)
+  let need: i64 = len + extra
+  if need <= cap { return 0i64 }
+  while cap < need { cap = cap * 2i64 }
+  let nb: Handle = r6_realloc(Handle(u64(r6_get64(w, 0u64))), u64(cap))
+  r6_set64(w, 0u64, i64(u64(nb)))
+  r6_set64(w, 2u64, cap)
+  return 0i64
+}
+
+fn wal_priv_push_index(w: Handle, lsn: u64, pay_off: i64, pay_len: i64) -> i64 {
+  let cnt: i64 = r6_get64(w, 3u64)
+  let mut icap: i64 = r6_get64(w, 6u64)
+  let mut idx_h: Handle = Handle(u64(r6_get64(w, 5u64)))
+  if cnt >= icap {
+    icap = icap * 2i64
+    idx_h = r6_realloc(idx_h, u64(icap) * 24u64)
+    r6_set64(w, 5u64, i64(u64(idx_h)))
+    r6_set64(w, 6u64, icap)
+  }
+  let base: u64 = u64(cnt * 3i64)
+  r6_set64(idx_h, base, i64(lsn))
+  r6_set64(idx_h, base + 1u64, pay_off)
+  r6_set64(idx_h, base + 2u64, pay_len)
+  r6_set64(w, 3u64, cnt + 1i64)
+  r6_set64(w, 4u64, i64(lsn))
+  return 0i64
+}
+
+// Appends payload with the next strictly monotonic LSN and returns that LSN (>= 1).
+export fn wal_append(w: Handle, payload: Handle) -> u64 {
+  let plen: u64 = r6_len(payload)
+  geis plen <= 67108864u64
+  let lsn: u64 = u64(r6_get64(w, 4u64)) + 1u64
+  let frame_bytes: i64 = 24i64 + i64(plen)
+  wal_priv_reserve_buf(w, frame_bytes)
+
+  let off: u64 = u64(r6_get64(w, 1u64))
+  let buf: Handle = Handle(u64(r6_get64(w, 0u64)))
+  if plen > 0u64 {
+    r6_copy(buf, off + 24u64, payload, 0u64, plen)
+  }
+  tether buf as p, n {
+    // Frame magic "REC1"
+    ptr_set8(p, off, n, 82i64)
+    ptr_set8(p, off + 1u64, n, 69i64)
+    ptr_set8(p, off + 2u64, n, 67i64)
+    ptr_set8(p, off + 3u64, n, 49i64)
+    // rec_flags (4B) + lsn (8B) + payload_len (4B)
+    wal_priv_put_u32(p, n, off + 4u64, 0u64)
+    wal_priv_put_u64(p, n, off + 8u64, lsn)
+    wal_priv_put_u32(p, n, off + 16u64, plen)
+    // Compute IEEE CRC32 over [flags(4) || lsn(8) || plen(4) || payload(plen)]
+    let c1: u64 = wal_priv_crc32_slice_ptr(p, n, off + 4u64, 16u64, 0xFFFFFFFFu64)
+    let c2: u64 = wal_priv_crc32_slice_ptr(p, n, off + 24u64, plen, c1)
+    let crc: u64 = (c2 ^ 0xFFFFFFFFu64) & 0xFFFFFFFFu64
+    wal_priv_put_u32(p, n, off + 20u64, crc)
+  }
+  r6_set64(w, 1u64, i64(off) + frame_bytes)
+  wal_priv_push_index(w, lsn, i64(off + 24u64), i64(plen))
+  return lsn
+}
+
+export fn wal_count(w: Handle) -> i64 {
+  return r6_get64(w, 3u64)
+}
+
+export fn wal_last_lsn(w: Handle) -> u64 {
+  return u64(r6_get64(w, 4u64))
+}
+
+export fn wal_byte_len(w: Handle) -> u64 {
+  return u64(r6_get64(w, 1u64))
+}
+
+export fn wal_record_lsn(w: Handle, idx: i64) -> u64 {
+  let cnt: i64 = r6_get64(w, 3u64)
+  geis idx >= 0i64 && idx < cnt
+  let idx_h: Handle = Handle(u64(r6_get64(w, 5u64)))
+  return u64(r6_get64(idx_h, u64(idx * 3i64)))
+}
+
+// Returns a freshly allocated copy of record `idx`'s payload (caller frees with r6_free).
+export fn wal_record_payload(w: Handle, idx: i64) -> Handle {
+  let cnt: i64 = r6_get64(w, 3u64)
+  geis idx >= 0i64 && idx < cnt
+  let idx_h: Handle = Handle(u64(r6_get64(w, 5u64)))
+  let pay_off: u64 = u64(r6_get64(idx_h, u64(idx * 3i64 + 1i64)))
+  let pay_len: u64 = u64(r6_get64(idx_h, u64(idx * 3i64 + 2i64)))
+  let out: Handle = r6_alloc(pay_len)
+  if pay_len > 0u64 {
+    let buf: Handle = Handle(u64(r6_get64(w, 0u64)))
+    r6_copy(out, 0u64, buf, pay_off, pay_len)
+  }
+  return out
+}
+
+// Returns an exact-length serialized snapshot copy of the WAL (caller frees with r6_free).
+export fn wal_serialize(w: Handle) -> Handle {
+  let len: u64 = u64(r6_get64(w, 1u64))
+  let out: Handle = r6_alloc(len)
+  if len > 0u64 {
+    r6_copy(out, 0u64, Handle(u64(r6_get64(w, 0u64))), 0u64, len)
+  }
+  return out
+}
+
+// Persists the exact committed WAL bytes to `path`. Returns 0 on success, -1 on error.
+export fn wal_flush_file(w: Handle, path: str) -> i64 {
+  let snap: Handle = wal_serialize(w)
+  let rc: i64 = r6_file_write(path, snap)
+  r6_free(snap)
+  return rc
+}
+
+// ============================================================================
+// 3. Torn-Tail / Corrupt-Tail Crash Recovery
+// ============================================================================
+
+// Recovers all intact CRC32-verified, strictly-monotonic-LSN frames from `raw`,
+// cleanly truncating any torn header, partial payload, or corrupt trailing frame.
+export fn wal_recover_bytes(raw: Handle) -> WalRecover {
+  let raw_len: u64 = r6_len(raw)
+  if raw_len < 16u64 {
+    return WalRecover { ok: 0i64, wal: Handle(0u64), valid_records: 0i64, truncated_bytes: 0i64 }
+  }
+  let mut hdr_ok: i64 = 0i64
+  tether raw as p, n {
+    if ptr_get8(p, 0u64, n) == 82i64 &&
+       ptr_get8(p, 1u64, n) == 87i64 &&
+       ptr_get8(p, 2u64, n) == 65i64 &&
+       ptr_get8(p, 3u64, n) == 76i64 &&
+       wal_priv_get_u32(p, n, 4u64) == 1u64 {
+      hdr_ok = 1i64
+    }
+  }
+  if hdr_ok == 0i64 {
+    return WalRecover { ok: 0i64, wal: Handle(0u64), valid_records: 0i64, truncated_bytes: 0i64 }
+  }
+
+  let w: Handle = wal_new()
+  let mut valid_end: u64 = 16u64
+  let mut prev_lsn: u64 = 0u64
+
+  tether raw as p, n {
+    let mut pos: u64 = 16u64
+    while pos < n {
+      if n - pos < 24u64 {
+        // Torn record header at tail
+        break
+      }
+      // Verify "REC1" frame magic
+      if ptr_get8(p, pos, n) != 82i64 ||
+         ptr_get8(p, pos + 1u64, n) != 69i64 ||
+         ptr_get8(p, pos + 2u64, n) != 67i64 ||
+         ptr_get8(p, pos + 3u64, n) != 49i64 {
+        break
+      }
+      let lsn: u64 = wal_priv_get_u64(p, n, pos + 8u64)
+      let plen: u64 = wal_priv_get_u32(p, n, pos + 16u64)
+      let stored_crc: u64 = wal_priv_get_u32(p, n, pos + 20u64)
+      if lsn <= prev_lsn || plen > 67108864u64 || plen > (n - pos - 24u64) {
+        // Broken LSN monotonicity or torn payload
+        break
+      }
+      let c1: u64 = wal_priv_crc32_slice_ptr(p, n, pos + 4u64, 16u64, 0xFFFFFFFFu64)
+      let c2: u64 = wal_priv_crc32_slice_ptr(p, n, pos + 24u64, plen, c1)
+      let calc_crc: u64 = (c2 ^ 0xFFFFFFFFu64) & 0xFFFFFFFFu64
+      if calc_crc != stored_crc {
+        // Corrupt header or payload checksum
+        break
+      }
+      wal_priv_push_index(w, lsn, i64(pos + 24u64), i64(plen))
+      prev_lsn = lsn
+      pos = pos + 24u64 + plen
+      valid_end = pos
+    }
+  }
+
+  // Copy exact intact prefix [0 .. valid_end) into recovered WAL's backing buffer
+  if valid_end > 16u64 {
+    wal_priv_reserve_buf(w, i64(valid_end - 16u64))
+    let dst_buf: Handle = Handle(u64(r6_get64(w, 0u64)))
+    r6_copy(dst_buf, 0u64, raw, 0u64, valid_end)
+    r6_set64(w, 1u64, i64(valid_end))
+  }
+  let trunc: i64 = i64(raw_len - valid_end)
+  return WalRecover { ok: 1i64, wal: w, valid_records: wal_count(w), truncated_bytes: trunc }
+}
+
+// Reads and crash-recovers a WAL file from disk.
+export fn wal_open_file(path: str) -> WalRecover {
+  let raw: Handle = r6_file_read(path)
+  if u64(raw) == 0u64 {
+    return WalRecover { ok: 0i64, wal: Handle(0u64), valid_records: 0i64, truncated_bytes: 0i64 }
+  }
+  let rec: WalRecover = wal_recover_bytes(raw)
+  r6_free(raw)
+  return rec
+}

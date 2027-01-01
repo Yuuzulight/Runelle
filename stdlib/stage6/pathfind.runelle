@@ -1,0 +1,475 @@
+// Runelle Stage-6d Standard Library: 2D Grid A* Pathfinding & 2D KD-Tree Nearest-Neighbor Search
+module s6_pathfind
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+
+// ============================================================================
+// 2D Grid Helpers & A* Shortest Path (Manhattan Heuristic + Binary MinHeap)
+// Grid encoding: row-major (w * h) bytes; 0 = passable, non-zero = obstacle.
+// ============================================================================
+
+export fn grid_new(w: i64, h: i64) -> Handle {
+  geis w > 0i64 && h > 0i64
+  return r6_alloc(u64(w * h))
+}
+
+export fn grid_free(g: Handle) -> i64 {
+  return r6_free(g)
+}
+
+export fn grid_set_wall(g: Handle, w: i64, h: i64, x: i64, y: i64, wall: i64) -> i64 {
+  geis w > 0i64 && h > 0i64 && x >= 0i64 && x < w && y >= 0i64 && y < h
+  let v: i64 = if wall != 0i64 { 1i64 } else { 0i64 }
+  return r6_set8(g, u64(y * w + x), v)
+}
+
+export fn grid_get_wall(g: Handle, w: i64, h: i64, x: i64, y: i64) -> i64 {
+  geis w > 0i64 && h > 0i64 && x >= 0i64 && x < w && y >= 0i64 && y < h
+  return r6_get8(g, u64(y * w + x))
+}
+
+fn _s6pf_abs_i64(v: i64) -> i64 {
+  if v < 0i64 { return -v }
+  return v
+}
+
+fn _s6pf_manhattan(ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
+  return _s6pf_abs_i64(ax - bx) + _s6pf_abs_i64(ay - by)
+}
+
+fn _s6pf_pq_push(hf: Handle, hc: Handle, len: i64, fval: i64, cell: i64) -> i64 {
+  tether hf as pf, bf {
+    tether hc as pc, bc {
+      let cf: u64 = bf / 8u64
+      let cc: u64 = bc / 8u64
+      let mut i: i64 = len
+      while i > 0i64 {
+        let p: i64 = (i - 1i64) / 2i64
+        let pfv: i64 = ptr_get64(pf, u64(p), cf)
+        if pfv <= fval { break }
+        ptr_set64(pf, u64(i), cf, pfv)
+        ptr_set64(pc, u64(i), cc, ptr_get64(pc, u64(p), cc))
+        i = p
+      }
+      ptr_set64(pf, u64(i), cf, fval)
+      ptr_set64(pc, u64(i), cc, cell)
+    }
+  }
+  return len + 1i64
+}
+
+fn _s6pf_pq_sift(hf: Handle, hc: Handle, next_len: i64) -> i64 {
+  if next_len <= 0i64 { return 0i64 }
+  tether hf as pf, bf {
+    tether hc as pc, bc {
+      let cf: u64 = bf / 8u64
+      let cc: u64 = bc / 8u64
+      let last_f: i64 = ptr_get64(pf, u64(next_len), cf)
+      let last_c: i64 = ptr_get64(pc, u64(next_len), cc)
+      let mut i: i64 = 0i64
+      while 1i64 == 1i64 {
+        let left: i64 = i * 2i64 + 1i64
+        if left >= next_len { break }
+        let mut best: i64 = left
+        let mut best_f: i64 = ptr_get64(pf, u64(left), cf)
+        let right: i64 = left + 1i64
+        if right < next_len {
+          let rf: i64 = ptr_get64(pf, u64(right), cf)
+          if rf < best_f {
+            best = right
+            best_f = rf
+          }
+        }
+        if last_f <= best_f { break }
+        ptr_set64(pf, u64(i), cf, best_f)
+        ptr_set64(pc, u64(i), cc, ptr_get64(pc, u64(best), cc))
+        i = best
+      }
+      ptr_set64(pf, u64(i), cf, last_f)
+      ptr_set64(pc, u64(i), cc, last_c)
+    }
+  }
+  return 0i64
+}
+
+// Reconstruct full path of cell indices (y * w + x) from start to goal, or Handle(0u64) if blocked/unreachable.
+export fn astar_grid_path(grid: Handle, w: i64, h: i64, sx: i64, sy: i64, gx: i64, gy: i64) -> Handle {
+  geis w > 0i64 && h > 0i64
+  geis sx >= 0i64 && sx < w && sy >= 0i64 && sy < h
+  geis gx >= 0i64 && gx < w && gy >= 0i64 && gy < h
+  let total: i64 = w * h
+  geis r6_len(grid) >= u64(total)
+  let start_id: i64 = sy * w + sx
+  let goal_id: i64 = gy * w + gx
+  if r6_get8(grid, u64(start_id)) != 0i64 || r6_get8(grid, u64(goal_id)) != 0i64 {
+    return Handle(0u64)
+  }
+  if start_id == goal_id {
+    let single: Handle = r6_alloc(8u64)
+    r6_set64(single, 0u64, start_id)
+    return single
+  }
+
+  let gscore: Handle = r6_alloc(u64(total) * 8u64)
+  let parent: Handle = r6_alloc(u64(total) * 8u64)
+  let closed: Handle = r6_alloc(u64(total))
+  tether gscore as pg, bg {
+    tether parent as pp, bp {
+      let cg: u64 = bg / 8u64
+      let cp: u64 = bp / 8u64
+      let tu: u64 = u64(total)
+      let mut i: u64 = 0u64
+      while i < tu {
+        ptr_set64(pg, i, cg, -1i64)
+        ptr_set64(pp, i, cp, -1i64)
+        i = i + 1u64
+      }
+      ptr_set64(pg, u64(start_id), cg, 0i64)
+    }
+  }
+
+  let mut pq_cap: i64 = total + 16i64
+  let mut pq_len: i64 = 0i64
+  let mut pq_f: Handle = r6_alloc(u64(pq_cap) * 8u64)
+  let mut pq_c: Handle = r6_alloc(u64(pq_cap) * 8u64)
+  pq_len = _s6pf_pq_push(pq_f, pq_c, pq_len, _s6pf_manhattan(sx, sy, gx, gy), start_id)
+
+  let mut found: i64 = 0i64
+  while pq_len > 0i64 {
+    let cur: i64 = r6_get64(pq_c, 0u64)
+    pq_len = pq_len - 1i64
+    _s6pf_pq_sift(pq_f, pq_c, pq_len)
+
+    if r6_get8(closed, u64(cur)) != 0i64 {
+      continue
+    }
+    r6_set8(closed, u64(cur), 1i64)
+    if cur == goal_id {
+      found = 1i64
+      break
+    }
+    let cx: i64 = cur % w
+    let cy: i64 = cur / w
+    let next_g: i64 = r6_get64(gscore, u64(cur)) + 1i64
+
+    let mut dir: i64 = 0i64
+    while dir < 4i64 {
+      let mut nx: i64 = cx
+      let mut ny: i64 = cy
+      if dir == 0i64 { nx = cx + 1i64 }
+      else if dir == 1i64 { nx = cx - 1i64 }
+      else if dir == 2i64 { ny = cy + 1i64 }
+      else { ny = cy - 1i64 }
+
+      if nx >= 0i64 && nx < w && ny >= 0i64 && ny < h {
+        let nid: i64 = ny * w + nx
+        if r6_get8(grid, u64(nid)) == 0i64 && r6_get8(closed, u64(nid)) == 0i64 {
+          let old_g: i64 = r6_get64(gscore, u64(nid))
+          if old_g < 0i64 || next_g < old_g {
+            r6_set64(gscore, u64(nid), next_g)
+            r6_set64(parent, u64(nid), cur)
+            let fval: i64 = next_g + _s6pf_manhattan(nx, ny, gx, gy)
+            if pq_len >= pq_cap {
+              pq_cap = pq_cap * 2i64
+              pq_f = r6_realloc(pq_f, u64(pq_cap) * 8u64)
+              pq_c = r6_realloc(pq_c, u64(pq_cap) * 8u64)
+            }
+            pq_len = _s6pf_pq_push(pq_f, pq_c, pq_len, fval, nid)
+          }
+        }
+      }
+      dir = dir + 1i64
+    }
+  }
+
+  let mut out: Handle = Handle(0u64)
+  if found != 0i64 {
+    let steps: i64 = r6_get64(gscore, u64(goal_id))
+    let plen: i64 = steps + 1i64
+    out = r6_alloc(u64(plen) * 8u64)
+    let mut k: i64 = plen - 1i64
+    let mut cur: i64 = goal_id
+    while k >= 0i64 {
+      r6_set64(out, u64(k), cur)
+      cur = r6_get64(parent, u64(cur))
+      k = k - 1i64
+    }
+  }
+
+  r6_free(pq_f)
+  r6_free(pq_c)
+  r6_free(closed)
+  r6_free(parent)
+  r6_free(gscore)
+  return out
+}
+
+// Return shortest step distance between (sx, sy) and (gx, gy), or -1 if unreachable.
+export fn astar_grid_dist(grid: Handle, w: i64, h: i64, sx: i64, sy: i64, gx: i64, gy: i64) -> i64 {
+  let path: Handle = astar_grid_path(grid, w, h, sx, sy, gx, gy)
+  if u64(path) == 0u64 {
+    return -1i64
+  }
+  let plen: i64 = i64(r6_len(path) / 8u64)
+  r6_free(path)
+  return plen - 1i64
+}
+
+// ============================================================================
+// 2D Spatial Nearest-Neighbor Search (Balanced KD-Tree + Direct Scan)
+// Index Header (40 bytes): [0]=n, [1]=root, [2]=pts_h, [3]=nodes_h, [4]=node_cnt
+// Each KD-Tree node (4 x i64 = 32 bytes): [0]=pt_id, [1]=left, [2]=right, [3]=axis
+// ============================================================================
+
+fn _s6pf_coord(pp: u64, cap_p: u64, pt_id: i64, axis: i64) -> f64 {
+  return ptr_getf64(pp, u64(pt_id * 2i64 + axis), cap_p)
+}
+
+fn _s6pf_kd_sift(pi: u64, cap_i: u64, pp: u64, cap_p: u64, base: i64, count: i64, root: i64, axis: i64) -> i64 {
+  let mut i: i64 = root
+  let val: i64 = ptr_get64(pi, u64(base + i), cap_i)
+  let vkey: f64 = _s6pf_coord(pp, cap_p, val, axis)
+  while 1i64 == 1i64 {
+    let left: i64 = i * 2i64 + 1i64
+    if left >= count { break }
+    let mut best: i64 = left
+    let mut best_id: i64 = ptr_get64(pi, u64(base + left), cap_i)
+    let mut best_key: f64 = _s6pf_coord(pp, cap_p, best_id, axis)
+    let right: i64 = left + 1i64
+    if right < count {
+      let rid: i64 = ptr_get64(pi, u64(base + right), cap_i)
+      let rkey: f64 = _s6pf_coord(pp, cap_p, rid, axis)
+      if rkey > best_key {
+        best = right
+        best_id = rid
+        best_key = rkey
+      }
+    }
+    if vkey >= best_key { break }
+    ptr_set64(pi, u64(base + i), cap_i, best_id)
+    i = best
+  }
+  ptr_set64(pi, u64(base + i), cap_i, val)
+  return 0i64
+}
+
+fn _s6pf_kd_sort_range(pi: u64, cap_i: u64, pp: u64, cap_p: u64, lo: i64, hi: i64, axis: i64) -> i64 {
+  let count: i64 = hi - lo
+  if count <= 1i64 { return 0i64 }
+  let mut s: i64 = count / 2i64 - 1i64
+  while s >= 0i64 {
+    _s6pf_kd_sift(pi, cap_i, pp, cap_p, lo, count, s, axis)
+    s = s - 1i64
+  }
+  let mut end: i64 = count - 1i64
+  while end > 0i64 {
+    let top: i64 = ptr_get64(pi, u64(lo), cap_i)
+    let last: i64 = ptr_get64(pi, u64(lo + end), cap_i)
+    ptr_set64(pi, u64(lo + end), cap_i, top)
+    ptr_set64(pi, u64(lo), cap_i, last)
+    _s6pf_kd_sift(pi, cap_i, pp, cap_p, lo, end, 0i64, axis)
+    end = end - 1i64
+  }
+  return 0i64
+}
+
+fn _s6pf_kd_build(hdr: Handle, pi: u64, cap_i: u64, pp: u64, cap_p: u64, pn: u64, cap_n: u64, lo: i64, hi: i64, depth: i64) -> i64 {
+  if lo >= hi {
+    return -1i64
+  }
+  let axis: i64 = depth & 1i64
+  _s6pf_kd_sort_range(pi, cap_i, pp, cap_p, lo, hi, axis)
+  let mid: i64 = lo + (hi - lo) / 2i64
+  let pt_id: i64 = ptr_get64(pi, u64(mid), cap_i)
+  let nid: i64 = r6_get64(hdr, 4u64)
+  r6_set64(hdr, 4u64, nid + 1i64)
+  let left: i64 = _s6pf_kd_build(hdr, pi, cap_i, pp, cap_p, pn, cap_n, lo, mid, depth + 1i64)
+  let right: i64 = _s6pf_kd_build(hdr, pi, cap_i, pp, cap_p, pn, cap_n, mid + 1i64, hi, depth + 1i64)
+  let nb: u64 = u64(nid * 4i64)
+  ptr_set64(pn, nb, cap_n, pt_id)
+  ptr_set64(pn, nb + 1u64, cap_n, left)
+  ptr_set64(pn, nb + 2u64, cap_n, right)
+  ptr_set64(pn, nb + 3u64, cap_n, axis)
+  return nid
+}
+
+export fn spatial_index_new(pts: Handle, n: i64) -> Handle {
+  geis n >= 0i64
+  geis r6_len(pts) >= u64(n) * 16u64
+  let hdr: Handle = r6_alloc(40u64)
+  let pts_copy: Handle = r6_alloc(u64(n) * 16u64)
+  let nodes: Handle = r6_alloc(u64(n) * 32u64)
+  if n > 0i64 {
+    r6_copy(pts_copy, 0u64, pts, 0u64, u64(n) * 16u64)
+  }
+  r6_set64(hdr, 0u64, n)
+  r6_set64(hdr, 1u64, -1i64)
+  r6_set64(hdr, 2u64, i64(u64(pts_copy)))
+  r6_set64(hdr, 3u64, i64(u64(nodes)))
+  r6_set64(hdr, 4u64, 0i64)
+  if n == 0i64 {
+    return hdr
+  }
+  let ids: Handle = r6_alloc(u64(n) * 8u64)
+  let mut root: i64 = -1i64
+  tether ids as pi, bi {
+    tether pts_copy as pp, bp {
+      tether nodes as pn, bn {
+        let cap_i: u64 = bi / 8u64
+        let cap_p: u64 = bp / 8u64
+        let cap_n: u64 = bn / 8u64
+        let mut i: i64 = 0i64
+        while i < n {
+          ptr_set64(pi, u64(i), cap_i, i)
+          i = i + 1i64
+        }
+        root = _s6pf_kd_build(hdr, pi, cap_i, pp, cap_p, pn, cap_n, 0i64, n, 0i64)
+      }
+    }
+  }
+  r6_free(ids)
+  r6_set64(hdr, 1u64, root)
+  return hdr
+}
+
+export fn spatial_index_free(idx: Handle) -> i64 {
+  r6_free(Handle(u64(r6_get64(idx, 2u64))))
+  r6_free(Handle(u64(r6_get64(idx, 3u64))))
+  return r6_free(idx)
+}
+
+// Branch-and-bound KD-Tree search updating `best_h` ([0]=best_pt_id, [1]=best_d2_f64).
+fn _s6pf_kd_nn_rec(pp: u64, cap_p: u64, pn: u64, cap_n: u64, pb: u64, cap_b: u64, nid: i64, qx: f64, qy: f64) -> i64 {
+  if nid < 0i64 {
+    return 0i64
+  }
+  let nb: u64 = u64(nid * 4i64)
+  let pt_id: i64 = ptr_get64(pn, nb, cap_n)
+  let left: i64 = ptr_get64(pn, nb + 1u64, cap_n)
+  let right: i64 = ptr_get64(pn, nb + 2u64, cap_n)
+  let axis: i64 = ptr_get64(pn, nb + 3u64, cap_n)
+
+  let px: f64 = ptr_getf64(pp, u64(pt_id * 2i64), cap_p)
+  let py: f64 = ptr_getf64(pp, u64(pt_id * 2i64 + 1i64), cap_p)
+  let dx: f64 = qx - px
+  let dy: f64 = qy - py
+  let d2: f64 = dx * dx + dy * dy
+  let cur_best_id: i64 = ptr_get64(pb, 0u64, cap_b)
+  let cur_best_d2: f64 = ptr_getf64(pb, 1u64, cap_b)
+  if cur_best_id < 0i64 || d2 < cur_best_d2 {
+    ptr_set64(pb, 0u64, cap_b, pt_id)
+    ptr_setf64(pb, 1u64, cap_b, d2)
+  }
+
+  let diff: f64 = if axis == 0i64 { dx } else { dy }
+  let near_child: i64 = if diff < 0.0 { left } else { right }
+  let far_child: i64 = if diff < 0.0 { right } else { left }
+  _s6pf_kd_nn_rec(pp, cap_p, pn, cap_n, pb, cap_b, near_child, qx, qy)
+  if diff * diff < ptr_getf64(pb, 1u64, cap_b) {
+    _s6pf_kd_nn_rec(pp, cap_p, pn, cap_n, pb, cap_b, far_child, qx, qy)
+  }
+  return 0i64
+}
+
+export fn spatial_nearest(idx: Handle, qx: f64, qy: f64) -> i64 {
+  let root: i64 = r6_get64(idx, 1u64)
+  if root < 0i64 {
+    return -1i64
+  }
+  let pts: Handle = Handle(u64(r6_get64(idx, 2u64)))
+  let nodes: Handle = Handle(u64(r6_get64(idx, 3u64)))
+  let best: Handle = r6_alloc(16u64)
+  let mut ans: i64 = -1i64
+  tether pts as pp, bp {
+    tether nodes as pn, bn {
+      tether best as pb, bb {
+        let cap_b: u64 = bb / 8u64
+        ptr_set64(pb, 0u64, cap_b, -1i64)
+        ptr_setf64(pb, 1u64, cap_b, 0.0)
+        _s6pf_kd_nn_rec(pp, bp / 8u64, pn, bn / 8u64, pb, cap_b, root, qx, qy)
+        ans = ptr_get64(pb, 0u64, cap_b)
+      }
+    }
+  }
+  r6_free(best)
+  return ans
+}
+
+fn _s6pf_kd_radius_rec(pp: u64, cap_p: u64, pn: u64, cap_n: u64, nid: i64, qx: f64, qy: f64, r2: f64) -> i64 {
+  if nid < 0i64 {
+    return 0i64
+  }
+  let nb: u64 = u64(nid * 4i64)
+  let pt_id: i64 = ptr_get64(pn, nb, cap_n)
+  let left: i64 = ptr_get64(pn, nb + 1u64, cap_n)
+  let right: i64 = ptr_get64(pn, nb + 2u64, cap_n)
+  let axis: i64 = ptr_get64(pn, nb + 3u64, cap_n)
+
+  let px: f64 = ptr_getf64(pp, u64(pt_id * 2i64), cap_p)
+  let py: f64 = ptr_getf64(pp, u64(pt_id * 2i64 + 1i64), cap_p)
+  let dx: f64 = qx - px
+  let dy: f64 = qy - py
+  let mut cnt: i64 = if dx * dx + dy * dy <= r2 { 1i64 } else { 0i64 }
+
+  let diff: f64 = if axis == 0i64 { dx } else { dy }
+  let near_child: i64 = if diff < 0.0 { left } else { right }
+  let far_child: i64 = if diff < 0.0 { right } else { left }
+  cnt = cnt + _s6pf_kd_radius_rec(pp, cap_p, pn, cap_n, near_child, qx, qy, r2)
+  if diff * diff <= r2 {
+    cnt = cnt + _s6pf_kd_radius_rec(pp, cap_p, pn, cap_n, far_child, qx, qy, r2)
+  }
+  return cnt
+}
+
+export fn spatial_radius_count(idx: Handle, qx: f64, qy: f64, radius: f64) -> i64 {
+  geis radius >= 0.0
+  let root: i64 = r6_get64(idx, 1u64)
+  if root < 0i64 {
+    return 0i64
+  }
+  let pts: Handle = Handle(u64(r6_get64(idx, 2u64)))
+  let nodes: Handle = Handle(u64(r6_get64(idx, 3u64)))
+  let mut total: i64 = 0i64
+  tether pts as pp, bp {
+    tether nodes as pn, bn {
+      total = _s6pf_kd_radius_rec(pp, bp / 8u64, pn, bn / 8u64, root, qx, qy, radius * radius)
+    }
+  }
+  return total
+}
+
+// Direct O(n) nearest-neighbor query over interleaved (x, y) f64 points (returns index or -1 if empty).
+export fn nearest_neighbor_2d(pts: Handle, n: i64, qx: f64, qy: f64) -> i64 {
+  geis n >= 0i64
+  if n == 0i64 {
+    return -1i64
+  }
+  geis r6_len(pts) >= u64(n) * 16u64
+  let mut best_id: i64 = 0i64
+  tether pts as p, bytes {
+    let cap: u64 = bytes / 8u64
+    let dx0: f64 = qx - ptr_getf64(p, 0u64, cap)
+    let dy0: f64 = qy - ptr_getf64(p, 1u64, cap)
+    let mut best_d2: f64 = dx0 * dx0 + dy0 * dy0
+    let mut i: i64 = 1i64
+    while i < n {
+      let dx: f64 = qx - ptr_getf64(p, u64(i * 2i64), cap)
+      let dy: f64 = qy - ptr_getf64(p, u64(i * 2i64 + 1i64), cap)
+      let d2: f64 = dx * dx + dy * dy
+      if d2 < best_d2 {
+        best_d2 = d2
+        best_id = i
+      }
+      i = i + 1i64
+    }
+  }
+  return best_id
+}

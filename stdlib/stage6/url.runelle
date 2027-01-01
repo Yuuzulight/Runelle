@@ -1,0 +1,637 @@
+module s6_url
+
+// Stage-6c RFC 3986 URL Parser, Percent Codec & Agent SSRF Safety Checker
+// - Pure Stage-6c Runelle (pure vheap runtime, zero handle leaks)
+// - Ownership:
+//   - url_parse(s) returns an owned Url Handle (free with url_free(u)), or Handle(0) on parse error
+//   - url_scheme/host/path/query/fragment return borrowed Handles owned by u (freed by url_free(u))
+//   - url_pct_encode / url_pct_decode return newly allocated Handles (caller frees with r6_free)
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+// Url record layout (6 x i64 = 48 bytes):
+//   0: scheme_h (lowercased)
+//   1: host_h   (lowercased)
+//   2: port     (0 if unspecified, 1..65535 if explicit)
+//   3: path_h
+//   4: query_h
+//   5: frag_h
+const UR_HDR_BYTES: u64 = 48u64
+const UR_SCHEME: u64 = 0u64
+const UR_HOST: u64 = 1u64
+const UR_PORT: u64 = 2u64
+const UR_PATH: u64 = 3u64
+const UR_QUERY: u64 = 4u64
+const UR_FRAG: u64 = 5u64
+
+fn ur_to_lower(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 {
+    return c + 32i64
+  }
+  return c
+}
+
+fn ur_is_alpha(c: i64) -> i64 {
+  if (c >= 65i64 && c <= 90i64) || (c >= 97i64 && c <= 122i64) {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn ur_is_digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn ur_is_scheme_cont(c: i64) -> i64 {
+  if ur_is_alpha(c) != 0i64 || ur_is_digit(c) != 0i64 {
+    return 1i64
+  }
+  if c == 43i64 || c == 45i64 || c == 46i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn ur_is_unreserved(c: i64) -> i64 {
+  if ur_is_alpha(c) != 0i64 || ur_is_digit(c) != 0i64 {
+    return 1i64
+  }
+  if c == 45i64 || c == 46i64 || c == 95i64 || c == 126i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn ur_hex_val(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return c - 48i64 }
+  if c >= 65i64 && c <= 70i64 { return c - 55i64 }
+  if c >= 97i64 && c <= 102i64 { return c - 87i64 }
+  return -1i64
+}
+
+fn ur_hex_upper(n: i64) -> i64 {
+  if n < 10i64 { return 48i64 + n }
+  return 55i64 + n
+}
+
+fn ur_copy_slice(src: Handle, start: i64, end: i64, lowercase: i64) -> Handle {
+  let ln: i64 = if end > start { end - start } else { 0i64 }
+  let out: Handle = r6_alloc(u64(ln))
+  if ln <= 0i64 {
+    return out
+  }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: i64 = 0i64
+      while i < ln {
+        let mut c: i64 = ptr_get8(sp, u64(start + i), sn)
+        if lowercase != 0i64 {
+          c = ur_to_lower(c)
+        }
+        ptr_set8(dp, u64(i), dn, c)
+        i = i + 1i64
+      }
+    }
+  }
+  return out
+}
+
+export fn url_parse(s: Handle) -> Handle {
+  if u64(s) == 0u64 {
+    return Handle(0u64)
+  }
+  let slen: i64 = i64(r6_len(s))
+  if slen < 2i64 {
+    return Handle(0u64)
+  }
+
+  // 1. Parse scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"
+  if ur_is_alpha(r6_get8(s, 0u64)) == 0i64 {
+    return Handle(0u64)
+  }
+  let mut p: i64 = 1i64
+  while p < slen && ur_is_scheme_cont(r6_get8(s, u64(p))) != 0i64 {
+    p = p + 1i64
+  }
+  if p >= slen || r6_get8(s, u64(p)) != 58i64 {
+    return Handle(0u64)
+  }
+  let scheme_end: i64 = p
+  p = p + 1i64
+
+  // 2. Optional authority "//..."
+  let mut host_start: i64 = 0i64
+  let mut host_end: i64 = 0i64
+  let mut port: i64 = 0i64
+
+  if p + 1i64 < slen && r6_get8(s, u64(p)) == 47i64 && r6_get8(s, u64(p + 1i64)) == 47i64 {
+    p = p + 2i64
+    let auth_start: i64 = p
+    while p < slen {
+      let c: i64 = r6_get8(s, u64(p))
+      if c == 47i64 || c == 63i64 || c == 35i64 {
+        break
+      }
+      p = p + 1i64
+    }
+    let auth_end: i64 = p
+
+    // Strip optional userinfo@
+    let mut hp_start: i64 = auth_start
+    let mut scan: i64 = auth_start
+    while scan < auth_end {
+      if r6_get8(s, u64(scan)) == 64i64 {
+        hp_start = scan + 1i64
+      }
+      scan = scan + 1i64
+    }
+
+    if hp_start < auth_end {
+      if r6_get8(s, u64(hp_start)) == 91i64 {
+        // IPv6 literal [ ... ]
+        let mut rb: i64 = hp_start + 1i64
+        while rb < auth_end && r6_get8(s, u64(rb)) != 93i64 {
+          rb = rb + 1i64
+        }
+        if rb >= auth_end {
+          return Handle(0u64)
+        }
+        host_start = hp_start
+        host_end = rb + 1i64
+        let after_rb: i64 = rb + 1i64
+        if after_rb < auth_end {
+          if r6_get8(s, u64(after_rb)) != 58i64 {
+            return Handle(0u64)
+          }
+          let ps: i64 = after_rb + 1i64
+          if ps >= auth_end {
+            return Handle(0u64)
+          }
+          let mut pv: i64 = 0i64
+          let mut pi: i64 = ps
+          while pi < auth_end {
+            let dc: i64 = r6_get8(s, u64(pi))
+            if ur_is_digit(dc) == 0i64 {
+              return Handle(0u64)
+            }
+            pv = pv * 10i64 + (dc - 48i64)
+            if pv > 65535i64 {
+              return Handle(0u64)
+            }
+            pi = pi + 1i64
+          }
+          port = pv
+        }
+      } else {
+        // Host or host:port
+        let mut colon: i64 = -1i64
+        let mut ci: i64 = hp_start
+        while ci < auth_end {
+          if r6_get8(s, u64(ci)) == 58i64 {
+            if colon >= 0i64 {
+              // Multiple colons outside brackets is invalid
+              return Handle(0u64)
+            }
+            colon = ci
+          }
+          ci = ci + 1i64
+        }
+        if colon >= 0i64 {
+          host_start = hp_start
+          host_end = colon
+          let ps: i64 = colon + 1i64
+          if ps >= auth_end {
+            return Handle(0u64)
+          }
+          let mut pv: i64 = 0i64
+          let mut pi: i64 = ps
+          while pi < auth_end {
+            let dc: i64 = r6_get8(s, u64(pi))
+            if ur_is_digit(dc) == 0i64 {
+              return Handle(0u64)
+            }
+            pv = pv * 10i64 + (dc - 48i64)
+            if pv > 65535i64 {
+              return Handle(0u64)
+            }
+            pi = pi + 1i64
+          }
+          port = pv
+        } else {
+          host_start = hp_start
+          host_end = auth_end
+        }
+      }
+    }
+  }
+
+  // 3. Path until '?' or '#'
+  let path_start: i64 = p
+  while p < slen {
+    let c: i64 = r6_get8(s, u64(p))
+    if c == 63i64 || c == 35i64 {
+      break
+    }
+    p = p + 1i64
+  }
+  let path_end: i64 = p
+
+  // 4. Optional query after '?'
+  let mut query_start: i64 = 0i64
+  let mut query_end: i64 = 0i64
+  if p < slen && r6_get8(s, u64(p)) == 63i64 {
+    p = p + 1i64
+    query_start = p
+    while p < slen && r6_get8(s, u64(p)) != 35i64 {
+      p = p + 1i64
+    }
+    query_end = p
+  }
+
+  // 5. Optional fragment after '#'
+  let mut frag_start: i64 = 0i64
+  let mut frag_end: i64 = 0i64
+  if p < slen && r6_get8(s, u64(p)) == 35i64 {
+    p = p + 1i64
+    frag_start = p
+    frag_end = slen
+  }
+
+  let u: Handle = r6_alloc(UR_HDR_BYTES)
+  let scheme_h: Handle = ur_copy_slice(s, 0i64, scheme_end, 1i64)
+  let host_h: Handle = ur_copy_slice(s, host_start, host_end, 1i64)
+  let path_h: Handle = ur_copy_slice(s, path_start, path_end, 0i64)
+  let query_h: Handle = ur_copy_slice(s, query_start, query_end, 0i64)
+  let frag_h: Handle = ur_copy_slice(s, frag_start, frag_end, 0i64)
+
+  r6_set64(u, UR_SCHEME, i64(u64(scheme_h)))
+  r6_set64(u, UR_HOST, i64(u64(host_h)))
+  r6_set64(u, UR_PORT, port)
+  r6_set64(u, UR_PATH, i64(u64(path_h)))
+  r6_set64(u, UR_QUERY, i64(u64(query_h)))
+  r6_set64(u, UR_FRAG, i64(u64(frag_h)))
+  return u
+}
+
+export fn url_free(u: Handle) -> i64 {
+  if u64(u) == 0u64 {
+    return 0i64
+  }
+  let s_h: Handle = Handle(u64(r6_get64(u, UR_SCHEME)))
+  let h_h: Handle = Handle(u64(r6_get64(u, UR_HOST)))
+  let p_h: Handle = Handle(u64(r6_get64(u, UR_PATH)))
+  let q_h: Handle = Handle(u64(r6_get64(u, UR_QUERY)))
+  let f_h: Handle = Handle(u64(r6_get64(u, UR_FRAG)))
+  if u64(s_h) != 0u64 { r6_free(s_h) }
+  if u64(h_h) != 0u64 { r6_free(h_h) }
+  if u64(p_h) != 0u64 { r6_free(p_h) }
+  if u64(q_h) != 0u64 { r6_free(q_h) }
+  if u64(f_h) != 0u64 { r6_free(f_h) }
+  r6_free(u)
+  return 0i64
+}
+
+export fn url_scheme(u: Handle) -> Handle {
+  if u64(u) == 0u64 { return Handle(0u64) }
+  return Handle(u64(r6_get64(u, UR_SCHEME)))
+}
+
+export fn url_host(u: Handle) -> Handle {
+  if u64(u) == 0u64 { return Handle(0u64) }
+  return Handle(u64(r6_get64(u, UR_HOST)))
+}
+
+export fn url_port(u: Handle) -> i64 {
+  if u64(u) == 0u64 { return 0i64 }
+  return r6_get64(u, UR_PORT)
+}
+
+export fn url_path(u: Handle) -> Handle {
+  if u64(u) == 0u64 { return Handle(0u64) }
+  return Handle(u64(r6_get64(u, UR_PATH)))
+}
+
+export fn url_query(u: Handle) -> Handle {
+  if u64(u) == 0u64 { return Handle(0u64) }
+  return Handle(u64(r6_get64(u, UR_QUERY)))
+}
+
+export fn url_fragment(u: Handle) -> Handle {
+  if u64(u) == 0u64 { return Handle(0u64) }
+  return Handle(u64(r6_get64(u, UR_FRAG)))
+}
+
+// RFC 3986 percent-encoding (unreserved A-Z a-z 0-9 - . _ ~ pass through; others -> %XX)
+export fn url_pct_encode(s: Handle) -> Handle {
+  if u64(s) == 0u64 {
+    return Handle(0u64)
+  }
+  let slen: u64 = r6_len(s)
+  let mut out_len: u64 = 0u64
+  tether s as sp, sn {
+    let mut i: u64 = 0u64
+    while i < slen {
+      let c: i64 = ptr_get8(sp, i, sn)
+      if ur_is_unreserved(c) != 0i64 {
+        out_len = out_len + 1u64
+      } else {
+        out_len = out_len + 3u64
+      }
+      i = i + 1u64
+    }
+  }
+  let out: Handle = r6_alloc(out_len)
+  if out_len == 0u64 {
+    return out
+  }
+  tether s as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      let mut wp: u64 = 0u64
+      while i < slen {
+        let c: i64 = ptr_get8(sp, i, sn)
+        if ur_is_unreserved(c) != 0i64 {
+          ptr_set8(dp, wp, dn, c)
+          wp = wp + 1u64
+        } else {
+          ptr_set8(dp, wp, dn, 37i64)
+          ptr_set8(dp, wp + 1u64, dn, ur_hex_upper(i64(shr(u64(c) & 255u64, 4u64))))
+          ptr_set8(dp, wp + 2u64, dn, ur_hex_upper(c & 15i64))
+          wp = wp + 3u64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// RFC 3986 percent-decoding (%XX -> byte; malformed '%' passes through literally)
+export fn url_pct_decode(s: Handle) -> Handle {
+  if u64(s) == 0u64 {
+    return Handle(0u64)
+  }
+  let slen: u64 = r6_len(s)
+  let mut out_len: u64 = 0u64
+  tether s as sp, sn {
+    let mut i: u64 = 0u64
+    while i < slen {
+      let c: i64 = ptr_get8(sp, i, sn)
+      if c == 37i64 && i + 2u64 < slen && ur_hex_val(ptr_get8(sp, i + 1u64, sn)) >= 0i64 && ur_hex_val(ptr_get8(sp, i + 2u64, sn)) >= 0i64 {
+        out_len = out_len + 1u64
+        i = i + 3u64
+      } else {
+        out_len = out_len + 1u64
+        i = i + 1u64
+      }
+    }
+  }
+  let out: Handle = r6_alloc(out_len)
+  if out_len == 0u64 {
+    return out
+  }
+  tether s as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      let mut wp: u64 = 0u64
+      while i < slen {
+        let c: i64 = ptr_get8(sp, i, sn)
+        if c == 37i64 && i + 2u64 < slen {
+          let hi: i64 = ur_hex_val(ptr_get8(sp, i + 1u64, sn))
+          let lo: i64 = ur_hex_val(ptr_get8(sp, i + 2u64, sn))
+          if hi >= 0i64 && lo >= 0i64 {
+            ptr_set8(dp, wp, dn, shl(hi, 4i64) | lo)
+            wp = wp + 1u64
+            i = i + 3u64
+            continue
+          }
+        }
+        ptr_set8(dp, wp, dn, c)
+        wp = wp + 1u64
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+// ============================================================================
+// Agent SSRF / Public URL Safety Policy Checker
+// ============================================================================
+
+fn ur_is_http_or_https(sch: Handle) -> i64 {
+  let ln: i64 = i64(r6_len(sch))
+  if ln != 4i64 && ln != 5i64 {
+    return 0i64
+  }
+  if r6_get8(sch, 0u64) != 104i64 { return 0i64 } // 'h'
+  if r6_get8(sch, 1u64) != 116i64 { return 0i64 } // 't'
+  if r6_get8(sch, 2u64) != 116i64 { return 0i64 } // 't'
+  if r6_get8(sch, 3u64) != 112i64 { return 0i64 } // 'p'
+  if ln == 5i64 && r6_get8(sch, 4u64) != 115i64 { return 0i64 } // 's'
+  return 1i64
+}
+
+fn ur_host_eq_localhost(h: Handle, ln: i64) -> i64 {
+  if ln != 9i64 { return 0i64 }
+  if r6_get8(h, 0u64) == 108i64 && r6_get8(h, 1u64) == 111i64 && r6_get8(h, 2u64) == 99i64 && r6_get8(h, 3u64) == 97i64 && r6_get8(h, 4u64) == 108i64 && r6_get8(h, 5u64) == 104i64 && r6_get8(h, 6u64) == 111i64 && r6_get8(h, 7u64) == 115i64 && r6_get8(h, 8u64) == 116i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn ur_host_ends_dot_localhost(h: Handle, ln: i64) -> i64 {
+  if ln < 10i64 { return 0i64 }
+  let o: i64 = ln - 10i64
+  if r6_get8(h, u64(o)) == 46i64 && r6_get8(h, u64(o + 1i64)) == 108i64 && r6_get8(h, u64(o + 2i64)) == 111i64 && r6_get8(h, u64(o + 3i64)) == 99i64 && r6_get8(h, u64(o + 4i64)) == 97i64 && r6_get8(h, u64(o + 5i64)) == 108i64 && r6_get8(h, u64(o + 6i64)) == 104i64 && r6_get8(h, u64(o + 7i64)) == 111i64 && r6_get8(h, u64(o + 8i64)) == 115i64 && r6_get8(h, u64(o + 9i64)) == 116i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn ur_host_ends_dot_local(h: Handle, ln: i64) -> i64 {
+  if ln < 6i64 { return 0i64 }
+  let o: i64 = ln - 6i64
+  if r6_get8(h, u64(o)) == 46i64 && r6_get8(h, u64(o + 1i64)) == 108i64 && r6_get8(h, u64(o + 2i64)) == 111i64 && r6_get8(h, u64(o + 3i64)) == 99i64 && r6_get8(h, u64(o + 4i64)) == 97i64 && r6_get8(h, u64(o + 5i64)) == 108i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn ur_host_ends_dot_internal(h: Handle, ln: i64) -> i64 {
+  if ln < 9i64 { return 0i64 }
+  let o: i64 = ln - 9i64
+  if r6_get8(h, u64(o)) == 46i64 && r6_get8(h, u64(o + 1i64)) == 105i64 && r6_get8(h, u64(o + 2i64)) == 110i64 && r6_get8(h, u64(o + 3i64)) == 116i64 && r6_get8(h, u64(o + 4i64)) == 101i64 && r6_get8(h, u64(o + 5i64)) == 114i64 && r6_get8(h, u64(o + 6i64)) == 110i64 && r6_get8(h, u64(o + 7i64)) == 97i64 && r6_get8(h, u64(o + 8i64)) == 108i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+// Check bracketed IPv6 literal host "[...]" -> 1 if public global unicast (2000::/3), 0 if blocked
+fn ur_ipv6_is_public(h: Handle, ln: i64) -> i64 {
+  if ln < 4i64 || r6_get8(h, 0u64) != 91i64 || r6_get8(h, u64(ln - 1i64)) != 93i64 {
+    return 0i64
+  }
+  let mut p: i64 = 1i64
+  let end: i64 = ln - 1i64
+  // Reject IPv4-mapped/embedded IPv6 (contains '.') or empty leading colon (::1, ::, ::ffff:...)
+  let mut i: i64 = p
+  while i < end {
+    let c: i64 = r6_get8(h, u64(i))
+    if c == 46i64 { return 0i64 }
+    if c != 58i64 && ur_hex_val(c) < 0i64 { return 0i64 }
+    i = i + 1i64
+  }
+  // Parse first hextet before first ':'
+  if r6_get8(h, u64(p)) == 58i64 {
+    // Starts with ':' -> ::1, ::, ::ffff:*, etc. -> blocked
+    return 0i64
+  }
+  let mut h0: i64 = 0i64
+  let mut digits: i64 = 0i64
+  while p < end && r6_get8(h, u64(p)) != 58i64 {
+    let hv: i64 = ur_hex_val(r6_get8(h, u64(p)))
+    if hv < 0i64 || digits >= 4i64 { return 0i64 }
+    h0 = shl(h0, 4i64) | hv
+    digits = digits + 1i64
+    p = p + 1i64
+  }
+  if digits == 0i64 || p >= end {
+    return 0i64
+  }
+  // Allow only IANA Global Unicast 2000::/3 (0x2000..0x3FFF), blocking 0000::, fe80::, fc00::/fd00::, ff00::
+  if h0 >= 0x2000i64 && h0 <= 0x3FFFi64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+// Parse canonical dotted-quad IPv4 a.b.c.d (no leading zeros).
+// Returns packed 32-bit value (a<<24)|(b<<16)|(c<<8)|d >= 0 if strict IPv4, else -1.
+fn ur_parse_ipv4(h: Handle, ln: i64) -> i64 {
+  let mut p: i64 = 0i64
+  let mut part: i64 = 0i64
+  let mut packed: i64 = 0i64
+  while part < 4i64 {
+    if p >= ln { return -1i64 }
+    let d0: i64 = r6_get8(h, u64(p))
+    if ur_is_digit(d0) == 0i64 { return -1i64 }
+    let mut val: i64 = 0i64
+    let mut dcnt: i64 = 0i64
+    while p < ln && ur_is_digit(r6_get8(h, u64(p))) != 0i64 {
+      if dcnt == 1i64 && val == 0i64 {
+        // Reject octal-ambiguous leading zeros like 0177.0.0.1
+        return -1i64
+      }
+      val = val * 10i64 + (r6_get8(h, u64(p)) - 48i64)
+      if val > 255i64 { return -1i64 }
+      dcnt = dcnt + 1i64
+      p = p + 1i64
+    }
+    packed = shl(packed, 8i64) | val
+    if part < 3i64 {
+      if p >= ln || r6_get8(h, u64(p)) != 46i64 { return -1i64 }
+      p = p + 1i64
+    }
+    part = part + 1i64
+  }
+  if p != ln { return -1i64 }
+  return packed
+}
+
+fn ur_ipv4_is_public(packed: i64) -> i64 {
+  let a: i64 = i64(shr(u64(packed), 24u64) & 255u64)
+  let b: i64 = i64(shr(u64(packed), 16u64) & 255u64)
+  if a == 0i64 { return 0i64 }                         // 0.0.0.0/8
+  if a == 10i64 { return 0i64 }                        // 10.0.0.0/8
+  if a == 100i64 && b >= 64i64 && b <= 127i64 { return 0i64 } // 100.64.0.0/10 CGNAT
+  if a == 127i64 { return 0i64 }                       // 127.0.0.0/8 loopback
+  if a == 169i64 && b == 254i64 { return 0i64 }        // 169.254.0.0/16 link-local / cloud metadata
+  if a == 172i64 && b >= 16i64 && b <= 31i64 { return 0i64 }  // 172.16.0.0/12 private
+  if a == 192i64 && b == 168i64 { return 0i64 }        // 192.168.0.0/16 private
+  if a >= 224i64 { return 0i64 }                       // 224.0.0.0/4 multicast + reserved
+  return 1i64
+}
+
+// Agent SSRF policy checker: allows ONLY public http/https URLs; blocks private/loopback/metadata/non-http
+export fn url_is_safe_public(u: Handle) -> i64 {
+  if u64(u) == 0u64 {
+    return 0i64
+  }
+  let sch: Handle = url_scheme(u)
+  if ur_is_http_or_https(sch) == 0i64 {
+    return 0i64
+  }
+  let host: Handle = url_host(u)
+  let mut hlen: i64 = i64(r6_len(host))
+  if hlen <= 0i64 {
+    return 0i64
+  }
+
+  // IPv6 bracketed literal
+  if r6_get8(host, 0u64) == 91i64 {
+    return ur_ipv6_is_public(host, hlen)
+  }
+
+  // Strip optional single trailing '.' (FQDN dot)
+  if hlen > 1i64 && r6_get8(host, u64(hlen - 1i64)) == 46i64 {
+    hlen = hlen - 1i64
+  }
+  if hlen <= 0i64 {
+    return 0i64
+  }
+
+  // Block localhost, *.localhost, *.local, *.internal
+  if ur_host_eq_localhost(host, hlen) != 0i64 { return 0i64 }
+  if ur_host_ends_dot_localhost(host, hlen) != 0i64 { return 0i64 }
+  if ur_host_ends_dot_local(host, hlen) != 0i64 { return 0i64 }
+  if ur_host_ends_dot_internal(host, hlen) != 0i64 { return 0i64 }
+
+  // Check canonical IPv4 first
+  let v4: i64 = ur_parse_ipv4(host, hlen)
+  if v4 >= 0i64 {
+    return ur_ipv4_is_public(v4)
+  }
+
+  // Validate public DNS hostname: must have '.', valid label chars, non-numeric TLD (blocks 0x7f000001 / 2130706433 / 127.1 / 0177.0.0.1)
+  let mut dots: i64 = 0i64
+  let mut last_dot: i64 = -1i64
+  let mut prev_dot: i64 = 1i64
+  let mut i: i64 = 0i64
+  while i < hlen {
+    let c: i64 = r6_get8(host, u64(i))
+    if c == 46i64 {
+      if prev_dot != 0i64 { return 0i64 }
+      dots = dots + 1i64
+      last_dot = i
+      prev_dot = 1i64
+    } else if (c >= 97i64 && c <= 122i64) || (c >= 48i64 && c <= 57i64) || c == 45i64 {
+      prev_dot = 0i64
+    } else {
+      return 0i64
+    }
+    i = i + 1i64
+  }
+  if dots == 0i64 || prev_dot != 0i64 {
+    return 0i64
+  }
+  // Reject numeric TLD (first char of TLD must be an ASCII letter a-z)
+  let tld_start: i64 = last_dot + 1i64
+  if tld_start >= hlen {
+    return 0i64
+  }
+  let tld0: i64 = r6_get8(host, u64(tld_start))
+  if tld0 < 97i64 || tld0 > 122i64 {
+    return 0i64
+  }
+  return 1i64
+}

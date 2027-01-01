@@ -128,6 +128,18 @@ function identifySymbol(uri, analysis, position, workspaceAnalyses, stdlibCatalo
       }
     }
   }
+  for (const svc of analysis.services || []) {
+    if (svc.keywordToken === token) return null;
+    if (svc.token === token) {
+      return { kind: 'service', name: svc.name, uri, range: svc.selectionRange };
+    }
+    for (const m of svc.methods || []) {
+      if (m.keywordToken === token) return null;
+      if (m.token === token) {
+        return { kind: 'serviceMethod', name: m.name, parentService: svc.name, uri, range: m.selectionRange };
+      }
+    }
+  }
   for (const col of analysis.collections) {
     if (col.keywordToken === token) return null;
     if (col.token === token) {
@@ -162,8 +174,21 @@ function identifySymbol(uri, analysis, position, workspaceAnalyses, stdlibCatalo
     }
   }
 
-  // Dot-projected field / variant / trait method
+  // Path-qualified member (`Service::op`, `Enum::Variant`) and Dot-projected field / variant / trait method
   const scope = findEnclosingScope(analysis, position);
+  if (prev?.word === '::' && codeTokens[index - 2]?.kind === 'ident') {
+    const qual = codeTokens[index - 2].word;
+    const svc = analysis.servicesByName?.get(qual);
+    if (svc?.methodsByName?.has(word)) {
+      const m = svc.methodsByName.get(word);
+      return { kind: 'serviceMethod', name: m.name, parentService: svc.name, uri, range: m.selectionRange };
+    }
+    const en = analysis.enumsByName.get(qual);
+    if (en?.variantsByName?.has(word)) {
+      const v = en.variantsByName.get(word);
+      return { kind: 'enumMember', name: v.name, parentEnum: en.name, uri, range: v.selectionRange };
+    }
+  }
   if (prev?.word === '.') {
     const recvType = inferReceiverType(analysis, codeTokens, index - 1, scope);
     if (recvType) {
@@ -179,8 +204,22 @@ function identifySymbol(uri, analysis, position, workspaceAnalyses, stdlibCatalo
     return null;
   }
 
-  // Enclosing scope parameter, local binding, match binding
+  // Enclosing scope parameter, local binding, tether binding, match binding
   if (scope) {
+    if (scope.tetherBindings) {
+      for (const tb of scope.tetherBindings) {
+        if (tb.name === word && index >= tb.scopeStartIdx && index <= tb.scopeEndIdx) {
+          return {
+            kind: 'tetherBinding',
+            name: tb.name,
+            uri,
+            range: tb.selectionRange,
+            scope,
+            binding: tb,
+          };
+        }
+      }
+    }
     if (scope.matchBindings) {
       for (const mb of scope.matchBindings) {
         if (mb.name === word && index >= mb.scopeStartIdx && index <= mb.scopeEndIdx) {
@@ -234,6 +273,9 @@ function identifySymbol(uri, analysis, position, workspaceAnalyses, stdlibCatalo
     }
   }
 
+  const localSvc = analysis.servicesByName?.get(word);
+  if (localSvc) return { kind: 'service', name: localSvc.name, uri, range: localSvc.selectionRange };
+
   const localStruct = analysis.structsByName.get(word);
   if (localStruct) return { kind: 'struct', name: localStruct.name, uri, range: localStruct.selectionRange };
 
@@ -256,7 +298,7 @@ function identifySymbol(uri, analysis, position, workspaceAnalyses, stdlibCatalo
   }
 
   // Direct stdlib/stage4/* export call (Stage-4 concatenated --lib convention)
-  if ((analysis.isStage4 || next?.word === '(') && stdlibCatalog) {
+  if ((analysis.isStage4 && !analysis.isStage6 || next?.word === '(') && stdlibCatalog) {
     for (const stdMod of stdlibCatalog.values()) {
       if (stdMod.tier !== 'stage4') continue;
       const exp = stdMod.exports.get(word);
@@ -309,6 +351,7 @@ function resolveImportedTarget(moduleName, symbolName, workspaceAnalyses, stdlib
 }
 
 function isMatchArmTag(codeTokens, idx) {
+  if (codeTokens[idx + 1]?.word === '=>') return true;
   if (codeTokens[idx + 1]?.word !== '(') return false;
   let depth = 0;
   for (let j = idx + 1; j < codeTokens.length; j++) {
@@ -316,7 +359,10 @@ function isMatchArmTag(codeTokens, idx) {
     if (w === '(') depth++;
     else if (w === ')') {
       depth--;
-      if (depth === 0) return codeTokens[j + 1]?.word === '->';
+      if (depth === 0) {
+        const after = codeTokens[j + 1]?.word;
+        return after === '->' || after === '=>';
+      }
     }
   }
   return false;
@@ -353,7 +399,7 @@ function collectMatchesInAnalysis(analysis, target) {
     return posCompare(pos, scope.range.start) >= 0 && posCompare(pos, scope.range.end) <= 0;
   };
 
-  if (target.kind === 'parameter' || target.kind === 'local' || target.kind === 'matchBinding') {
+  if (target.kind === 'parameter' || target.kind === 'local' || target.kind === 'matchBinding' || target.kind === 'tetherBinding') {
     if (uri !== target.uri) return results;
     const scope = target.scope;
     for (let i = 0; i < codeTokens.length; i++) {
@@ -362,7 +408,7 @@ function collectMatchesInAnalysis(analysis, target) {
       if (!inScope(tok, scope)) continue;
       if (codeTokens[i - 1]?.word === '.') continue;
       if (tok === scope.keywordToken || tok === scope.token) continue;
-      if (target.kind === 'matchBinding') {
+      if (target.kind === 'matchBinding' || target.kind === 'tetherBinding') {
         if (i < target.binding.scopeStartIdx || i > target.binding.scopeEndIdx) continue;
       } else {
         // Skip if shadowed by a match arm binding with same name
@@ -384,6 +430,23 @@ function collectMatchesInAnalysis(analysis, target) {
         if (interp.name === target.name) {
           results.push(locationOf(uri, makeRange(interp.line, interp.character, interp.line, interp.endCharacter)));
         }
+      }
+    }
+    return results;
+  }
+
+  if (target.kind === 'serviceMethod') {
+    if (uri !== target.uri) return results;
+    for (let i = 0; i < codeTokens.length; i++) {
+      const tok = codeTokens[i];
+      if (tok.kind !== 'ident' || tok.word !== target.name) continue;
+      const loc = locationOf(uri, tokenRange(tok));
+      if (sameLocation(loc, locationOf(target.uri, target.range))) {
+        results.push(loc);
+        continue;
+      }
+      if (codeTokens[i - 1]?.word === '::' && codeTokens[i - 2]?.word === target.parentService) {
+        results.push(loc);
       }
     }
     return results;
@@ -420,7 +483,7 @@ function collectMatchesInAnalysis(analysis, target) {
         results.push(loc);
         continue;
       }
-      if (codeTokens[i - 1]?.word === '.' && codeTokens[i - 2]?.word === target.parentEnum) {
+      if ((codeTokens[i - 1]?.word === '.' || codeTokens[i - 1]?.word === '::') && codeTokens[i - 2]?.word === target.parentEnum) {
         results.push(loc);
         continue;
       }
@@ -431,7 +494,8 @@ function collectMatchesInAnalysis(analysis, target) {
     return results;
   }
 
-  if (target.kind === 'struct' || target.kind === 'enum' || target.kind === 'collection' || target.kind === 'trait' || target.kind === 'constant') {
+  if (target.kind === 'struct' || target.kind === 'enum' || target.kind === 'service' ||
+      target.kind === 'collection' || target.kind === 'trait' || target.kind === 'constant') {
     if (uri !== target.uri) return results;
     for (let i = 0; i < codeTokens.length; i++) {
       const tok = codeTokens[i];

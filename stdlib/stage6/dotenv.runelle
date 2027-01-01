@@ -1,0 +1,574 @@
+// Runelle 2.0 (Stage-6) Stdlib: .env & .ini Parser with Quotes, Escapes, [section] Prefixes & ${VAR} Interpolation
+module s6_dotenv
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+
+// DotEnvDoc layout (24 bytes = 3 i64s):
+//   [0]=cnt, [1]=cap, [2]=entries_h (each entry = 2 i64s: key_h, val_h)
+
+fn de_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 { return 1i64 }
+  return 0i64
+}
+
+fn de_is_hws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 { return 1i64 }
+  return 0i64
+}
+
+fn de_to_lower(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c + 32i64 }
+  return c
+}
+
+fn de_slice(src: str, st: u64, en: u64) -> String {
+  let slen: u64 = if en > st { en - st } else { 0u64 }
+  let out: Handle = r6_alloc(slen)
+  if slen == 0u64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, i, dn, ptr_get8(sp, st + i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+fn de_clone(s: str) -> String {
+  if u64(s) == 0u64 { return Handle(0u64) }
+  return de_slice(s, 0u64, r6_len(s))
+}
+
+fn de_buf_new() -> Handle {
+  let b: Handle = r6_alloc(24u64)
+  let d: Handle = r6_alloc(64u64)
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    ptr_set64(bp, 0u64, slots, 0i64)
+    ptr_set64(bp, 1u64, slots, 64i64)
+    ptr_set64(bp, 2u64, slots, i64(u64(d)))
+  }
+  return b
+}
+
+fn de_buf_ensure(b: Handle, extra: u64) -> Handle {
+  let mut cur_len: u64 = 0u64
+  let mut cur_cap: u64 = 0u64
+  let mut du: u64 = 0u64
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    cur_len = u64(ptr_get64(bp, 0u64, slots))
+    cur_cap = u64(ptr_get64(bp, 1u64, slots))
+    du = u64(ptr_get64(bp, 2u64, slots))
+  }
+  let need: u64 = cur_len + extra
+  let mut dh: Handle = Handle(du)
+  if need > cur_cap {
+    let mut ncap: u64 = if cur_cap > 0u64 { cur_cap } else { 64u64 }
+    while ncap < need { ncap = ncap * 2u64 }
+    dh = r6_realloc(dh, ncap)
+    tether b as bp, bn {
+      let slots: u64 = bn / 8u64
+      ptr_set64(bp, 1u64, slots, i64(ncap))
+      ptr_set64(bp, 2u64, slots, i64(u64(dh)))
+    }
+  }
+  return dh
+}
+
+fn de_buf_push_byte(b: Handle, ch: i64) -> i64 {
+  let dh: Handle = de_buf_ensure(b, 1u64)
+  let mut cur_len: u64 = 0u64
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    cur_len = u64(ptr_get64(bp, 0u64, slots))
+    ptr_set64(bp, 0u64, slots, i64(cur_len + 1u64))
+  }
+  tether dh as dp, dn { ptr_set8(dp, cur_len, dn, ch & 255i64) }
+  return 0i64
+}
+
+fn de_buf_push_str(b: Handle, s: str) -> i64 {
+  if u64(s) == 0u64 { return 0i64 }
+  let slen: u64 = r6_len(s)
+  if slen == 0u64 { return 0i64 }
+  let dh: Handle = de_buf_ensure(b, slen)
+  let mut cur_len: u64 = 0u64
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    cur_len = u64(ptr_get64(bp, 0u64, slots))
+    ptr_set64(bp, 0u64, slots, i64(cur_len + slen))
+  }
+  tether s as sp, sn {
+    tether dh as dp, dn {
+      let mut i: u64 = 0u64
+      while i < slen {
+        ptr_set8(dp, cur_len + i, dn, ptr_get8(sp, i, sn))
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
+
+fn de_buf_finish(b: Handle) -> String {
+  let mut cur_len: u64 = 0u64
+  let mut du: u64 = 0u64
+  tether b as bp, bn {
+    let slots: u64 = bn / 8u64
+    cur_len = u64(ptr_get64(bp, 0u64, slots))
+    du = u64(ptr_get64(bp, 2u64, slots))
+  }
+  let dh: Handle = r6_realloc(Handle(du), cur_len)
+  r6_free(b)
+  return dh
+}
+
+fn de_doc_new() -> Handle {
+  let doc: Handle = r6_alloc(24u64)
+  let ent: Handle = r6_alloc(16u64 * 16u64)
+  tether doc as dp, dn {
+    let slots: u64 = dn / 8u64
+    ptr_set64(dp, 0u64, slots, 0i64)
+    ptr_set64(dp, 1u64, slots, 16i64)
+    ptr_set64(dp, 2u64, slots, i64(u64(ent)))
+  }
+  return doc
+}
+
+// Takes ownership of key_h and val_h.
+fn de_doc_set_owned(doc: Handle, key_h: String, val_h: String) -> i64 {
+  let mut cnt: u64 = 0u64
+  let mut cap: u64 = 0u64
+  let mut eu: u64 = 0u64
+  tether doc as dp, dn {
+    let slots: u64 = dn / 8u64
+    cnt = u64(ptr_get64(dp, 0u64, slots))
+    cap = u64(ptr_get64(dp, 1u64, slots))
+    eu = u64(ptr_get64(dp, 2u64, slots))
+  }
+  let mut eh: Handle = Handle(eu)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let mut ku: u64 = 0u64
+    tether eh as ep, en { ku = u64(ptr_get64(ep, i * 2u64, en / 8u64)) }
+    if ku != 0u64 && r6_str_eq(Handle(ku), key_h) != 0i64 {
+      let mut old_vu: u64 = 0u64
+      tether eh as ep, en {
+        old_vu = u64(ptr_get64(ep, i * 2u64 + 1u64, en / 8u64))
+        ptr_set64(ep, i * 2u64 + 1u64, en / 8u64, i64(u64(val_h)))
+      }
+      r6_free(key_h)
+      if old_vu != 0u64 { r6_free(Handle(old_vu)) }
+      return 0i64
+    }
+    i = i + 1u64
+  }
+  if cnt >= cap {
+    let ncap: u64 = cap * 2u64
+    eh = r6_realloc(eh, ncap * 16u64)
+    tether doc as dp, dn {
+      let slots: u64 = dn / 8u64
+      ptr_set64(dp, 1u64, slots, i64(ncap))
+      ptr_set64(dp, 2u64, slots, i64(u64(eh)))
+    }
+  }
+  tether eh as ep, en {
+    let slots: u64 = en / 8u64
+    ptr_set64(ep, cnt * 2u64, slots, i64(u64(key_h)))
+    ptr_set64(ep, cnt * 2u64 + 1u64, slots, i64(u64(val_h)))
+  }
+  tether doc as dp, dn {
+    ptr_set64(dp, 0u64, dn / 8u64, i64(cnt + 1u64))
+  }
+  return 0i64
+}
+
+fn de_doc_lookup_borrowed(doc: Handle, key: str) -> Handle {
+  if u64(doc) == 0u64 || u64(key) == 0u64 { return Handle(0u64) }
+  let mut cnt: u64 = 0u64
+  let mut eu: u64 = 0u64
+  tether doc as dp, dn {
+    let slots: u64 = dn / 8u64
+    cnt = u64(ptr_get64(dp, 0u64, slots))
+    eu = u64(ptr_get64(dp, 2u64, slots))
+  }
+  let eh: Handle = Handle(eu)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let mut ku: u64 = 0u64
+    let mut vu: u64 = 0u64
+    tether eh as ep, en {
+      let slots: u64 = en / 8u64
+      ku = u64(ptr_get64(ep, i * 2u64, slots))
+      vu = u64(ptr_get64(ep, i * 2u64 + 1u64, slots))
+    }
+    if ku != 0u64 && r6_str_eq(Handle(ku), key) != 0i64 {
+      return Handle(vu)
+    }
+    i = i + 1u64
+  }
+  return Handle(0u64)
+}
+
+// Expand ${VAR} and ${VAR:-default} references against previously parsed entries in doc.
+fn de_interpolate(doc: Handle, raw: str) -> String {
+  if u64(raw) == 0u64 { return r6_alloc(0u64) }
+  let has_doc: i64 = if u64(doc) != 0u64 { 1i64 } else { 0i64 }
+  let _hd: i64 = has_doc
+  let n: u64 = r6_len(raw)
+  let out: Handle = de_buf_new()
+  let mut i: u64 = 0u64
+  while i < n {
+    let mut is_var: i64 = 0i64
+    let mut close_pos: u64 = n
+    let mut ch: i64 = 0i64
+    tether raw as p, rn {
+      ch = ptr_get8(p, i, rn)
+      if ch == 36i64 && i + 2u64 < rn && ptr_get8(p, i + 1u64, rn) == 123i64 {
+        let mut j: u64 = i + 2u64
+        while j < rn && ptr_get8(p, j, rn) != 125i64 { j = j + 1u64 }
+        if j < rn {
+          is_var = 1i64
+          close_pos = j
+        }
+      }
+    }
+    if is_var != 0i64 {
+      // Check for optional ":-" fallback inside ${name:-fallback}
+      let mut colon_dash: i64 = -1i64
+      tether raw as p, rn {
+        let mut k: u64 = i + 2u64
+        while k + 1u64 < close_pos {
+          if ptr_get8(p, k, rn) == 58i64 && ptr_get8(p, k + 1u64, rn) == 45i64 {
+            colon_dash = i64(k)
+            break
+          }
+          k = k + 1u64
+        }
+      }
+      let name_end: u64 = if colon_dash >= 0i64 { u64(colon_dash) } else { close_pos }
+      let vname: String = de_slice(raw, i + 2u64, name_end)
+      let found: Handle = de_doc_lookup_borrowed(doc, vname)
+      r6_free(vname)
+      if u64(found) != 0u64 && r6_len(found) > 0u64 {
+        let _p: i64 = de_buf_push_str(out, found)
+      } else if colon_dash >= 0i64 {
+        let fb: String = de_slice(raw, u64(colon_dash) + 2u64, close_pos)
+        let _p: i64 = de_buf_push_str(out, fb)
+        r6_free(fb)
+      } else if u64(found) != 0u64 {
+        let _p: i64 = de_buf_push_str(out, found)
+      }
+      i = close_pos + 1u64
+    } else {
+      let _p: i64 = de_buf_push_byte(out, ch)
+      i = i + 1u64
+    }
+  }
+  return de_buf_finish(out)
+}
+
+fn de_parse_dquoted(doc: Handle, line: str, st: u64, en: u64) -> String {
+  if u64(doc) == 0u64 || u64(line) == 0u64 || st + 1u64 >= en {
+    return r6_alloc(0u64)
+  }
+  let mut i: u64 = st + 1u64
+  let mut end_pos: u64 = en
+  let mut doc_h: Handle = doc
+  let mut line_h: Handle = line
+  let b: Handle = de_buf_new()
+  while i < end_pos {
+    let mut c: i64 = 0i64
+    let mut is_esc: i64 = 0i64
+    let mut esc_ch: i64 = 0i64
+    let mut done: i64 = 0i64
+    tether line_h as p, ln {
+      c = ptr_get8(p, i, ln)
+      if c == 34i64 {
+        done = 1i64
+      } else if c == 92i64 && i + 1u64 < end_pos {
+        is_esc = 1i64
+        esc_ch = ptr_get8(p, i + 1u64, ln)
+      }
+    }
+    if done != 0i64 { break }
+    if is_esc != 0i64 {
+      if esc_ch == 110i64 { let _p: i64 = de_buf_push_byte(b, 10i64) }
+      else if esc_ch == 114i64 { let _p: i64 = de_buf_push_byte(b, 13i64) }
+      else if esc_ch == 116i64 { let _p: i64 = de_buf_push_byte(b, 9i64) }
+      else if esc_ch == 36i64 {
+        let _p: i64 = de_buf_push_byte(b, 36i64)
+      } else {
+        let _p: i64 = de_buf_push_byte(b, esc_ch)
+      }
+      i = i + 2u64
+    } else {
+      let _p: i64 = de_buf_push_byte(b, c)
+      i = i + 1u64
+    }
+  }
+  let unesc: String = de_buf_finish(b)
+  let interp: String = de_interpolate(doc_h, unesc)
+  r6_free(unesc)
+  return interp
+}
+
+// Parse .env / .ini document supporting [section] prefixes, export prefix, single/double quotes, escapes, and ${VAR} interpolation.
+export fn dotenv_parse(src: str) -> Handle {
+  let doc: Handle = de_doc_new()
+  if u64(src) == 0u64 { return doc }
+  let n: u64 = r6_len(src)
+  let mut cur_sec: Handle = Handle(0u64)
+  let mut pos: u64 = 0u64
+
+  while pos < n {
+    let mut lend: u64 = pos
+    tether src as p, sn {
+      while lend < sn && ptr_get8(p, lend, sn) != 10i64 { lend = lend + 1u64 }
+    }
+    let line: String = de_slice(src, pos, lend)
+    pos = if lend < n { lend + 1u64 } else { n }
+
+    let ln: u64 = r6_len(line)
+    let mut st: u64 = 0u64
+    let mut en: u64 = ln
+    let mut kind: i64 = 0i64 // 0=skip, 1=section, 2=kv
+    let mut eq_pos: u64 = 0u64
+    let mut sec_st: u64 = 0u64
+    let mut sec_en: u64 = 0u64
+
+    tether line as lp, llen {
+      while en > st && (ptr_get8(lp, en - 1u64, llen) == 13i64 || de_is_hws(ptr_get8(lp, en - 1u64, llen)) != 0i64) {
+        en = en - 1u64
+      }
+      while st < en && de_is_hws(ptr_get8(lp, st, llen)) != 0i64 { st = st + 1u64 }
+      if st < en {
+        let first: i64 = ptr_get8(lp, st, llen)
+        if first == 35i64 || first == 59i64 {
+          // comment
+        } else if first == 91i64 {
+          // [section]
+          let mut rb: u64 = st + 1u64
+          while rb < en && ptr_get8(lp, rb, llen) != 93i64 { rb = rb + 1u64 }
+          if rb < en {
+            let mut ss: u64 = st + 1u64
+            let mut se: u64 = rb
+            while ss < se && de_is_hws(ptr_get8(lp, ss, llen)) != 0i64 { ss = ss + 1u64 }
+            while se > ss && de_is_hws(ptr_get8(lp, se - 1u64, llen)) != 0i64 { se = se - 1u64 }
+            sec_st = ss
+            sec_en = se
+            kind = 1i64
+          }
+        } else {
+          // Strip optional "export " prefix
+          if st + 7u64 < en && ptr_get8(lp, st, llen) == 101i64 && ptr_get8(lp, st + 1u64, llen) == 120i64 && ptr_get8(lp, st + 2u64, llen) == 112i64 && ptr_get8(lp, st + 3u64, llen) == 111i64 && ptr_get8(lp, st + 4u64, llen) == 114i64 && ptr_get8(lp, st + 5u64, llen) == 116i64 && de_is_hws(ptr_get8(lp, st + 6u64, llen)) != 0i64 {
+            st = st + 7u64
+            while st < en && de_is_hws(ptr_get8(lp, st, llen)) != 0i64 { st = st + 1u64 }
+          }
+          let mut k: u64 = st
+          while k < en {
+            if ptr_get8(lp, k, llen) == 61i64 {
+              eq_pos = k
+              kind = 2i64
+              break
+            }
+            k = k + 1u64
+          }
+        }
+      }
+    }
+
+    if kind == 1i64 {
+      if u64(cur_sec) != 0u64 { r6_free(cur_sec) }
+      if sec_en > sec_st {
+        cur_sec = de_slice(line, sec_st, sec_en)
+      } else {
+        cur_sec = Handle(0u64)
+      }
+    } else if kind == 2i64 {
+      let mut ke: u64 = eq_pos
+      let mut vs: u64 = eq_pos + 1u64
+      let mut quote: i64 = 0i64
+      let mut ve: u64 = en
+      tether line as lp, llen {
+        while ke > st && de_is_hws(ptr_get8(lp, ke - 1u64, llen)) != 0i64 { ke = ke - 1u64 }
+        while vs < en && de_is_hws(ptr_get8(lp, vs, llen)) != 0i64 { vs = vs + 1u64 }
+        if vs < en {
+          let vc: i64 = ptr_get8(lp, vs, llen)
+          if vc == 34i64 { quote = 34i64 }
+          else if vc == 39i64 { quote = 39i64 }
+          else {
+            // Unquoted: strip inline '#' comment preceded by space/tab
+            let mut j: u64 = vs
+            while j < en {
+              if ptr_get8(lp, j, llen) == 35i64 && j > vs && de_is_hws(ptr_get8(lp, j - 1u64, llen)) != 0i64 {
+                ve = j
+                break
+              }
+              j = j + 1u64
+            }
+            while ve > vs && de_is_hws(ptr_get8(lp, ve - 1u64, llen)) != 0i64 { ve = ve - 1u64 }
+          }
+        }
+      }
+      if ke > st {
+        let base_key: String = de_slice(line, st, ke)
+        let mut full_key: String = base_key
+        if u64(cur_sec) != 0u64 {
+          let dot: str = "."
+          let p1: String = r6_str_concat(cur_sec, dot)
+          full_key = r6_str_concat(p1, base_key)
+          r6_free(dot)
+          r6_free(p1)
+          r6_free(base_key)
+        }
+        let mut val: String = Handle(0u64)
+        if quote == 34i64 {
+          val = de_parse_dquoted(doc, line, vs, en)
+        } else if quote == 39i64 {
+          // Single-quoted literal: no escapes, no interpolation
+          let mut sq_end: u64 = vs + 1u64
+          tether line as lp, llen {
+            while sq_end < en && ptr_get8(lp, sq_end, llen) != 39i64 { sq_end = sq_end + 1u64 }
+          }
+          val = de_slice(line, vs + 1u64, sq_end)
+        } else {
+          let raw_v: String = de_slice(line, vs, ve)
+          val = de_interpolate(doc, raw_v)
+          r6_free(raw_v)
+        }
+        let _s: i64 = de_doc_set_owned(doc, full_key, val)
+      }
+    }
+    r6_free(line)
+  }
+
+  if u64(cur_sec) != 0u64 { r6_free(cur_sec) }
+  return doc
+}
+
+export fn dotenv_free(doc: Handle) -> i64 {
+  if u64(doc) == 0u64 { return 0i64 }
+  let mut cnt: u64 = 0u64
+  let mut eu: u64 = 0u64
+  tether doc as dp, dn {
+    let slots: u64 = dn / 8u64
+    cnt = u64(ptr_get64(dp, 0u64, slots))
+    eu = u64(ptr_get64(dp, 2u64, slots))
+  }
+  let eh: Handle = Handle(eu)
+  let mut i: u64 = 0u64
+  while i < cnt {
+    let mut ku: u64 = 0u64
+    let mut vu: u64 = 0u64
+    tether eh as ep, en {
+      let slots: u64 = en / 8u64
+      ku = u64(ptr_get64(ep, i * 2u64, slots))
+      vu = u64(ptr_get64(ep, i * 2u64 + 1u64, slots))
+    }
+    if ku != 0u64 { r6_free(Handle(ku)) }
+    if vu != 0u64 { r6_free(Handle(vu)) }
+    i = i + 1u64
+  }
+  if eu != 0u64 { r6_free(eh) }
+  r6_free(doc)
+  return 0i64
+}
+
+export fn dotenv_count(doc: Handle) -> i64 {
+  if u64(doc) == 0u64 { return 0i64 }
+  let mut cnt: i64 = 0i64
+  tether doc as dp, dn { cnt = ptr_get64(dp, 0u64, dn / 8u64) }
+  return cnt
+}
+
+export fn dotenv_has(doc: Handle, key: str) -> i64 {
+  let h: Handle = de_doc_lookup_borrowed(doc, key)
+  return if u64(h) != 0u64 { 1i64 } else { 0i64 }
+}
+
+export fn dotenv_get(doc: Handle, key: str) -> String {
+  let h: Handle = de_doc_lookup_borrowed(doc, key)
+  if u64(h) == 0u64 { return Handle(0u64) }
+  return de_clone(h)
+}
+
+export fn dotenv_get_section(doc: Handle, section: str, key: str) -> String {
+  if u64(section) == 0u64 || r6_len(section) == 0u64 {
+    return dotenv_get(doc, key)
+  }
+  let dot: str = "."
+  let p1: String = r6_str_concat(section, dot)
+  let full: String = r6_str_concat(p1, key)
+  let out: String = dotenv_get(doc, full)
+  r6_free(dot)
+  r6_free(p1)
+  r6_free(full)
+  return out
+}
+
+export fn dotenv_get_i64(doc: Handle, key: str, default_val: i64) -> i64 {
+  let h: Handle = de_doc_lookup_borrowed(doc, key)
+  if u64(h) == 0u64 { return default_val }
+  let mut out: i64 = default_val
+  tether h as p, n {
+    if n > 0u64 {
+      let mut i: u64 = 0u64
+      let mut neg: i64 = 0i64
+      if ptr_get8(p, 0u64, n) == 45i64 { neg = 1i64 i = 1u64 }
+      if i < n {
+        let mut acc: i64 = 0i64
+        let mut ok: i64 = 1i64
+        while i < n {
+          let c: i64 = ptr_get8(p, i, n)
+          if c < 48i64 || c > 57i64 { ok = 0i64 break }
+          let d: i64 = c - 48i64
+          if acc < -922337203685477580i64 { ok = 0i64 break }
+          acc = acc * 10i64 - d
+          i = i + 1u64
+        }
+        if ok != 0i64 { out = if neg != 0i64 { acc } else { -acc } }
+      }
+    }
+  }
+  return out
+}
+
+fn de_eq_ci_lit(s: Handle, lit: str) -> i64 {
+  let n: u64 = r6_len(s)
+  let ln: u64 = r6_len(lit)
+  if n != ln { r6_free(lit) return 0i64 }
+  let mut ok: i64 = 1i64
+  tether s as sp, sn {
+    tether lit as lp, lln {
+      let mut i: u64 = 0u64
+      while i < sn {
+        if de_to_lower(ptr_get8(sp, i, sn)) != ptr_get8(lp, i, lln) { ok = 0i64 break }
+        i = i + 1u64
+      }
+    }
+  }
+  r6_free(lit)
+  return ok
+}
+
+export fn dotenv_get_bool(doc: Handle, key: str, default_val: i64) -> i64 {
+  let h: Handle = de_doc_lookup_borrowed(doc, key)
+  if u64(h) == 0u64 { return default_val }
+  if de_eq_ci_lit(h, "true") != 0i64 || de_eq_ci_lit(h, "1") != 0i64 || de_eq_ci_lit(h, "yes") != 0i64 || de_eq_ci_lit(h, "on") != 0i64 {
+    return 1i64
+  }
+  if de_eq_ci_lit(h, "false") != 0i64 || de_eq_ci_lit(h, "0") != 0i64 || de_eq_ci_lit(h, "no") != 0i64 || de_eq_ci_lit(h, "off") != 0i64 {
+    return 0i64
+  }
+  return default_val
+}

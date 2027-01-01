@@ -1,0 +1,983 @@
+// Runelle Stage-6 Standard Library: RFC 7519 HS256 JWT Sign & Verify
+// Self-contained FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, RFC 4648 Base64URL
+// (unpadded), constant-time signature verification, strict alg="HS256" pinning
+// (blocks alg="none" confusion), and exp/nbf temporal claim validation.
+module s6_jwt
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+
+const JWT_M32: u64 = 0xFFFFFFFFu64
+
+// Verification status codes
+export fn jwt_status_ok() -> i64 { return 0i64 }
+export fn jwt_status_malformed() -> i64 { return 1i64 }
+export fn jwt_status_unsupported_alg() -> i64 { return 2i64 }
+export fn jwt_status_invalid_sig() -> i64 { return 3i64 }
+export fn jwt_status_expired() -> i64 { return 4i64 }
+export fn jwt_status_not_before() -> i64 { return 5i64 }
+
+// ---------------------------------------------------------------------------
+// 1. Self-Contained FIPS 180-4 SHA-256 & RFC 2104 HMAC-SHA256
+// ---------------------------------------------------------------------------
+
+fn jwt_priv_rotr32(x: u64, n: u64) -> u64 {
+  let v: u64 = x & JWT_M32
+  return ((v >> n) | (v << (32u64 - n))) & JWT_M32
+}
+
+fn jwt_priv_load_be32(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap))
+  return (b0 << 24u64) | (b1 << 16u64) | (b2 << 8u64) | b3
+}
+
+fn jwt_priv_store_be32(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64((v >> 24u64) & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64(v & 0xFFu64))
+  return 0i64
+}
+
+fn jwt_priv_sha256_init_k(kp: u64) -> i64 {
+  ptr_set64(kp, 0u64, 64u64, i64(0x428a2f98u64))
+  ptr_set64(kp, 1u64, 64u64, i64(0x71374491u64))
+  ptr_set64(kp, 2u64, 64u64, i64(0xb5c0fbcfu64))
+  ptr_set64(kp, 3u64, 64u64, i64(0xe9b5dba5u64))
+  ptr_set64(kp, 4u64, 64u64, i64(0x3956c25bu64))
+  ptr_set64(kp, 5u64, 64u64, i64(0x59f111f1u64))
+  ptr_set64(kp, 6u64, 64u64, i64(0x923f82a4u64))
+  ptr_set64(kp, 7u64, 64u64, i64(0xab1c5ed5u64))
+  ptr_set64(kp, 8u64, 64u64, i64(0xd807aa98u64))
+  ptr_set64(kp, 9u64, 64u64, i64(0x12835b01u64))
+  ptr_set64(kp, 10u64, 64u64, i64(0x243185beu64))
+  ptr_set64(kp, 11u64, 64u64, i64(0x550c7dc3u64))
+  ptr_set64(kp, 12u64, 64u64, i64(0x72be5d74u64))
+  ptr_set64(kp, 13u64, 64u64, i64(0x80deb1feu64))
+  ptr_set64(kp, 14u64, 64u64, i64(0x9bdc06a7u64))
+  ptr_set64(kp, 15u64, 64u64, i64(0xc19bf174u64))
+  ptr_set64(kp, 16u64, 64u64, i64(0xe49b69c1u64))
+  ptr_set64(kp, 17u64, 64u64, i64(0xefbe4786u64))
+  ptr_set64(kp, 18u64, 64u64, i64(0x0fc19dc6u64))
+  ptr_set64(kp, 19u64, 64u64, i64(0x240ca1ccu64))
+  ptr_set64(kp, 20u64, 64u64, i64(0x2de92c6fu64))
+  ptr_set64(kp, 21u64, 64u64, i64(0x4a7484aau64))
+  ptr_set64(kp, 22u64, 64u64, i64(0x5cb0a9dcu64))
+  ptr_set64(kp, 23u64, 64u64, i64(0x76f988dau64))
+  ptr_set64(kp, 24u64, 64u64, i64(0x983e5152u64))
+  ptr_set64(kp, 25u64, 64u64, i64(0xa831c66du64))
+  ptr_set64(kp, 26u64, 64u64, i64(0xb00327c8u64))
+  ptr_set64(kp, 27u64, 64u64, i64(0xbf597fc7u64))
+  ptr_set64(kp, 28u64, 64u64, i64(0xc6e00bf3u64))
+  ptr_set64(kp, 29u64, 64u64, i64(0xd5a79147u64))
+  ptr_set64(kp, 30u64, 64u64, i64(0x06ca6351u64))
+  ptr_set64(kp, 31u64, 64u64, i64(0x14292967u64))
+  ptr_set64(kp, 32u64, 64u64, i64(0x27b70a85u64))
+  ptr_set64(kp, 33u64, 64u64, i64(0x2e1b2138u64))
+  ptr_set64(kp, 34u64, 64u64, i64(0x4d2c6dfcu64))
+  ptr_set64(kp, 35u64, 64u64, i64(0x53380d13u64))
+  ptr_set64(kp, 36u64, 64u64, i64(0x650a7354u64))
+  ptr_set64(kp, 37u64, 64u64, i64(0x766a0abbu64))
+  ptr_set64(kp, 38u64, 64u64, i64(0x81c2c92eu64))
+  ptr_set64(kp, 39u64, 64u64, i64(0x92722c85u64))
+  ptr_set64(kp, 40u64, 64u64, i64(0xa2bfe8a1u64))
+  ptr_set64(kp, 41u64, 64u64, i64(0xa81a664bu64))
+  ptr_set64(kp, 42u64, 64u64, i64(0xc24b8b70u64))
+  ptr_set64(kp, 43u64, 64u64, i64(0xc76c51a3u64))
+  ptr_set64(kp, 44u64, 64u64, i64(0xd192e819u64))
+  ptr_set64(kp, 45u64, 64u64, i64(0xd6990624u64))
+  ptr_set64(kp, 46u64, 64u64, i64(0xf40e3585u64))
+  ptr_set64(kp, 47u64, 64u64, i64(0x106aa070u64))
+  ptr_set64(kp, 48u64, 64u64, i64(0x19a4c116u64))
+  ptr_set64(kp, 49u64, 64u64, i64(0x1e376c08u64))
+  ptr_set64(kp, 50u64, 64u64, i64(0x2748774cu64))
+  ptr_set64(kp, 51u64, 64u64, i64(0x34b0bcb5u64))
+  ptr_set64(kp, 52u64, 64u64, i64(0x391c0cb3u64))
+  ptr_set64(kp, 53u64, 64u64, i64(0x4ed8aa4au64))
+  ptr_set64(kp, 54u64, 64u64, i64(0x5b9cca4fu64))
+  ptr_set64(kp, 55u64, 64u64, i64(0x682e6ff3u64))
+  ptr_set64(kp, 56u64, 64u64, i64(0x748f82eeu64))
+  ptr_set64(kp, 57u64, 64u64, i64(0x78a5636fu64))
+  ptr_set64(kp, 58u64, 64u64, i64(0x84c87814u64))
+  ptr_set64(kp, 59u64, 64u64, i64(0x8cc70208u64))
+  ptr_set64(kp, 60u64, 64u64, i64(0x90befffau64))
+  ptr_set64(kp, 61u64, 64u64, i64(0xa4506cebu64))
+  ptr_set64(kp, 62u64, 64u64, i64(0xbef9a3f7u64))
+  ptr_set64(kp, 63u64, 64u64, i64(0xc67178f2u64))
+  return 0i64
+}
+
+fn jwt_priv_sha256_init_h(hp: u64) -> i64 {
+  ptr_set64(hp, 0u64, 8u64, i64(0x6a09e667u64))
+  ptr_set64(hp, 1u64, 8u64, i64(0xbb67ae85u64))
+  ptr_set64(hp, 2u64, 8u64, i64(0x3c6ef372u64))
+  ptr_set64(hp, 3u64, 8u64, i64(0xa54ff53au64))
+  ptr_set64(hp, 4u64, 8u64, i64(0x510e527fu64))
+  ptr_set64(hp, 5u64, 8u64, i64(0x9b05688cu64))
+  ptr_set64(hp, 6u64, 8u64, i64(0x1f83d9abu64))
+  ptr_set64(hp, 7u64, 8u64, i64(0x5be0cd19u64))
+  return 0i64
+}
+
+fn jwt_priv_sha256_compress(hp: u64, kp: u64, wp: u64, bp: u64, boff: u64, bcap: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let w: u64 = jwt_priv_load_be32(bp, boff + i * 4u64, bcap)
+    ptr_set64(wp, i, 64u64, i64(w))
+    i = i + 1u64
+  }
+  while i < 64u64 {
+    let w15: u64 = u64(ptr_get64(wp, i - 15u64, 64u64))
+    let w2: u64 = u64(ptr_get64(wp, i - 2u64, 64u64))
+    let w16: u64 = u64(ptr_get64(wp, i - 16u64, 64u64))
+    let w7: u64 = u64(ptr_get64(wp, i - 7u64, 64u64))
+    let s0: u64 = jwt_priv_rotr32(w15, 7u64) ^ jwt_priv_rotr32(w15, 18u64) ^ (w15 >> 3u64)
+    let s1: u64 = jwt_priv_rotr32(w2, 17u64) ^ jwt_priv_rotr32(w2, 19u64) ^ (w2 >> 10u64)
+    let wi: u64 = (w16 + s0 + w7 + s1) & JWT_M32
+    ptr_set64(wp, i, 64u64, i64(wi))
+    i = i + 1u64
+  }
+
+  let mut a: u64 = u64(ptr_get64(hp, 0u64, 8u64))
+  let mut b: u64 = u64(ptr_get64(hp, 1u64, 8u64))
+  let mut c: u64 = u64(ptr_get64(hp, 2u64, 8u64))
+  let mut d: u64 = u64(ptr_get64(hp, 3u64, 8u64))
+  let mut e: u64 = u64(ptr_get64(hp, 4u64, 8u64))
+  let mut f: u64 = u64(ptr_get64(hp, 5u64, 8u64))
+  let mut g: u64 = u64(ptr_get64(hp, 6u64, 8u64))
+  let mut h: u64 = u64(ptr_get64(hp, 7u64, 8u64))
+
+  i = 0u64
+  while i < 64u64 {
+    let big_s1: u64 = jwt_priv_rotr32(e, 6u64) ^ jwt_priv_rotr32(e, 11u64) ^ jwt_priv_rotr32(e, 25u64)
+    let ch: u64 = (e & f) ^ ((e ^ JWT_M32) & g)
+    let ki: u64 = u64(ptr_get64(kp, i, 64u64))
+    let wi: u64 = u64(ptr_get64(wp, i, 64u64))
+    let temp1: u64 = (h + big_s1 + ch + ki + wi) & JWT_M32
+    let big_s0: u64 = jwt_priv_rotr32(a, 2u64) ^ jwt_priv_rotr32(a, 13u64) ^ jwt_priv_rotr32(a, 22u64)
+    let maj: u64 = (a & b) ^ (a & c) ^ (b & c)
+    let temp2: u64 = (big_s0 + maj) & JWT_M32
+
+    h = g
+    g = f
+    f = e
+    e = (d + temp1) & JWT_M32
+    d = c
+    c = b
+    b = a
+    a = (temp1 + temp2) & JWT_M32
+    i = i + 1u64
+  }
+
+  ptr_set64(hp, 0u64, 8u64, i64((u64(ptr_get64(hp, 0u64, 8u64)) + a) & JWT_M32))
+  ptr_set64(hp, 1u64, 8u64, i64((u64(ptr_get64(hp, 1u64, 8u64)) + b) & JWT_M32))
+  ptr_set64(hp, 2u64, 8u64, i64((u64(ptr_get64(hp, 2u64, 8u64)) + c) & JWT_M32))
+  ptr_set64(hp, 3u64, 8u64, i64((u64(ptr_get64(hp, 3u64, 8u64)) + d) & JWT_M32))
+  ptr_set64(hp, 4u64, 8u64, i64((u64(ptr_get64(hp, 4u64, 8u64)) + e) & JWT_M32))
+  ptr_set64(hp, 5u64, 8u64, i64((u64(ptr_get64(hp, 5u64, 8u64)) + f) & JWT_M32))
+  ptr_set64(hp, 6u64, 8u64, i64((u64(ptr_get64(hp, 6u64, 8u64)) + g) & JWT_M32))
+  ptr_set64(hp, 7u64, 8u64, i64((u64(ptr_get64(hp, 7u64, 8u64)) + h) & JWT_M32))
+  return 0i64
+}
+
+fn jwt_priv_sha256_two_into(p1: u64, n1: u64, p2: u64, n2: u64, outp: u64) -> i64 {
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  jwt_priv_sha256_init_k(kp)
+  jwt_priv_sha256_init_h(hp)
+
+  let mut blen: u64 = 0u64
+  let mut off1: u64 = 0u64
+  while off1 + 64u64 <= n1 {
+    jwt_priv_sha256_compress(hp, kp, wp, p1, off1, n1)
+    off1 = off1 + 64u64
+  }
+  while off1 < n1 {
+    ptr_set8(blk, blen, 64u64, ptr_get8(p1, off1, n1))
+    blen = blen + 1u64
+    off1 = off1 + 1u64
+  }
+
+  let mut off2: u64 = 0u64
+  if blen > 0u64 {
+    while off2 < n2 && blen < 64u64 {
+      ptr_set8(blk, blen, 64u64, ptr_get8(p2, off2, n2))
+      blen = blen + 1u64
+      off2 = off2 + 1u64
+    }
+    if blen == 64u64 {
+      jwt_priv_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+      blen = 0u64
+    }
+  }
+  while off2 + 64u64 <= n2 {
+    jwt_priv_sha256_compress(hp, kp, wp, p2, off2, n2)
+    off2 = off2 + 64u64
+  }
+  while off2 < n2 {
+    ptr_set8(blk, blen, 64u64, ptr_get8(p2, off2, n2))
+    blen = blen + 1u64
+    off2 = off2 + 1u64
+  }
+
+  let total_bits: u64 = (n1 + n2) << 3u64
+  ptr_set8(blk, blen, 64u64, 0x80i64)
+  blen = blen + 1u64
+  if blen > 56u64 {
+    while blen < 64u64 {
+      ptr_set8(blk, blen, 64u64, 0i64)
+      blen = blen + 1u64
+    }
+    jwt_priv_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+    blen = 0u64
+  }
+  while blen < 56u64 {
+    ptr_set8(blk, blen, 64u64, 0i64)
+    blen = blen + 1u64
+  }
+  jwt_priv_store_be32(blk, 56u64, 64u64, (total_bits >> 32u64) & JWT_M32)
+  jwt_priv_store_be32(blk, 60u64, 64u64, total_bits & JWT_M32)
+  jwt_priv_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+
+  let mut i: u64 = 0u64
+  while i < 8u64 {
+    jwt_priv_store_be32(outp, i * 4u64, 32u64, u64(ptr_get64(hp, i, 8u64)))
+    i = i + 1u64
+  }
+  r6_region_exit(mark)
+  return 0i64
+}
+
+export fn jwt_hmac_sha256(key: Handle, msg: Handle) -> Handle {
+  let out: Handle = r6_alloc(32u64)
+  let mark: u64 = r6_region_enter()
+  let kblk: u64 = r6_region_alloc_u64(64u64)
+  let ipad: u64 = r6_region_alloc_u64(64u64)
+  let opad: u64 = r6_region_alloc_u64(64u64)
+  let inner: u64 = r6_region_alloc_u64(32u64)
+
+  let mut i: u64 = 0u64
+  while i < 64u64 {
+    ptr_set8(kblk, i, 64u64, 0i64)
+    i = i + 1u64
+  }
+
+  let klen: u64 = if u64(key) != 0u64 { r6_len(key) } else { 0u64 }
+  if klen > 64u64 {
+    tether key as kp, kn {
+      jwt_priv_sha256_two_into(kp, kn, 0u64, 0u64, kblk)
+    }
+  } else if klen > 0u64 {
+    tether key as kp, kn {
+      let mut j: u64 = 0u64
+      while j < kn {
+        ptr_set8(kblk, j, 64u64, ptr_get8(kp, j, kn))
+        j = j + 1u64
+      }
+    }
+  }
+
+  i = 0u64
+  while i < 64u64 {
+    let kb: i64 = ptr_get8(kblk, i, 64u64)
+    ptr_set8(ipad, i, 64u64, (kb ^ 0x36i64) & 255i64)
+    ptr_set8(opad, i, 64u64, (kb ^ 0x5ci64) & 255i64)
+    i = i + 1u64
+  }
+
+  let mlen: u64 = if u64(msg) != 0u64 { r6_len(msg) } else { 0u64 }
+  if mlen > 0u64 {
+    tether msg as mp, mn {
+      jwt_priv_sha256_two_into(ipad, 64u64, mp, mn, inner)
+    }
+  } else {
+    jwt_priv_sha256_two_into(ipad, 64u64, 0u64, 0u64, inner)
+  }
+
+  tether out as op, on {
+    let _on: u64 = on
+    jwt_priv_sha256_two_into(opad, 64u64, inner, 32u64, op)
+  }
+
+  r6_region_exit(mark)
+  return out
+}
+
+// Constant-time byte comparison: never short-circuits on content differences.
+export fn jwt_ct_eq(a: Handle, b: Handle) -> i64 {
+  if u64(a) == 0u64 || u64(b) == 0u64 { return 0i64 }
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  if la != lb { return 0i64 }
+  if la == 0u64 { return 1i64 }
+  let mut diff: u64 = 0u64
+  tether a as ap, an {
+    tether b as bp, bn {
+      let mut i: u64 = 0u64
+      while i < an {
+        let ba: u64 = u64(ptr_get8(ap, i, an))
+        let bb: u64 = u64(ptr_get8(bp, i, bn))
+        diff = diff | (ba ^ bb)
+        i = i + 1u64
+      }
+    }
+  }
+  if diff == 0u64 { return 1i64 }
+  return 0i64
+}
+
+// ---------------------------------------------------------------------------
+// 2. RFC 4648 Section 5 Base64URL (Unpadded)
+// ---------------------------------------------------------------------------
+
+fn jwt_priv_b64url_enc_char(v: u64) -> i64 {
+  if v < 26u64 { return i64(65u64 + v) }
+  if v < 52u64 { return i64(97u64 + (v - 26u64)) }
+  if v < 62u64 { return i64(48u64 + (v - 52u64)) }
+  if v == 62u64 { return 45i64 } // '-'
+  return 95i64 // '_'
+}
+
+fn jwt_priv_b64url_dec_val(c: i64) -> i64 {
+  if c >= 65i64 && c <= 90i64 { return c - 65i64 }
+  if c >= 97i64 && c <= 122i64 { return c - 71i64 }
+  if c >= 48i64 && c <= 57i64 { return c + 4i64 }
+  if c == 45i64 { return 62i64 } // '-'
+  if c == 95i64 { return 63i64 } // '_'
+  return -1i64
+}
+
+export fn jwt_b64url_encode(data: Handle) -> Handle {
+  if u64(data) == 0u64 { return r6_alloc(0u64) }
+  let n: u64 = r6_len(data)
+  if n == 0u64 { return r6_alloc(0u64) }
+  let full: u64 = n / 3u64
+  let rem: u64 = n % 3u64
+  let out_len: u64 = full * 4u64 + (if rem == 0u64 { 0u64 } else { rem + 1u64 })
+  let out: Handle = r6_alloc(out_len)
+
+  tether data as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      let mut o: u64 = 0u64
+      while i + 3u64 <= sn {
+        let b0: u64 = u64(ptr_get8(sp, i, sn))
+        let b1: u64 = u64(ptr_get8(sp, i + 1u64, sn))
+        let b2: u64 = u64(ptr_get8(sp, i + 2u64, sn))
+        let v: u64 = (b0 << 16u64) | (b1 << 8u64) | b2
+        ptr_set8(dp, o, dn, jwt_priv_b64url_enc_char((v >> 18u64) & 63u64))
+        ptr_set8(dp, o + 1u64, dn, jwt_priv_b64url_enc_char((v >> 12u64) & 63u64))
+        ptr_set8(dp, o + 2u64, dn, jwt_priv_b64url_enc_char((v >> 6u64) & 63u64))
+        ptr_set8(dp, o + 3u64, dn, jwt_priv_b64url_enc_char(v & 63u64))
+        i = i + 3u64
+        o = o + 4u64
+      }
+      if rem == 1u64 {
+        let b0: u64 = u64(ptr_get8(sp, i, sn))
+        ptr_set8(dp, o, dn, jwt_priv_b64url_enc_char((b0 >> 2u64) & 63u64))
+        ptr_set8(dp, o + 1u64, dn, jwt_priv_b64url_enc_char((b0 << 4u64) & 63u64))
+      } else if rem == 2u64 {
+        let b0: u64 = u64(ptr_get8(sp, i, sn))
+        let b1: u64 = u64(ptr_get8(sp, i + 1u64, sn))
+        ptr_set8(dp, o, dn, jwt_priv_b64url_enc_char((b0 >> 2u64) & 63u64))
+        ptr_set8(dp, o + 1u64, dn, jwt_priv_b64url_enc_char(((b0 & 3u64) << 4u64) | (b1 >> 4u64)))
+        ptr_set8(dp, o + 2u64, dn, jwt_priv_b64url_enc_char((b1 & 15u64) << 2u64))
+      }
+    }
+  }
+  return out
+}
+
+export fn jwt_b64url_decode(b64: Handle) -> Handle {
+  if u64(b64) == 0u64 { return Handle(0u64) }
+  let n: u64 = r6_len(b64)
+  if n == 0u64 { return r6_alloc(0u64) }
+  let rem: u64 = n % 4u64
+  if rem == 1u64 { return Handle(0u64) }
+
+  let full: u64 = n / 4u64
+  let out_len: u64 = full * 3u64 + (if rem == 0u64 { 0u64 } else { rem - 1u64 })
+  let out: Handle = r6_alloc(out_len)
+  let mut bad: i64 = 0i64
+
+  tether b64 as sp, sn {
+    tether out as dp, dn {
+      let mut i: u64 = 0u64
+      let mut o: u64 = 0u64
+      while i + 4u64 <= sn {
+        let v0: i64 = jwt_priv_b64url_dec_val(ptr_get8(sp, i, sn))
+        let v1: i64 = jwt_priv_b64url_dec_val(ptr_get8(sp, i + 1u64, sn))
+        let v2: i64 = jwt_priv_b64url_dec_val(ptr_get8(sp, i + 2u64, sn))
+        let v3: i64 = jwt_priv_b64url_dec_val(ptr_get8(sp, i + 3u64, sn))
+        if v0 < 0i64 || v1 < 0i64 || v2 < 0i64 || v3 < 0i64 {
+          bad = 1i64
+          break
+        }
+        let u: u64 = (u64(v0) << 18u64) | (u64(v1) << 12u64) | (u64(v2) << 6u64) | u64(v3)
+        ptr_set8(dp, o, dn, i64((u >> 16u64) & 255u64))
+        ptr_set8(dp, o + 1u64, dn, i64((u >> 8u64) & 255u64))
+        ptr_set8(dp, o + 2u64, dn, i64(u & 255u64))
+        i = i + 4u64
+        o = o + 3u64
+      }
+      if bad == 0i64 && rem == 2u64 {
+        let v0: i64 = jwt_priv_b64url_dec_val(ptr_get8(sp, i, sn))
+        let v1: i64 = jwt_priv_b64url_dec_val(ptr_get8(sp, i + 1u64, sn))
+        if v0 < 0i64 || v1 < 0i64 || (v1 & 15i64) != 0i64 {
+          bad = 1i64
+        } else {
+          let b0: u64 = (u64(v0) << 2u64) | (u64(v1) >> 4u64)
+          ptr_set8(dp, o, dn, i64(b0 & 255u64))
+        }
+      } else if bad == 0i64 && rem == 3u64 {
+        let v0: i64 = jwt_priv_b64url_dec_val(ptr_get8(sp, i, sn))
+        let v1: i64 = jwt_priv_b64url_dec_val(ptr_get8(sp, i + 1u64, sn))
+        let v2: i64 = jwt_priv_b64url_dec_val(ptr_get8(sp, i + 2u64, sn))
+        if v0 < 0i64 || v1 < 0i64 || v2 < 0i64 || (v2 & 3i64) != 0i64 {
+          bad = 1i64
+        } else {
+          let b0: u64 = (u64(v0) << 2u64) | (u64(v1) >> 4u64)
+          let b1: u64 = ((u64(v1) & 15u64) << 4u64) | (u64(v2) >> 2u64)
+          ptr_set8(dp, o, dn, i64(b0 & 255u64))
+          ptr_set8(dp, o + 1u64, dn, i64(b1 & 255u64))
+        }
+      }
+    }
+  }
+
+  if bad != 0i64 {
+    r6_free(out)
+    return Handle(0u64)
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// 3. Internal JSON Top-Level Field Extraction Helpers (zero handle leaks)
+// ---------------------------------------------------------------------------
+
+fn jwt_priv_buf_new(init_cap: i64) -> Handle {
+  let cap: i64 = if init_cap < 32i64 { 32i64 } else { init_cap }
+  let b: Handle = r6_alloc(24u64)
+  let d: Handle = r6_alloc(u64(cap))
+  r6_set64(b, 0u64, i64(u64(d)))
+  r6_set64(b, 1u64, 0i64)
+  r6_set64(b, 2u64, cap)
+  return b
+}
+
+fn jwt_priv_buf_push(b: Handle, ch: i64) -> i64 {
+  let cur: i64 = r6_get64(b, 1u64)
+  let mut cap: i64 = r6_get64(b, 2u64)
+  if cur + 1i64 > cap {
+    cap = cap * 2i64
+    let d0: Handle = Handle(u64(r6_get64(b, 0u64)))
+    let nd: Handle = r6_realloc(d0, u64(cap))
+    r6_set64(b, 0u64, i64(u64(nd)))
+    r6_set64(b, 2u64, cap)
+  }
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_set8(d, u64(cur), ch & 255i64)
+  r6_set64(b, 1u64, cur + 1i64)
+  return 0i64
+}
+
+fn jwt_priv_buf_finish(b: Handle) -> Handle {
+  let cur: i64 = r6_get64(b, 1u64)
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  let out: Handle = r6_realloc(d, u64(cur))
+  r6_free(b)
+  return out
+}
+
+fn jwt_priv_buf_abort(b: Handle) -> Handle {
+  let d: Handle = Handle(u64(r6_get64(b, 0u64)))
+  r6_free(d)
+  r6_free(b)
+  return Handle(0u64)
+}
+
+fn jwt_priv_slice(src: Handle, s0: i64, s1: i64) -> Handle {
+  let cnt: i64 = if s1 > s0 { s1 - s0 } else { 0i64 }
+  let out: Handle = r6_alloc(u64(cnt))
+  if cnt == 0i64 { return out }
+  tether src as sp, sn {
+    tether out as dp, dn {
+      let mut i: i64 = 0i64
+      while i < cnt {
+        ptr_set8(dp, u64(i), dn, ptr_get8(sp, u64(s0 + i), sn))
+        i = i + 1i64
+      }
+    }
+  }
+  return out
+}
+
+fn jwt_priv_h_eq(a: Handle, b: Handle) -> i64 {
+  if u64(a) == 0u64 || u64(b) == 0u64 { return 0i64 }
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  if la != lb { return 0i64 }
+  let mut i: u64 = 0u64
+  while i < la {
+    if r6_get8(a, i) != r6_get8(b, i) { return 0i64 }
+    i = i + 1u64
+  }
+  return 1i64
+}
+
+fn jwt_priv_h_eq_lit(a: Handle, lit: Handle) -> i64 {
+  let ok: i64 = jwt_priv_h_eq(a, lit)
+  r6_free(lit)
+  return ok
+}
+
+fn jwt_priv_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 { return 1i64 }
+  return 0i64
+}
+
+fn jwt_priv_skip_ws(src: Handle, pos: i64, n: i64) -> i64 {
+  let mut p: i64 = pos
+  while p < n && jwt_priv_is_ws(r6_get8(src, u64(p))) != 0i64 { p = p + 1i64 }
+  return p
+}
+
+fn jwt_priv_skip_str(src: Handle, pos: i64, n: i64) -> i64 {
+  if pos >= n || r6_get8(src, u64(pos)) != 34i64 { return -1i64 }
+  let mut p: i64 = pos + 1i64
+  while p < n {
+    let c: i64 = r6_get8(src, u64(p))
+    if c == 92i64 {
+      p = p + 2i64
+      continue
+    }
+    if c == 34i64 { return p + 1i64 }
+    p = p + 1i64
+  }
+  return -1i64
+}
+
+fn jwt_priv_decode_str(src: Handle, pos: i64, n: i64) -> Handle {
+  if pos >= n || r6_get8(src, u64(pos)) != 34i64 { return Handle(0u64) }
+  let b: Handle = jwt_priv_buf_new(32i64)
+  let mut p: i64 = pos + 1i64
+  let mut ok: i64 = 0i64
+  while p < n {
+    let c: i64 = r6_get8(src, u64(p))
+    if c == 34i64 {
+      ok = 1i64
+      break
+    }
+    if c == 92i64 {
+      p = p + 1i64
+      if p >= n { break }
+      let e: i64 = r6_get8(src, u64(p))
+      if e == 34i64 { jwt_priv_buf_push(b, 34i64) }
+      else if e == 92i64 { jwt_priv_buf_push(b, 92i64) }
+      else if e == 47i64 { jwt_priv_buf_push(b, 47i64) }
+      else if e == 110i64 { jwt_priv_buf_push(b, 10i64) }
+      else if e == 114i64 { jwt_priv_buf_push(b, 13i64) }
+      else if e == 116i64 { jwt_priv_buf_push(b, 9i64) }
+      else if e == 98i64 { jwt_priv_buf_push(b, 8i64) }
+      else if e == 102i64 { jwt_priv_buf_push(b, 12i64) }
+      else { jwt_priv_buf_push(b, e) }
+      p = p + 1i64
+      continue
+    }
+    jwt_priv_buf_push(b, c)
+    p = p + 1i64
+  }
+  if ok == 0i64 { return jwt_priv_buf_abort(b) }
+  return jwt_priv_buf_finish(b)
+}
+
+fn jwt_priv_skip_value(src: Handle, pos: i64, n: i64) -> i64 {
+  let mut p: i64 = jwt_priv_skip_ws(src, pos, n)
+  if p >= n { return -1i64 }
+  let c: i64 = r6_get8(src, u64(p))
+  if c == 34i64 { return jwt_priv_skip_str(src, p, n) }
+  if c == 123i64 || c == 91i64 {
+    let mut depth: i64 = 1i64
+    p = p + 1i64
+    while p < n && depth > 0i64 {
+      let ch: i64 = r6_get8(src, u64(p))
+      if ch == 34i64 {
+        let np: i64 = jwt_priv_skip_str(src, p, n)
+        if np < 0i64 { return -1i64 }
+        p = np
+        continue
+      }
+      if ch == 123i64 || ch == 91i64 { depth = depth + 1i64 }
+      else if ch == 125i64 || ch == 93i64 { depth = depth - 1i64 }
+      p = p + 1i64
+    }
+    if depth != 0i64 { return -1i64 }
+    return p
+  }
+  let start: i64 = p
+  while p < n {
+    let ch: i64 = r6_get8(src, u64(p))
+    if jwt_priv_is_ws(ch) != 0i64 || ch == 44i64 || ch == 125i64 || ch == 93i64 { break }
+    p = p + 1i64
+  }
+  if p == start { return -1i64 }
+  return p
+}
+
+fn jwt_priv_is_json_object(src: Handle) -> i64 {
+  if u64(src) == 0u64 { return 0i64 }
+  let n: i64 = i64(r6_len(src))
+  let p0: i64 = jwt_priv_skip_ws(src, 0i64, n)
+  if p0 >= n || r6_get8(src, u64(p0)) != 123i64 { return 0i64 }
+  let p1: i64 = jwt_priv_skip_value(src, p0, n)
+  if p1 < 0i64 { return 0i64 }
+  let p2: i64 = jwt_priv_skip_ws(src, p1, n)
+  if p2 != n { return 0i64 }
+  return 1i64
+}
+
+fn jwt_priv_find_field(src: Handle, key: Handle) -> i64 {
+  if u64(src) == 0u64 || u64(key) == 0u64 { return -1i64 }
+  let n: i64 = i64(r6_len(src))
+  let mut p: i64 = jwt_priv_skip_ws(src, 0i64, n)
+  if p >= n || r6_get8(src, u64(p)) != 123i64 { return -1i64 }
+  p = p + 1i64
+  while p < n {
+    p = jwt_priv_skip_ws(src, p, n)
+    if p >= n || r6_get8(src, u64(p)) == 125i64 { return -1i64 }
+    if r6_get8(src, u64(p)) != 34i64 { return -1i64 }
+    let kh: Handle = jwt_priv_decode_str(src, p, n)
+    if u64(kh) == 0u64 { return -1i64 }
+    let after_k: i64 = jwt_priv_skip_str(src, p, n)
+    if after_k < 0i64 {
+      r6_free(kh)
+      return -1i64
+    }
+    p = jwt_priv_skip_ws(src, after_k, n)
+    if p >= n || r6_get8(src, u64(p)) != 58i64 {
+      r6_free(kh)
+      return -1i64
+    }
+    p = jwt_priv_skip_ws(src, p + 1i64, n)
+    let matched: i64 = jwt_priv_h_eq(kh, key)
+    r6_free(kh)
+    if matched != 0i64 { return p }
+    let next_p: i64 = jwt_priv_skip_value(src, p, n)
+    if next_p < 0i64 { return -1i64 }
+    p = jwt_priv_skip_ws(src, next_p, n)
+    if p < n && r6_get8(src, u64(p)) == 44i64 {
+      p = p + 1i64
+      continue
+    }
+    return -1i64
+  }
+  return -1i64
+}
+
+fn jwt_priv_find_field_lit(src: Handle, lit: Handle) -> i64 {
+  let off: i64 = jwt_priv_find_field(src, lit)
+  r6_free(lit)
+  return off
+}
+
+// Parses a strict JSON integer starting at `off`. Returns 1 on success (writing value into out_box[0]), 0 on failure.
+fn jwt_priv_parse_i64_at(src: Handle, off: i64, out_box: Handle) -> i64 {
+  let n: i64 = i64(r6_len(src))
+  if off < 0i64 || off >= n { return 0i64 }
+  let mut p: i64 = off
+  let mut neg: i64 = 0i64
+  if r6_get8(src, u64(p)) == 45i64 {
+    neg = 1i64
+    p = p + 1i64
+  }
+  let mut acc: i64 = 0i64
+  let mut digs: i64 = 0i64
+  while p < n {
+    let d: i64 = r6_get8(src, u64(p)) - 48i64
+    if d < 0i64 || d > 9i64 { break }
+    acc = acc * 10i64 + d
+    digs = digs + 1i64
+    p = p + 1i64
+  }
+  if digs == 0i64 { return 0i64 }
+  if p < n {
+    let tc: i64 = r6_get8(src, u64(p))
+    if jwt_priv_is_ws(tc) == 0i64 && tc != 44i64 && tc != 125i64 {
+      return 0i64
+    }
+  }
+  let val: i64 = if neg != 0i64 { -acc } else { acc }
+  r6_set64(out_box, 0u64, val)
+  return 1i64
+}
+
+// ---------------------------------------------------------------------------
+// 4. Public Claim Extractors
+// ---------------------------------------------------------------------------
+
+export fn jwt_claim_has(payload_json: Handle, key: Handle) -> i64 {
+  if jwt_priv_find_field(payload_json, key) >= 0i64 { return 1i64 }
+  return 0i64
+}
+
+export fn jwt_claim_str(payload_json: Handle, key: Handle) -> Handle {
+  let off: i64 = jwt_priv_find_field(payload_json, key)
+  if off < 0i64 { return Handle(0u64) }
+  return jwt_priv_decode_str(payload_json, off, i64(r6_len(payload_json)))
+}
+
+export fn jwt_claim_i64(payload_json: Handle, key: Handle, default_val: i64) -> i64 {
+  let off: i64 = jwt_priv_find_field(payload_json, key)
+  if off < 0i64 { return default_val }
+  let box_h: Handle = r6_alloc(8u64)
+  let ok: i64 = jwt_priv_parse_i64_at(payload_json, off, box_h)
+  let res: i64 = if ok != 0i64 { r6_get64(box_h, 0u64) } else { default_val }
+  r6_free(box_h)
+  return res
+}
+
+// ---------------------------------------------------------------------------
+// 5. RFC 7519 HS256 JWT Sign & Verify
+// ---------------------------------------------------------------------------
+
+fn jwt_priv_concat3_dots(a: Handle, b: Handle, c: Handle) -> Handle {
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  let lc: u64 = r6_len(c)
+  let out: Handle = r6_alloc(la + 1u64 + lb + 1u64 + lc)
+  tether out as dp, dn {
+    if la > 0u64 {
+      tether a as ap, an {
+        let mut i: u64 = 0u64
+        while i < an {
+          ptr_set8(dp, i, dn, ptr_get8(ap, i, an))
+          i = i + 1u64
+        }
+      }
+    }
+    ptr_set8(dp, la, dn, 46i64)
+    let o1: u64 = la + 1u64
+    if lb > 0u64 {
+      tether b as bp, bn {
+        let mut i: u64 = 0u64
+        while i < bn {
+          ptr_set8(dp, o1 + i, dn, ptr_get8(bp, i, bn))
+          i = i + 1u64
+        }
+      }
+    }
+    ptr_set8(dp, o1 + lb, dn, 46i64)
+    let o2: u64 = o1 + lb + 1u64
+    if lc > 0u64 {
+      tether c as cp, cn {
+        let mut i: u64 = 0u64
+        while i < cn {
+          ptr_set8(dp, o2 + i, dn, ptr_get8(cp, i, cn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn jwt_priv_concat2_dot(a: Handle, b: Handle) -> Handle {
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  let out: Handle = r6_alloc(la + 1u64 + lb)
+  tether out as dp, dn {
+    if la > 0u64 {
+      tether a as ap, an {
+        let mut i: u64 = 0u64
+        while i < an {
+          ptr_set8(dp, i, dn, ptr_get8(ap, i, an))
+          i = i + 1u64
+        }
+      }
+    }
+    ptr_set8(dp, la, dn, 46i64)
+    let o1: u64 = la + 1u64
+    if lb > 0u64 {
+      tether b as bp, bn {
+        let mut i: u64 = 0u64
+        while i < bn {
+          ptr_set8(dp, o1 + i, dn, ptr_get8(bp, i, bn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+export fn jwt_sign_hs256_custom_header(header_json: Handle, payload_json: Handle, secret: Handle) -> Handle {
+  if u64(header_json) == 0u64 || u64(payload_json) == 0u64 || u64(secret) == 0u64 {
+    return Handle(0u64)
+  }
+  let h_b64: Handle = jwt_b64url_encode(header_json)
+  let p_b64: Handle = jwt_b64url_encode(payload_json)
+  let signing_input: Handle = jwt_priv_concat2_dot(h_b64, p_b64)
+  let mac: Handle = jwt_hmac_sha256(secret, signing_input)
+  let s_b64: Handle = jwt_b64url_encode(mac)
+  let tok: Handle = jwt_priv_concat3_dots(h_b64, p_b64, s_b64)
+  r6_free(h_b64)
+  r6_free(p_b64)
+  r6_free(signing_input)
+  r6_free(mac)
+  r6_free(s_b64)
+  return tok
+}
+
+export fn jwt_sign_hs256(payload_json: Handle, secret: Handle) -> Handle {
+  let hdr: Handle = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
+  let tok: Handle = jwt_sign_hs256_custom_header(hdr, payload_json, secret)
+  r6_free(hdr)
+  return tok
+}
+
+// Internal verification core returning status code (0..5) and optionally storing
+// decoded payload Handle into `out_payload_box[0]` when `u64(out_payload_box) != 0` and status == 0.
+fn jwt_priv_verify_core(token: Handle, secret: Handle, now_unix: i64, out_payload_box: Handle) -> i64 {
+  if u64(token) == 0u64 || u64(secret) == 0u64 { return 1i64 }
+  let n: i64 = i64(r6_len(token))
+  if n < 5i64 { return 1i64 }
+
+  // Locate exact two '.' separators (reject <2 or >2 dots)
+  let mut dot1: i64 = -1i64
+  let mut dot2: i64 = -1i64
+  let mut i: i64 = 0i64
+  while i < n {
+    if r6_get8(token, u64(i)) == 46i64 {
+      if dot1 < 0i64 {
+        dot1 = i
+      } else if dot2 < 0i64 {
+        dot2 = i
+      } else {
+        return 1i64
+      }
+    }
+    i = i + 1i64
+  }
+  if dot1 <= 0i64 || dot2 <= dot1 + 1i64 || dot2 + 1i64 >= n {
+    return 1i64
+  }
+
+  // Decode header and enforce alg == "HS256"
+  let h_seg: Handle = jwt_priv_slice(token, 0i64, dot1)
+  let h_json: Handle = jwt_b64url_decode(h_seg)
+  r6_free(h_seg)
+  if u64(h_json) == 0u64 { return 1i64 }
+  if jwt_priv_is_json_object(h_json) == 0i64 {
+    r6_free(h_json)
+    return 1i64
+  }
+  let alg_off: i64 = jwt_priv_find_field_lit(h_json, "alg")
+  if alg_off < 0i64 {
+    r6_free(h_json)
+    return 2i64
+  }
+  let alg_val: Handle = jwt_priv_decode_str(h_json, alg_off, i64(r6_len(h_json)))
+  r6_free(h_json)
+  if u64(alg_val) == 0u64 { return 2i64 }
+  let is_hs256: i64 = jwt_priv_h_eq_lit(alg_val, "HS256")
+  r6_free(alg_val)
+  if is_hs256 == 0i64 { return 2i64 }
+
+  // Verify HMAC-SHA256 signature in constant time
+  let s_seg: Handle = jwt_priv_slice(token, dot2 + 1i64, n)
+  let sig_raw: Handle = jwt_b64url_decode(s_seg)
+  r6_free(s_seg)
+  if u64(sig_raw) == 0u64 { return 1i64 }
+  if r6_len(sig_raw) != 32u64 {
+    r6_free(sig_raw)
+    return 3i64
+  }
+  let signing_input: Handle = jwt_priv_slice(token, 0i64, dot2)
+  let expected_mac: Handle = jwt_hmac_sha256(secret, signing_input)
+  r6_free(signing_input)
+  let sig_ok: i64 = jwt_ct_eq(sig_raw, expected_mac)
+  r6_free(sig_raw)
+  r6_free(expected_mac)
+  if sig_ok == 0i64 { return 3i64 }
+
+  // Decode payload JSON object
+  let p_seg: Handle = jwt_priv_slice(token, dot1 + 1i64, dot2)
+  let p_json: Handle = jwt_b64url_decode(p_seg)
+  r6_free(p_seg)
+  if u64(p_json) == 0u64 { return 1i64 }
+  if jwt_priv_is_json_object(p_json) == 0i64 {
+    r6_free(p_json)
+    return 1i64
+  }
+
+  // RFC 7519 Section 4.1.4: exp (current time MUST be before exp; now >= exp is expired)
+  let exp_off: i64 = jwt_priv_find_field_lit(p_json, "exp")
+  if exp_off >= 0i64 {
+    let box_h: Handle = r6_alloc(8u64)
+    let ok: i64 = jwt_priv_parse_i64_at(p_json, exp_off, box_h)
+    let exp_val: i64 = r6_get64(box_h, 0u64)
+    r6_free(box_h)
+    if ok == 0i64 {
+      r6_free(p_json)
+      return 1i64
+    }
+    if now_unix >= exp_val {
+      r6_free(p_json)
+      return 4i64
+    }
+  }
+
+  // RFC 7519 Section 4.1.5: nbf (current time MUST be >= nbf; now < nbf is not yet valid)
+  let nbf_off: i64 = jwt_priv_find_field_lit(p_json, "nbf")
+  if nbf_off >= 0i64 {
+    let box_h: Handle = r6_alloc(8u64)
+    let ok: i64 = jwt_priv_parse_i64_at(p_json, nbf_off, box_h)
+    let nbf_val: i64 = r6_get64(box_h, 0u64)
+    r6_free(box_h)
+    if ok == 0i64 {
+      r6_free(p_json)
+      return 1i64
+    }
+    if now_unix < nbf_val {
+      r6_free(p_json)
+      return 5i64
+    }
+  }
+
+  if u64(out_payload_box) != 0u64 {
+    r6_set64(out_payload_box, 0u64, i64(u64(p_json)))
+  } else {
+    r6_free(p_json)
+  }
+  return 0i64
+}
+
+export fn jwt_verify_hs256(token: Handle, secret: Handle, now_unix: i64) -> i64 {
+  return jwt_priv_verify_core(token, secret, now_unix, Handle(0u64))
+}
+
+export fn jwt_verify_and_decode_payload(token: Handle, secret: Handle, now_unix: i64) -> Handle {
+  let box_h: Handle = r6_alloc(8u64)
+  r6_set64(box_h, 0u64, 0i64)
+  let rc: i64 = jwt_priv_verify_core(token, secret, now_unix, box_h)
+  let out: Handle = Handle(u64(r6_get64(box_h, 0u64)))
+  r6_free(box_h)
+  if rc != 0i64 { return Handle(0u64) }
+  return out
+}

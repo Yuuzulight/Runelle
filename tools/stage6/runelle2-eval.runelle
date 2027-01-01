@@ -1,0 +1,584 @@
+program
+import s6_expr
+import s6_lex
+
+// ============================================================================
+// Runelle 2.0 Stage-6 Native Expression/Script CLI Evaluator (`runelle2-eval`)
+//
+// Pure Stage-6c zero-Node native executable importing `stdlib/stage6/expr.runelle`
+// and `stdlib/stage6/lex.runelle` via `.rmi`. Links with `libc.so.6` only.
+//
+// Usage:
+//   runelle2-eval --version
+//   runelle2-eval --help
+//   runelle2-eval -e "<expr>" [--var k=v ...] [--check]
+//   runelle2-eval <file> [--var k=v ...] [--check]
+// ============================================================================
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_file_read(path_h: Handle) -> Handle
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+const TOK_EOF: i64 = 0
+const TOK_IDENT: i64 = 1
+const TOK_PUNCT: i64 = 4
+
+const E_SYNTAX: i64 = 101
+const E_UNEXPECTED_TOK: i64 = 102
+const E_EXPECT_CLOSE: i64 = 103
+const E_DIV_ZERO: i64 = 201
+const E_UNDEF_VAR: i64 = 202
+const E_STACK_ERR: i64 = 203
+const E_STEP_BUDGET: i64 = 204
+
+struct ParseI64Res {
+  ok: i64,
+  val: i64,
+}
+
+struct DiagSpan {
+  off: u64,
+  len: u64,
+}
+
+// ----------------------------------------------------------------------------
+// 1. Owned Handle, String & Dynamic List Helpers (strict zero-leak discipline)
+// ----------------------------------------------------------------------------
+
+fn is_null_h(h: Handle) -> i64 {
+  if u64(h) == 0u64 { return 1i64 }
+  return 0i64
+}
+
+fn free_opt(h: Handle) -> i64 {
+  if u64(h) != 0u64 { r6_free(h) }
+  return 0i64
+}
+
+fn print_lit(s: str) -> i64 {
+  let rc: i64 = r6_print_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_lit(s: str) -> i64 {
+  let rc: i64 = r6_eprint_str(s)
+  r6_free(s)
+  return rc
+}
+
+fn eprint_prefix(prefix: str, detail: Handle) -> i64 {
+  if u64(detail) == 0u64 {
+    r6_eprint_str(prefix)
+    r6_free(prefix)
+    return 0i64
+  }
+  let full: Handle = r6_str_concat(prefix, detail)
+  r6_free(prefix)
+  r6_eprint_str(full)
+  r6_free(full)
+  return 0i64
+}
+
+fn eq_lit(a: Handle, lit: str) -> i64 {
+  if u64(a) == 0u64 {
+    r6_free(lit)
+    return 0i64
+  }
+  let r: i64 = r6_str_eq(a, lit)
+  r6_free(lit)
+  return r
+}
+
+fn str_slice(s: Handle, start: u64, end_pos: u64) -> Handle {
+  let n: u64 = r6_len(s)
+  let mut st: u64 = start
+  let mut en: u64 = end_pos
+  if st > n { st = n }
+  if en > n { en = n }
+  if en < st { en = st }
+  let out_len: u64 = en - st
+  let out: Handle = r6_alloc(out_len)
+  if out_len > 0u64 {
+    r6_copy(out, 0u64, s, st, out_len)
+  }
+  return out
+}
+
+fn str_clone(s: Handle) -> Handle {
+  if u64(s) == 0u64 { return Handle(0u64) }
+  return str_slice(s, 0u64, r6_len(s))
+}
+
+fn hlist_new() -> Handle {
+  let hdr: Handle = r6_alloc(24u64)
+  let cap: u64 = 16u64
+  let data: Handle = r6_alloc(cap * 8u64)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, i64(cap))
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return hdr
+}
+
+fn hlist_len(l: Handle) -> u64 {
+  return u64(r6_get64(l, 0u64))
+}
+
+fn hlist_get(l: Handle, idx: u64) -> Handle {
+  let data: Handle = Handle(u64(r6_get64(l, 2u64)))
+  return Handle(u64(r6_get64(data, idx)))
+}
+
+fn hlist_push(l: Handle, item: Handle) -> i64 {
+  let n: u64 = u64(r6_get64(l, 0u64))
+  let mut cap: u64 = u64(r6_get64(l, 1u64))
+  let mut data: Handle = Handle(u64(r6_get64(l, 2u64)))
+  if n >= cap {
+    cap = cap * 2u64
+    data = r6_realloc(data, cap * 8u64)
+    r6_set64(l, 1u64, i64(cap))
+    r6_set64(l, 2u64, i64(u64(data)))
+  }
+  r6_set64(data, n, i64(u64(item)))
+  r6_set64(l, 0u64, i64(n + 1u64))
+  return 0i64
+}
+
+fn hlist_contains_str(l: Handle, item: Handle) -> i64 {
+  let n: u64 = hlist_len(l)
+  let mut i: u64 = 0u64
+  while i < n {
+    let cur: Handle = hlist_get(l, i)
+    if r6_str_eq(cur, item) != 0i64 { return 1i64 }
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+fn hlist_free_all(l: Handle) -> i64 {
+  if u64(l) == 0u64 { return 0i64 }
+  let n: u64 = hlist_len(l)
+  let mut i: u64 = 0u64
+  while i < n {
+    free_opt(hlist_get(l, i))
+    i = i + 1u64
+  }
+  let data: Handle = Handle(u64(r6_get64(l, 2u64)))
+  free_opt(data)
+  r6_free(l)
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 2. Variable Binding Parser (`--var k=v`, supports signed i64 + true/false)
+// ----------------------------------------------------------------------------
+
+fn parse_i64_strict(s: Handle) -> ParseI64Res {
+  let n: u64 = r6_len(s)
+  if n == 0u64 { return ParseI64Res { ok: 0i64, val: 0i64 } }
+  if eq_lit(s, "true") != 0i64 { return ParseI64Res { ok: 1i64, val: 1i64 } }
+  if eq_lit(s, "false") != 0i64 { return ParseI64Res { ok: 1i64, val: 0i64 } }
+
+  let mut i: u64 = 0u64
+  let mut neg: i64 = 0i64
+  let c0: i64 = r6_get8(s, 0u64)
+  if c0 == 45i64 {
+    neg = 1i64
+    i = 1u64
+  } else if c0 == 43i64 {
+    i = 1u64
+  }
+  if i >= n { return ParseI64Res { ok: 0i64, val: 0i64 } }
+
+  let limit: u64 = if neg != 0i64 { 0x8000000000000000u64 } else { 0x7FFFFFFFFFFFFFFFu64 }
+  let mut acc: u64 = 0u64
+  while i < n {
+    let ch: i64 = r6_get8(s, i)
+    if ch < 48i64 || ch > 57i64 { return ParseI64Res { ok: 0i64, val: 0i64 } }
+    let d: u64 = u64(ch - 48i64)
+    if acc > (limit - d) / 10u64 {
+      return ParseI64Res { ok: 0i64, val: 0i64 }
+    }
+    acc = acc * 10u64 + d
+    i = i + 1u64
+  }
+  let final_v: i64 = if neg != 0i64 { i64(0u64 - acc) } else { i64(acc) }
+  return ParseI64Res { ok: 1i64, val: final_v }
+}
+
+fn is_ident_start(c: i64) -> i64 {
+  if (c >= 65i64 && c <= 90i64) || (c >= 97i64 && c <= 122i64) || c == 95i64 { return 1i64 }
+  return 0i64
+}
+
+fn is_ident_char(c: i64) -> i64 {
+  if is_ident_start(c) != 0i64 { return 1i64 }
+  if c >= 48i64 && c <= 57i64 { return 1i64 }
+  return 0i64
+}
+
+fn is_valid_ident(s: Handle) -> i64 {
+  let n: u64 = r6_len(s)
+  if n == 0u64 { return 0i64 }
+  if is_ident_start(r6_get8(s, 0u64)) == 0i64 { return 0i64 }
+  let mut i: u64 = 1u64
+  while i < n {
+    if is_ident_char(r6_get8(s, i)) == 0i64 { return 0i64 }
+    i = i + 1u64
+  }
+  return 1i64
+}
+
+fn parse_and_bind_var(spec: Handle, env: Handle, bound_names: Handle) -> i64 {
+  let n: u64 = r6_len(spec)
+  let mut eq_idx: u64 = n
+  let mut i: u64 = 0u64
+  while i < n {
+    if r6_get8(spec, i) == 61i64 { // '='
+      eq_idx = i
+      break
+    }
+    i = i + 1u64
+  }
+  if eq_idx == n || eq_idx == 0u64 || eq_idx + 1u64 >= n {
+    eprint_prefix("error: invalid --var binding (expected k=v): ", spec)
+    return 1i64
+  }
+  let key: Handle = str_slice(spec, 0u64, eq_idx)
+  let val_s: Handle = str_slice(spec, eq_idx + 1u64, n)
+  if is_valid_ident(key) == 0i64 {
+    eprint_prefix("error: invalid variable name in --var: ", key)
+    r6_free(key)
+    r6_free(val_s)
+    return 1i64
+  }
+  let parsed: ParseI64Res = parse_i64_strict(val_s)
+  r6_free(val_s)
+  if parsed.ok == 0i64 {
+    eprint_prefix("error: invalid integer value in --var: ", spec)
+    r6_free(key)
+    return 1i64
+  }
+  expr_env_set(env, key, parsed.val)
+  if hlist_contains_str(bound_names, key) == 0i64 {
+    hlist_push(bound_names, key)
+  } else {
+    r6_free(key)
+  }
+  return 0i64
+}
+
+// ----------------------------------------------------------------------------
+// 3. Rich Caret Diagnostics Powered by `s6_lex`
+// ----------------------------------------------------------------------------
+
+fn is_expr_keyword(s: Handle) -> i64 {
+  if eq_lit(s, "if") != 0i64 { return 1i64 }
+  if eq_lit(s, "then") != 0i64 { return 1i64 }
+  if eq_lit(s, "else") != 0i64 { return 1i64 }
+  if eq_lit(s, "let") != 0i64 { return 1i64 }
+  if eq_lit(s, "true") != 0i64 { return 1i64 }
+  if eq_lit(s, "false") != 0i64 { return 1i64 }
+  return 0i64
+}
+
+fn locate_div_op_span(src: Handle) -> DiagSpan {
+  let n: u64 = r6_len(src)
+  let mut pos: u64 = 0u64
+  while pos < n {
+    let tok: Token = lex_next_token(src, pos)
+    if tok.kind == TOK_EOF { break }
+    if tok.kind == TOK_PUNCT && tok.len == 1u64 {
+      let c: i64 = r6_get8(src, tok.off)
+      if c == 47i64 || c == 37i64 {
+        return DiagSpan { off: tok.off, len: 1u64 }
+      }
+    }
+    let next_p: u64 = tok.off + tok.len
+    if next_p <= pos { break }
+    pos = next_p
+  }
+  return DiagSpan { off: 0u64, len: 1u64 }
+}
+
+fn locate_undef_var_span(src: Handle, bound_names: Handle) -> DiagSpan {
+  let n: u64 = r6_len(src)
+  let locals: Handle = hlist_new()
+  let mut pos: u64 = 0u64
+  let mut expect_let_name: i64 = 0i64
+  let mut found_off: u64 = 0u64
+  let mut found_len: u64 = 1u64
+  let mut found: i64 = 0i64
+
+  while pos < n {
+    let tok: Token = lex_next_token(src, pos)
+    if tok.kind == TOK_EOF { break }
+    if tok.kind == TOK_IDENT && tok.len > 0u64 {
+      let word: Handle = str_slice(src, tok.off, tok.off + tok.len)
+      if expect_let_name != 0i64 {
+        expect_let_name = 0i64
+        if hlist_contains_str(locals, word) == 0i64 {
+          hlist_push(locals, word)
+        } else {
+          r6_free(word)
+        }
+      } else if eq_lit(word, "let") != 0i64 {
+        expect_let_name = 1i64
+        r6_free(word)
+      } else if is_expr_keyword(word) != 0i64 {
+        r6_free(word)
+      } else if hlist_contains_str(locals, word) != 0i64 || hlist_contains_str(bound_names, word) != 0i64 {
+        r6_free(word)
+      } else {
+        found_off = tok.off
+        found_len = tok.len
+        found = 1i64
+        r6_free(word)
+        break
+      }
+    } else {
+      expect_let_name = 0i64
+    }
+    let next_p: u64 = tok.off + tok.len
+    if next_p <= pos { break }
+    pos = next_p
+  }
+  hlist_free_all(locals)
+  if found != 0i64 {
+    return DiagSpan { off: found_off, len: found_len }
+  }
+  return DiagSpan { off: 0u64, len: 1u64 }
+}
+
+fn error_code_str(err_code: i64) -> String {
+  if err_code == E_SYNTAX { return "E101" }
+  if err_code == E_UNEXPECTED_TOK { return "E102" }
+  if err_code == E_EXPECT_CLOSE { return "E103" }
+  if err_code == E_DIV_ZERO { return "E201" }
+  if err_code == E_UNDEF_VAR { return "E202" }
+  if err_code == E_STACK_ERR { return "E203" }
+  if err_code == E_STEP_BUDGET { return "E204" }
+  return "E999"
+}
+
+fn error_msg_str(err_code: i64) -> String {
+  if err_code == E_SYNTAX { return "syntax error in expression" }
+  if err_code == E_UNEXPECTED_TOK { return "unexpected token" }
+  if err_code == E_EXPECT_CLOSE { return "expected closing delimiter" }
+  if err_code == E_DIV_ZERO { return "division or modulo by zero" }
+  if err_code == E_UNDEF_VAR { return "undefined variable" }
+  if err_code == E_STACK_ERR { return "VM stack error" }
+  if err_code == E_STEP_BUDGET { return "execution step budget exceeded" }
+  return "evaluation error"
+}
+
+fn emit_caret_diagnostic(file_label: Handle, src: Handle, err_code: i64, err_pos: u64, bound_names: Handle) -> i64 {
+  let mut off: u64 = err_pos
+  let mut slen: u64 = 1u64
+  if err_code == E_DIV_ZERO {
+    let sp: DiagSpan = locate_div_op_span(src)
+    off = sp.off
+    slen = sp.len
+  } else if err_code == E_UNDEF_VAR {
+    let sp: DiagSpan = locate_undef_var_span(src, bound_names)
+    off = sp.off
+    slen = sp.len
+  } else if err_pos < r6_len(src) {
+    let tok: Token = lex_next_token(src, err_pos)
+    if tok.kind != TOK_EOF && tok.off == err_pos && tok.len > 0u64 {
+      slen = tok.len
+    }
+  }
+
+  let sev: String = "error"
+  let code_s: String = error_code_str(err_code)
+  let msg_s: String = error_msg_str(err_code)
+  let diag: String = lex_format_diag(sev, code_s, msg_s, file_label, src, off, slen)
+  r6_free(sev)
+  r6_free(code_s)
+  r6_free(msg_s)
+
+  // lex_format_diag ends with '\n'; trim trailing '\n' so r6_eprint_str avoids a blank line
+  let dlen: u64 = r6_len(diag)
+  if dlen > 0u64 && r6_get8(diag, dlen - 1u64) == 10i64 {
+    let trimmed: Handle = str_slice(diag, 0u64, dlen - 1u64)
+    r6_free(diag)
+    r6_eprint_str(trimmed)
+    r6_free(trimmed)
+  } else {
+    r6_eprint_str(diag)
+    r6_free(diag)
+  }
+  return 0i64
+}
+
+fn print_help() -> i64 {
+  print_lit("runelle2-eval 2.0.0-stage6 - native Stage-6 expression & script evaluator")
+  print_lit("")
+  print_lit("Usage:")
+  print_lit("  runelle2-eval --version")
+  print_lit("  runelle2-eval --help")
+  print_lit("  runelle2-eval -e \"<expr>\" [--var k=v ...] [--check]")
+  print_lit("  runelle2-eval <file> [--var k=v ...] [--check]")
+  print_lit("")
+  print_lit("Options:")
+  print_lit("  -e, --eval <expr>   Evaluate expression string directly")
+  print_lit("  --var, -D <k=v>     Bind variable k to i64/bool value (repeatable)")
+  print_lit("  --check             Compile/syntax-check only without executing")
+  print_lit("  --version, -V       Print version")
+  print_lit("  --help, -h          Print help")
+  return 0i64
+}
+
+fn run_cli() -> i64 {
+  let argc: i64 = r6_argc()
+  if argc < 2i64 {
+    eprint_lit("error: usage: runelle2-eval (-e \"<expr>\" | <file>) [--var k=v ...] [--check]")
+    return 1i64
+  }
+
+  let env: Handle = expr_env_new()
+  let bound_names: Handle = hlist_new()
+  let mut expr_inline: Handle = Handle(0u64)
+  let mut file_path: Handle = Handle(0u64)
+  let mut check_only: i64 = 0i64
+  let mut show_version: i64 = 0i64
+  let mut show_help: i64 = 0i64
+  let mut rc: i64 = 0i64
+  let mut has_err: i64 = 0i64
+
+  let mut ai: i64 = 1i64
+  while ai < argc {
+    let a: Handle = r6_argv(ai)
+    if eq_lit(a, "--version") != 0i64 || eq_lit(a, "-V") != 0i64 {
+      r6_free(a)
+      show_version = 1i64
+      break
+    } else if eq_lit(a, "--help") != 0i64 || eq_lit(a, "-h") != 0i64 {
+      r6_free(a)
+      show_help = 1i64
+      break
+    } else if eq_lit(a, "--check") != 0i64 {
+      r6_free(a)
+      check_only = 1i64
+    } else if eq_lit(a, "-e") != 0i64 || eq_lit(a, "--eval") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: -e requires an expression string")
+        has_err = 1i64
+        rc = 1i64
+        break
+      }
+      free_opt(expr_inline)
+      expr_inline = r6_argv(ai)
+    } else if eq_lit(a, "--var") != 0i64 || eq_lit(a, "-D") != 0i64 {
+      r6_free(a)
+      ai = ai + 1i64
+      if ai >= argc {
+        eprint_lit("error: --var requires a k=v binding")
+        has_err = 1i64
+        rc = 1i64
+        break
+      }
+      let spec: Handle = r6_argv(ai)
+      let brc: i64 = parse_and_bind_var(spec, env, bound_names)
+      r6_free(spec)
+      if brc != 0i64 {
+        has_err = 1i64
+        rc = 1i64
+        break
+      }
+    } else if is_null_h(file_path) != 0i64 {
+      file_path = a
+    } else {
+      eprint_prefix("error: unexpected argument: ", a)
+      r6_free(a)
+      has_err = 1i64
+      rc = 1i64
+      break
+    }
+    ai = ai + 1i64
+  }
+
+  if show_version != 0i64 {
+    print_lit("runelle2-eval 2.0.0-stage6")
+  } else if show_help != 0i64 {
+    print_help()
+  } else if has_err == 0i64 {
+    if is_null_h(expr_inline) != 0i64 && is_null_h(file_path) != 0i64 {
+      eprint_lit("error: provide either -e \"<expr>\" or <file>")
+      rc = 1i64
+    } else if is_null_h(expr_inline) == 0i64 && is_null_h(file_path) == 0i64 {
+      eprint_lit("error: specify either -e \"<expr>\" or <file>, not both")
+      rc = 1i64
+    } else {
+      let mut src: Handle = Handle(0u64)
+      let mut label: Handle = Handle(0u64)
+      if is_null_h(expr_inline) == 0i64 {
+        src = str_clone(expr_inline)
+        label = "<expr>"
+      } else {
+        src = r6_file_read(file_path)
+        label = str_clone(file_path)
+        if is_null_h(src) != 0i64 {
+          eprint_prefix("error: cannot read input file: ", file_path)
+          rc = 1i64
+        }
+      }
+
+      if rc == 0i64 {
+        if check_only != 0i64 {
+          let prog: Handle = expr_compile(src)
+          if expr_prog_ok(prog) == 0i64 {
+            let epos: u64 = expr_prog_err_pos(prog)
+            // Retrieve exact compile error code via expr_exec (which returns immediately when ok==0)
+            let cr: ExprResult = expr_exec(prog, env)
+            emit_caret_diagnostic(label, src, cr.err_code, epos, bound_names)
+            rc = 1i64
+          }
+          expr_prog_free(prog)
+        } else {
+          let res: ExprResult = expr_eval(src, env)
+          if res.ok != 0i64 {
+            r6_print_i64(res.value)
+            rc = 0i64
+          } else {
+            emit_caret_diagnostic(label, src, res.err_code, res.err_pos, bound_names)
+            rc = 1i64
+          }
+        }
+      }
+
+      free_opt(src)
+      free_opt(label)
+    }
+  }
+
+  free_opt(expr_inline)
+  free_opt(file_path)
+  hlist_free_all(bound_names)
+  expr_env_free(env)
+  return rc
+}
+
+fn main() -> i64 {
+  let rc: i64 = run_cli()
+  geis r6_vheap_live_handles() == 0u64
+  return rc
+}

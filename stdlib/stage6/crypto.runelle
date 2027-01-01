@@ -1,0 +1,686 @@
+// Runelle Stage-6 Standard Library: Cryptography & Encodings
+// Pure Stage-6c implementation: FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256,
+// RFC 8439 ChaCha20, constant-time equality, Hex & RFC 4648 Base64 codecs.
+module s6_crypto
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+
+const CR_M32: u64 = 0xFFFFFFFFu64
+
+fn cr_rotr32(x: u64, n: u64) -> u64 {
+  let v: u64 = x & CR_M32
+  return ((v >> n) | (v << (32u64 - n))) & CR_M32
+}
+
+fn cr_rotl32(x: u64, n: u64) -> u64 {
+  let v: u64 = x & CR_M32
+  return ((v << n) | (v >> (32u64 - n))) & CR_M32
+}
+
+fn cr_load_be32(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap))
+  return (b0 << 24u64) | (b1 << 16u64) | (b2 << 8u64) | b3
+}
+
+fn cr_store_be32(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64((v >> 24u64) & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64(v & 0xFFu64))
+  return 0i64
+}
+
+fn cr_load_le32(p: u64, off: u64, cap: u64) -> u64 {
+  let b0: u64 = u64(ptr_get8(p, off, cap))
+  let b1: u64 = u64(ptr_get8(p, off + 1u64, cap))
+  let b2: u64 = u64(ptr_get8(p, off + 2u64, cap))
+  let b3: u64 = u64(ptr_get8(p, off + 3u64, cap))
+  return b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+}
+
+fn cr_store_le32(p: u64, off: u64, cap: u64, v: u64) -> i64 {
+  ptr_set8(p, off, cap, i64(v & 0xFFu64))
+  ptr_set8(p, off + 1u64, cap, i64((v >> 8u64) & 0xFFu64))
+  ptr_set8(p, off + 2u64, cap, i64((v >> 16u64) & 0xFFu64))
+  ptr_set8(p, off + 3u64, cap, i64((v >> 24u64) & 0xFFu64))
+  return 0i64
+}
+
+// ============================================================================
+// 1. FIPS 180-4 SHA-256
+// ============================================================================
+
+fn cr_sha256_init_k(kp: u64) -> i64 {
+  ptr_set64(kp, 0u64, 64u64, i64(0x428a2f98u64))
+  ptr_set64(kp, 1u64, 64u64, i64(0x71374491u64))
+  ptr_set64(kp, 2u64, 64u64, i64(0xb5c0fbcfu64))
+  ptr_set64(kp, 3u64, 64u64, i64(0xe9b5dba5u64))
+  ptr_set64(kp, 4u64, 64u64, i64(0x3956c25bu64))
+  ptr_set64(kp, 5u64, 64u64, i64(0x59f111f1u64))
+  ptr_set64(kp, 6u64, 64u64, i64(0x923f82a4u64))
+  ptr_set64(kp, 7u64, 64u64, i64(0xab1c5ed5u64))
+  ptr_set64(kp, 8u64, 64u64, i64(0xd807aa98u64))
+  ptr_set64(kp, 9u64, 64u64, i64(0x12835b01u64))
+  ptr_set64(kp, 10u64, 64u64, i64(0x243185beu64))
+  ptr_set64(kp, 11u64, 64u64, i64(0x550c7dc3u64))
+  ptr_set64(kp, 12u64, 64u64, i64(0x72be5d74u64))
+  ptr_set64(kp, 13u64, 64u64, i64(0x80deb1feu64))
+  ptr_set64(kp, 14u64, 64u64, i64(0x9bdc06a7u64))
+  ptr_set64(kp, 15u64, 64u64, i64(0xc19bf174u64))
+  ptr_set64(kp, 16u64, 64u64, i64(0xe49b69c1u64))
+  ptr_set64(kp, 17u64, 64u64, i64(0xefbe4786u64))
+  ptr_set64(kp, 18u64, 64u64, i64(0x0fc19dc6u64))
+  ptr_set64(kp, 19u64, 64u64, i64(0x240ca1ccu64))
+  ptr_set64(kp, 20u64, 64u64, i64(0x2de92c6fu64))
+  ptr_set64(kp, 21u64, 64u64, i64(0x4a7484aau64))
+  ptr_set64(kp, 22u64, 64u64, i64(0x5cb0a9dcu64))
+  ptr_set64(kp, 23u64, 64u64, i64(0x76f988dau64))
+  ptr_set64(kp, 24u64, 64u64, i64(0x983e5152u64))
+  ptr_set64(kp, 25u64, 64u64, i64(0xa831c66du64))
+  ptr_set64(kp, 26u64, 64u64, i64(0xb00327c8u64))
+  ptr_set64(kp, 27u64, 64u64, i64(0xbf597fc7u64))
+  ptr_set64(kp, 28u64, 64u64, i64(0xc6e00bf3u64))
+  ptr_set64(kp, 29u64, 64u64, i64(0xd5a79147u64))
+  ptr_set64(kp, 30u64, 64u64, i64(0x06ca6351u64))
+  ptr_set64(kp, 31u64, 64u64, i64(0x14292967u64))
+  ptr_set64(kp, 32u64, 64u64, i64(0x27b70a85u64))
+  ptr_set64(kp, 33u64, 64u64, i64(0x2e1b2138u64))
+  ptr_set64(kp, 34u64, 64u64, i64(0x4d2c6dfcu64))
+  ptr_set64(kp, 35u64, 64u64, i64(0x53380d13u64))
+  ptr_set64(kp, 36u64, 64u64, i64(0x650a7354u64))
+  ptr_set64(kp, 37u64, 64u64, i64(0x766a0abbu64))
+  ptr_set64(kp, 38u64, 64u64, i64(0x81c2c92eu64))
+  ptr_set64(kp, 39u64, 64u64, i64(0x92722c85u64))
+  ptr_set64(kp, 40u64, 64u64, i64(0xa2bfe8a1u64))
+  ptr_set64(kp, 41u64, 64u64, i64(0xa81a664bu64))
+  ptr_set64(kp, 42u64, 64u64, i64(0xc24b8b70u64))
+  ptr_set64(kp, 43u64, 64u64, i64(0xc76c51a3u64))
+  ptr_set64(kp, 44u64, 64u64, i64(0xd192e819u64))
+  ptr_set64(kp, 45u64, 64u64, i64(0xd6990624u64))
+  ptr_set64(kp, 46u64, 64u64, i64(0xf40e3585u64))
+  ptr_set64(kp, 47u64, 64u64, i64(0x106aa070u64))
+  ptr_set64(kp, 48u64, 64u64, i64(0x19a4c116u64))
+  ptr_set64(kp, 49u64, 64u64, i64(0x1e376c08u64))
+  ptr_set64(kp, 50u64, 64u64, i64(0x2748774cu64))
+  ptr_set64(kp, 51u64, 64u64, i64(0x34b0bcb5u64))
+  ptr_set64(kp, 52u64, 64u64, i64(0x391c0cb3u64))
+  ptr_set64(kp, 53u64, 64u64, i64(0x4ed8aa4au64))
+  ptr_set64(kp, 54u64, 64u64, i64(0x5b9cca4fu64))
+  ptr_set64(kp, 55u64, 64u64, i64(0x682e6ff3u64))
+  ptr_set64(kp, 56u64, 64u64, i64(0x748f82eeu64))
+  ptr_set64(kp, 57u64, 64u64, i64(0x78a5636fu64))
+  ptr_set64(kp, 58u64, 64u64, i64(0x84c87814u64))
+  ptr_set64(kp, 59u64, 64u64, i64(0x8cc70208u64))
+  ptr_set64(kp, 60u64, 64u64, i64(0x90befffau64))
+  ptr_set64(kp, 61u64, 64u64, i64(0xa4506cebu64))
+  ptr_set64(kp, 62u64, 64u64, i64(0xbef9a3f7u64))
+  ptr_set64(kp, 63u64, 64u64, i64(0xc67178f2u64))
+  return 0i64
+}
+
+fn cr_sha256_init_h(hp: u64) -> i64 {
+  ptr_set64(hp, 0u64, 8u64, i64(0x6a09e667u64))
+  ptr_set64(hp, 1u64, 8u64, i64(0xbb67ae85u64))
+  ptr_set64(hp, 2u64, 8u64, i64(0x3c6ef372u64))
+  ptr_set64(hp, 3u64, 8u64, i64(0xa54ff53au64))
+  ptr_set64(hp, 4u64, 8u64, i64(0x510e527fu64))
+  ptr_set64(hp, 5u64, 8u64, i64(0x9b05688cu64))
+  ptr_set64(hp, 6u64, 8u64, i64(0x1f83d9abu64))
+  ptr_set64(hp, 7u64, 8u64, i64(0x5be0cd19u64))
+  return 0i64
+}
+
+fn cr_sha256_compress(hp: u64, kp: u64, wp: u64, bp: u64, boff: u64, bcap: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let w: u64 = cr_load_be32(bp, boff + i * 4u64, bcap)
+    ptr_set64(wp, i, 64u64, i64(w))
+    i = i + 1u64
+  }
+  while i < 64u64 {
+    let w15: u64 = u64(ptr_get64(wp, i - 15u64, 64u64))
+    let w2: u64 = u64(ptr_get64(wp, i - 2u64, 64u64))
+    let w16: u64 = u64(ptr_get64(wp, i - 16u64, 64u64))
+    let w7: u64 = u64(ptr_get64(wp, i - 7u64, 64u64))
+    let s0: u64 = cr_rotr32(w15, 7u64) ^ cr_rotr32(w15, 18u64) ^ (w15 >> 3u64)
+    let s1: u64 = cr_rotr32(w2, 17u64) ^ cr_rotr32(w2, 19u64) ^ (w2 >> 10u64)
+    let wi: u64 = (w16 + s0 + w7 + s1) & CR_M32
+    ptr_set64(wp, i, 64u64, i64(wi))
+    i = i + 1u64
+  }
+
+  let mut a: u64 = u64(ptr_get64(hp, 0u64, 8u64))
+  let mut b: u64 = u64(ptr_get64(hp, 1u64, 8u64))
+  let mut c: u64 = u64(ptr_get64(hp, 2u64, 8u64))
+  let mut d: u64 = u64(ptr_get64(hp, 3u64, 8u64))
+  let mut e: u64 = u64(ptr_get64(hp, 4u64, 8u64))
+  let mut f: u64 = u64(ptr_get64(hp, 5u64, 8u64))
+  let mut g: u64 = u64(ptr_get64(hp, 6u64, 8u64))
+  let mut h: u64 = u64(ptr_get64(hp, 7u64, 8u64))
+
+  i = 0u64
+  while i < 64u64 {
+    let big_s1: u64 = cr_rotr32(e, 6u64) ^ cr_rotr32(e, 11u64) ^ cr_rotr32(e, 25u64)
+    let ch: u64 = (e & f) ^ ((e ^ CR_M32) & g)
+    let ki: u64 = u64(ptr_get64(kp, i, 64u64))
+    let wi: u64 = u64(ptr_get64(wp, i, 64u64))
+    let temp1: u64 = (h + big_s1 + ch + ki + wi) & CR_M32
+    let big_s0: u64 = cr_rotr32(a, 2u64) ^ cr_rotr32(a, 13u64) ^ cr_rotr32(a, 22u64)
+    let maj: u64 = (a & b) ^ (a & c) ^ (b & c)
+    let temp2: u64 = (big_s0 + maj) & CR_M32
+
+    h = g
+    g = f
+    f = e
+    e = (d + temp1) & CR_M32
+    d = c
+    c = b
+    b = a
+    a = (temp1 + temp2) & CR_M32
+    i = i + 1u64
+  }
+
+  ptr_set64(hp, 0u64, 8u64, i64((u64(ptr_get64(hp, 0u64, 8u64)) + a) & CR_M32))
+  ptr_set64(hp, 1u64, 8u64, i64((u64(ptr_get64(hp, 1u64, 8u64)) + b) & CR_M32))
+  ptr_set64(hp, 2u64, 8u64, i64((u64(ptr_get64(hp, 2u64, 8u64)) + c) & CR_M32))
+  ptr_set64(hp, 3u64, 8u64, i64((u64(ptr_get64(hp, 3u64, 8u64)) + d) & CR_M32))
+  ptr_set64(hp, 4u64, 8u64, i64((u64(ptr_get64(hp, 4u64, 8u64)) + e) & CR_M32))
+  ptr_set64(hp, 5u64, 8u64, i64((u64(ptr_get64(hp, 5u64, 8u64)) + f) & CR_M32))
+  ptr_set64(hp, 6u64, 8u64, i64((u64(ptr_get64(hp, 6u64, 8u64)) + g) & CR_M32))
+  ptr_set64(hp, 7u64, 8u64, i64((u64(ptr_get64(hp, 7u64, 8u64)) + h) & CR_M32))
+  return 0i64
+}
+
+// Streams (p1[0..n1]) || (p2[0..n2]) through SHA-256 and writes 32-byte digest into outp[0..31].
+fn cr_sha256_two_into(p1: u64, n1: u64, p2: u64, n2: u64, outp: u64) -> i64 {
+  let mark: u64 = r6_region_enter()
+  let kp: u64 = r6_region_alloc_u64(512u64)
+  let wp: u64 = r6_region_alloc_u64(512u64)
+  let hp: u64 = r6_region_alloc_u64(64u64)
+  let blk: u64 = r6_region_alloc_u64(64u64)
+  cr_sha256_init_k(kp)
+  cr_sha256_init_h(hp)
+
+  let mut blen: u64 = 0u64
+
+  // Feed slice 1
+  let mut off1: u64 = 0u64
+  while off1 + 64u64 <= n1 {
+    cr_sha256_compress(hp, kp, wp, p1, off1, n1)
+    off1 = off1 + 64u64
+  }
+  while off1 < n1 {
+    ptr_set8(blk, blen, 64u64, ptr_get8(p1, off1, n1))
+    blen = blen + 1u64
+    off1 = off1 + 1u64
+  }
+
+  // Feed slice 2
+  let mut off2: u64 = 0u64
+  if blen > 0u64 {
+    while off2 < n2 && blen < 64u64 {
+      ptr_set8(blk, blen, 64u64, ptr_get8(p2, off2, n2))
+      blen = blen + 1u64
+      off2 = off2 + 1u64
+    }
+    if blen == 64u64 {
+      cr_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+      blen = 0u64
+    }
+  }
+  while off2 + 64u64 <= n2 {
+    cr_sha256_compress(hp, kp, wp, p2, off2, n2)
+    off2 = off2 + 64u64
+  }
+  while off2 < n2 {
+    ptr_set8(blk, blen, 64u64, ptr_get8(p2, off2, n2))
+    blen = blen + 1u64
+    off2 = off2 + 1u64
+  }
+
+  // Final FIPS 180-4 padding: 0x80, zero bytes, 64-bit big-endian bit length
+  let total_bits: u64 = (n1 + n2) << 3u64
+  ptr_set8(blk, blen, 64u64, 0x80i64)
+  blen = blen + 1u64
+  if blen > 56u64 {
+    while blen < 64u64 {
+      ptr_set8(blk, blen, 64u64, 0i64)
+      blen = blen + 1u64
+    }
+    cr_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+    blen = 0u64
+  }
+  while blen < 56u64 {
+    ptr_set8(blk, blen, 64u64, 0i64)
+    blen = blen + 1u64
+  }
+  cr_store_be32(blk, 56u64, 64u64, total_bits >> 32u64)
+  cr_store_be32(blk, 60u64, 64u64, total_bits & CR_M32)
+  cr_sha256_compress(hp, kp, wp, blk, 0u64, 64u64)
+
+  let mut wi: u64 = 0u64
+  while wi < 8u64 {
+    cr_store_be32(outp, wi * 4u64, 32u64, u64(ptr_get64(hp, wi, 8u64)))
+    wi = wi + 1u64
+  }
+  r6_region_exit(mark)
+  return 0i64
+}
+
+export fn sha256(data: Handle) -> Handle {
+  let out: Handle = r6_alloc(32u64)
+  tether data as dp, dn {
+    tether out as op, on {
+      let _on: u64 = on
+      cr_sha256_two_into(dp, dn, 0u64, 0u64, op)
+    }
+  }
+  return out
+}
+
+// ============================================================================
+// 2. RFC 2104 HMAC-SHA256
+// ============================================================================
+
+export fn hmac_sha256(key: Handle, msg: Handle) -> Handle {
+  let mark: u64 = r6_region_enter()
+  let kblk: u64 = r6_region_alloc_u64(64u64)
+  let ipad: u64 = r6_region_alloc_u64(64u64)
+  let opad: u64 = r6_region_alloc_u64(64u64)
+  let inner: u64 = r6_region_alloc_u64(32u64)
+
+  let mut i: u64 = 0u64
+  while i < 64u64 {
+    ptr_set8(kblk, i, 64u64, 0i64)
+    i = i + 1u64
+  }
+
+  tether key as kp, kn {
+    if kn > 64u64 {
+      cr_sha256_two_into(kp, kn, 0u64, 0u64, kblk)
+    } else {
+      let mut j: u64 = 0u64
+      while j < kn {
+        ptr_set8(kblk, j, 64u64, ptr_get8(kp, j, kn))
+        j = j + 1u64
+      }
+    }
+  }
+
+  i = 0u64
+  while i < 64u64 {
+    let kb: u64 = u64(ptr_get8(kblk, i, 64u64))
+    ptr_set8(ipad, i, 64u64, i64(kb ^ 0x36u64))
+    ptr_set8(opad, i, 64u64, i64(kb ^ 0x5cu64))
+    i = i + 1u64
+  }
+
+  tether msg as mp, mn {
+    cr_sha256_two_into(ipad, 64u64, mp, mn, inner)
+  }
+
+  let out: Handle = r6_alloc(32u64)
+  tether out as outp, outn {
+    let _outn: u64 = outn
+    cr_sha256_two_into(opad, 64u64, inner, 32u64, outp)
+  }
+
+  r6_region_exit(mark)
+  return out
+}
+
+// ============================================================================
+// 3. RFC 8439 ChaCha20 Stream Cipher
+// ============================================================================
+
+fn cr_chacha_qr(xp: u64, ia: u64, ib: u64, ic: u64, id: u64) -> i64 {
+  let mut a: u64 = u64(ptr_get64(xp, ia, 16u64))
+  let mut b: u64 = u64(ptr_get64(xp, ib, 16u64))
+  let mut c: u64 = u64(ptr_get64(xp, ic, 16u64))
+  let mut d: u64 = u64(ptr_get64(xp, id, 16u64))
+
+  a = (a + b) & CR_M32
+  d = cr_rotl32(d ^ a, 16u64)
+  c = (c + d) & CR_M32
+  b = cr_rotl32(b ^ c, 12u64)
+  a = (a + b) & CR_M32
+  d = cr_rotl32(d ^ a, 8u64)
+  c = (c + d) & CR_M32
+  b = cr_rotl32(b ^ c, 7u64)
+
+  ptr_set64(xp, ia, 16u64, i64(a))
+  ptr_set64(xp, ib, 16u64, i64(b))
+  ptr_set64(xp, ic, 16u64, i64(c))
+  ptr_set64(xp, id, 16u64, i64(d))
+  return 0i64
+}
+
+fn cr_chacha_block(stp: u64, xp: u64, ksp: u64, ctr: u64) -> i64 {
+  ptr_set64(stp, 12u64, 16u64, i64(ctr & CR_M32))
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    ptr_set64(xp, i, 16u64, ptr_get64(stp, i, 16u64))
+    i = i + 1u64
+  }
+  let mut r: u64 = 0u64
+  while r < 10u64 {
+    // Column rounds
+    cr_chacha_qr(xp, 0u64, 4u64, 8u64, 12u64)
+    cr_chacha_qr(xp, 1u64, 5u64, 9u64, 13u64)
+    cr_chacha_qr(xp, 2u64, 6u64, 10u64, 14u64)
+    cr_chacha_qr(xp, 3u64, 7u64, 11u64, 15u64)
+    // Diagonal rounds
+    cr_chacha_qr(xp, 0u64, 5u64, 10u64, 15u64)
+    cr_chacha_qr(xp, 1u64, 6u64, 11u64, 12u64)
+    cr_chacha_qr(xp, 2u64, 7u64, 8u64, 13u64)
+    cr_chacha_qr(xp, 3u64, 4u64, 9u64, 14u64)
+    r = r + 1u64
+  }
+  i = 0u64
+  while i < 16u64 {
+    let w: u64 = (u64(ptr_get64(xp, i, 16u64)) + u64(ptr_get64(stp, i, 16u64))) & CR_M32
+    cr_store_le32(ksp, i * 4u64, 64u64, w)
+    i = i + 1u64
+  }
+  return 0i64
+}
+
+export fn chacha20_xor(key32: Handle, nonce12: Handle, counter: u64, data: Handle) -> Handle {
+  if r6_len(key32) != 32u64 || r6_len(nonce12) != 12u64 {
+    return Handle(0u64)
+  }
+  let n: u64 = r6_len(data)
+  let out: Handle = r6_alloc(n)
+  if n == 0u64 {
+    return out
+  }
+
+  let mark: u64 = r6_region_enter()
+  let stp: u64 = r6_region_alloc_u64(128u64)
+  let xp: u64 = r6_region_alloc_u64(128u64)
+  let ksp: u64 = r6_region_alloc_u64(64u64)
+
+  // "expand 32-byte k"
+  ptr_set64(stp, 0u64, 16u64, i64(0x61707865u64))
+  ptr_set64(stp, 1u64, 16u64, i64(0x3320646eu64))
+  ptr_set64(stp, 2u64, 16u64, i64(0x79622d32u64))
+  ptr_set64(stp, 3u64, 16u64, i64(0x6b206574u64))
+
+  tether key32 as kp, kn {
+    let mut ki: u64 = 0u64
+    while ki < 8u64 {
+      ptr_set64(stp, 4u64 + ki, 16u64, i64(cr_load_le32(kp, ki * 4u64, kn)))
+      ki = ki + 1u64
+    }
+  }
+  ptr_set64(stp, 12u64, 16u64, i64(counter & CR_M32))
+  tether nonce12 as np, nn {
+    ptr_set64(stp, 13u64, 16u64, i64(cr_load_le32(np, 0u64, nn)))
+    ptr_set64(stp, 14u64, 16u64, i64(cr_load_le32(np, 4u64, nn)))
+    ptr_set64(stp, 15u64, 16u64, i64(cr_load_le32(np, 8u64, nn)))
+  }
+
+  let mut ctr: u64 = counter & CR_M32
+  tether data as dp, dn {
+    tether out as op, on {
+      let mut off: u64 = 0u64
+      while off < dn {
+        cr_chacha_block(stp, xp, ksp, ctr)
+        ctr = (ctr + 1u64) & CR_M32
+        let mut rem: u64 = dn - off
+        if rem > 64u64 { rem = 64u64 }
+        let mut j: u64 = 0u64
+        while j < rem {
+          let db: u64 = u64(ptr_get8(dp, off + j, dn))
+          let kb: u64 = u64(ptr_get8(ksp, j, 64u64))
+          ptr_set8(op, off + j, on, i64(db ^ kb))
+          j = j + 1u64
+        }
+        off = off + rem
+      }
+    }
+  }
+
+  r6_region_exit(mark)
+  return out
+}
+
+// ============================================================================
+// 4. Constant-Time Byte Comparison
+// ============================================================================
+
+export fn ct_eq(a: Handle, b: Handle) -> i64 {
+  let na: u64 = r6_len(a)
+  let nb: u64 = r6_len(b)
+  if na != nb {
+    return 0i64
+  }
+  let mut diff: u64 = 0u64
+  tether a as pa, la {
+    tether b as pb, lb {
+      let mut i: u64 = 0u64
+      while i < la {
+        let ba: u64 = u64(ptr_get8(pa, i, la))
+        let bb: u64 = u64(ptr_get8(pb, i, lb))
+        diff = diff | (ba ^ bb)
+        i = i + 1u64
+      }
+    }
+  }
+  if diff == 0u64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+// ============================================================================
+// 5. Hex Encode / Decode
+// ============================================================================
+
+fn cr_hex_digit(v: u64) -> i64 {
+  if v < 10u64 {
+    return i64(48u64 + v)
+  }
+  return i64(87u64 + v)
+}
+
+fn cr_hex_val(ch: i64) -> i64 {
+  if ch >= 48i64 && ch <= 57i64 { return ch - 48i64 }
+  if ch >= 97i64 && ch <= 102i64 { return ch - 87i64 }
+  if ch >= 65i64 && ch <= 70i64 { return ch - 55i64 }
+  return -1i64
+}
+
+export fn hex_encode(data: Handle) -> Handle {
+  let n: u64 = r6_len(data)
+  let out: Handle = r6_alloc(n * 2u64)
+  tether data as dp, dn {
+    tether out as op, on {
+      let mut i: u64 = 0u64
+      while i < dn {
+        let b: u64 = u64(ptr_get8(dp, i, dn))
+        ptr_set8(op, i * 2u64, on, cr_hex_digit((b >> 4u64) & 0xFu64))
+        ptr_set8(op, i * 2u64 + 1u64, on, cr_hex_digit(b & 0xFu64))
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+export fn hex_decode(hex: Handle) -> Handle {
+  let n: u64 = r6_len(hex)
+  if (n & 1u64) != 0u64 {
+    return Handle(0u64)
+  }
+  let out_len: u64 = n >> 1u64
+  let out: Handle = r6_alloc(out_len)
+  let mut bad: i64 = 0i64
+  tether hex as hp, hn {
+    tether out as op, on {
+      let mut i: u64 = 0u64
+      while i < out_len {
+        let hi: i64 = cr_hex_val(ptr_get8(hp, i * 2u64, hn))
+        let lo: i64 = cr_hex_val(ptr_get8(hp, i * 2u64 + 1u64, hn))
+        if hi < 0i64 || lo < 0i64 {
+          bad = 1i64
+          break
+        }
+        ptr_set8(op, i, on, (hi << 4u64) | lo)
+        i = i + 1u64
+      }
+    }
+  }
+  if bad != 0i64 {
+    r6_free(out)
+    return Handle(0u64)
+  }
+  return out
+}
+
+// ============================================================================
+// 6. RFC 4648 Base64 Encode / Decode
+// ============================================================================
+
+fn cr_b64_char(idx: u64) -> i64 {
+  if idx < 26u64 { return i64(65u64 + idx) }
+  if idx < 52u64 { return i64(97u64 + (idx - 26u64)) }
+  if idx < 62u64 { return i64(48u64 + (idx - 52u64)) }
+  if idx == 62u64 { return 43i64 }
+  return 47i64
+}
+
+fn cr_b64_val(ch: i64) -> i64 {
+  if ch >= 65i64 && ch <= 90i64 { return ch - 65i64 }
+  if ch >= 97i64 && ch <= 122i64 { return ch - 71i64 }
+  if ch >= 48i64 && ch <= 57i64 { return ch + 4i64 }
+  if ch == 43i64 { return 62i64 }
+  if ch == 47i64 { return 63i64 }
+  return -1i64
+}
+
+export fn base64_encode(data: Handle) -> Handle {
+  let n: u64 = r6_len(data)
+  if n == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let out_len: u64 = ((n + 2u64) / 3u64) * 4u64
+  let out: Handle = r6_alloc(out_len)
+  tether data as dp, dn {
+    tether out as op, on {
+      let mut i: u64 = 0u64
+      let mut o: u64 = 0u64
+      while i + 3u64 <= dn {
+        let b0: u64 = u64(ptr_get8(dp, i, dn))
+        let b1: u64 = u64(ptr_get8(dp, i + 1u64, dn))
+        let b2: u64 = u64(ptr_get8(dp, i + 2u64, dn))
+        let tri: u64 = (b0 << 16u64) | (b1 << 8u64) | b2
+        ptr_set8(op, o, on, cr_b64_char((tri >> 18u64) & 63u64))
+        ptr_set8(op, o + 1u64, on, cr_b64_char((tri >> 12u64) & 63u64))
+        ptr_set8(op, o + 2u64, on, cr_b64_char((tri >> 6u64) & 63u64))
+        ptr_set8(op, o + 3u64, on, cr_b64_char(tri & 63u64))
+        i = i + 3u64
+        o = o + 4u64
+      }
+      let rem: u64 = dn - i
+      if rem == 1u64 {
+        let b0: u64 = u64(ptr_get8(dp, i, dn))
+        ptr_set8(op, o, on, cr_b64_char((b0 >> 2u64) & 63u64))
+        ptr_set8(op, o + 1u64, on, cr_b64_char((b0 & 3u64) << 4u64))
+        ptr_set8(op, o + 2u64, on, 61i64)
+        ptr_set8(op, o + 3u64, on, 61i64)
+      } else if rem == 2u64 {
+        let b0: u64 = u64(ptr_get8(dp, i, dn))
+        let b1: u64 = u64(ptr_get8(dp, i + 1u64, dn))
+        ptr_set8(op, o, on, cr_b64_char((b0 >> 2u64) & 63u64))
+        ptr_set8(op, o + 1u64, on, cr_b64_char(((b0 & 3u64) << 4u64) | ((b1 >> 4u64) & 15u64)))
+        ptr_set8(op, o + 2u64, on, cr_b64_char((b1 & 15u64) << 2u64))
+        ptr_set8(op, o + 3u64, on, 61i64)
+      }
+    }
+  }
+  return out
+}
+
+export fn base64_decode(b64: Handle) -> Handle {
+  let n: u64 = r6_len(b64)
+  if n == 0u64 {
+    return r6_alloc(0u64)
+  }
+  if (n & 3u64) != 0u64 {
+    return Handle(0u64)
+  }
+  let mut pad: u64 = 0u64
+  tether b64 as bp, bn {
+    if ptr_get8(bp, bn - 1u64, bn) == 61i64 {
+      pad = pad + 1u64
+      if ptr_get8(bp, bn - 2u64, bn) == 61i64 {
+        pad = pad + 1u64
+      }
+    }
+  }
+  let out_len: u64 = (n / 4u64) * 3u64 - pad
+  let out: Handle = r6_alloc(out_len)
+  let mut bad: i64 = 0i64
+  tether b64 as bp, bn {
+    tether out as op, on {
+      let mut i: u64 = 0u64
+      let mut o: u64 = 0u64
+      while i < bn {
+        let c0: i64 = ptr_get8(bp, i, bn)
+        let c1: i64 = ptr_get8(bp, i + 1u64, bn)
+        let c2: i64 = ptr_get8(bp, i + 2u64, bn)
+        let c3: i64 = ptr_get8(bp, i + 3u64, bn)
+        let v0: i64 = cr_b64_val(c0)
+        let v1: i64 = cr_b64_val(c1)
+        if v0 < 0i64 || v1 < 0i64 {
+          bad = 1i64
+          break
+        }
+        let last_q: i64 = if i + 4u64 == bn { 1i64 } else { 0i64 }
+        if c2 == 61i64 {
+          if last_q == 0i64 || c3 != 61i64 || (v1 & 15i64) != 0i64 {
+            bad = 1i64
+            break
+          }
+          ptr_set8(op, o, on, (v0 << 2u64) | (v1 >> 4u64))
+          o = o + 1u64
+        } else if c3 == 61i64 {
+          let v2: i64 = cr_b64_val(c2)
+          if last_q == 0i64 || v2 < 0i64 || (v2 & 3i64) != 0i64 {
+            bad = 1i64
+            break
+          }
+          ptr_set8(op, o, on, (v0 << 2u64) | (v1 >> 4u64))
+          ptr_set8(op, o + 1u64, on, ((v1 & 15i64) << 4u64) | (v2 >> 2u64))
+          o = o + 2u64
+        } else {
+          let v2: i64 = cr_b64_val(c2)
+          let v3: i64 = cr_b64_val(c3)
+          if v2 < 0i64 || v3 < 0i64 {
+            bad = 1i64
+            break
+          }
+          ptr_set8(op, o, on, (v0 << 2u64) | (v1 >> 4u64))
+          ptr_set8(op, o + 1u64, on, ((v1 & 15i64) << 4u64) | (v2 >> 2u64))
+          ptr_set8(op, o + 2u64, on, ((v2 & 3i64) << 6u64) | v3)
+          o = o + 3u64
+        }
+        i = i + 4u64
+      }
+    }
+  }
+  if bad != 0i64 {
+    r6_free(out)
+    return Handle(0u64)
+  }
+  return out
+}

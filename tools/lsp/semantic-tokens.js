@@ -3,6 +3,7 @@
 const {
   BUILTIN_OPS,
   BUILTIN_TYPES,
+  STAGE6_INTRINSICS,
   BYTE_BUILTINS,
   COLLECTION_METHODS,
   STANDARD_KEYWORDS,
@@ -56,6 +57,13 @@ function provideSemanticTokensFull(analysis) {
     }
   };
 
+  const markTypeTok = tok => {
+    if (!tok) return;
+    const kind = analysis.structsByName.has(tok.word) ? 'struct'
+      : analysis.enumsByName.has(tok.word) ? 'enum' : 'type';
+    mark(tok, kind, BUILTIN_TYPES.has(tok.word) ? MOD_DEFAULT_LIB : 0);
+  };
+
   // Header & unit name
   if (analysis.headerToken) mark(analysis.headerToken, 'keyword');
   if (analysis.unitNameToken) {
@@ -90,20 +98,17 @@ function provideSemanticTokensFull(analysis) {
   for (const c of analysis.constants) {
     mark(c.keywordToken, 'keyword');
     mark(c.token, 'variable', MOD_DECLARATION | MOD_READONLY);
-    mark(c.typeToken, 'type', MOD_DEFAULT_LIB);
+    markTypeTok(c.typeToken);
   }
 
   // Structs / forms & fields
   for (const st of analysis.structs) {
     mark(st.keywordToken, 'keyword');
     mark(st.token, 'struct', MOD_DECLARATION | MOD_DEFINITION);
+    for (const gpt of st.genericParamTokens || []) mark(gpt, 'type', MOD_DECLARATION);
     for (const f of st.fields) {
       mark(f.token, 'property', MOD_DECLARATION);
-      if (f.typeToken) {
-        const fTypeKind = analysis.structsByName.has(f.typeToken.word) ? 'struct'
-          : analysis.enumsByName.has(f.typeToken.word) ? 'enum' : 'type';
-        mark(f.typeToken, fTypeKind, BUILTIN_TYPES.has(f.typeToken.word) ? MOD_DEFAULT_LIB : 0);
-      }
+      markTypeTok(f.typeToken);
     }
   }
 
@@ -111,13 +116,25 @@ function provideSemanticTokensFull(analysis) {
   for (const en of analysis.enums) {
     mark(en.keywordToken, 'keyword');
     mark(en.token, 'enum', MOD_DECLARATION | MOD_DEFINITION);
+    for (const gpt of en.genericParamTokens || []) mark(gpt, 'type', MOD_DECLARATION);
     for (const v of en.variants) {
       mark(v.token, 'enumMember', MOD_DECLARATION);
-      if (v.typeToken) {
-        const vTypeKind = analysis.structsByName.has(v.typeToken.word) ? 'struct'
-          : analysis.enumsByName.has(v.typeToken.word) ? 'enum' : 'type';
-        mark(v.typeToken, vTypeKind, BUILTIN_TYPES.has(v.typeToken.word) ? MOD_DEFAULT_LIB : 0);
+      markTypeTok(v.typeToken);
+    }
+  }
+
+  // Stage-6 lexical services / foundations & operations
+  for (const svc of analysis.services || []) {
+    mark(svc.keywordToken, 'keyword');
+    mark(svc.token, 'type', MOD_DECLARATION | MOD_DEFINITION);
+    for (const m of svc.methods || []) {
+      mark(m.keywordToken, 'keyword');
+      mark(m.token, 'function', MOD_DECLARATION);
+      for (const p of m.params || []) {
+        mark(p.token, 'parameter', MOD_DECLARATION);
+        markTypeTok(p.typeToken);
       }
+      markTypeTok(m.returnTypeToken);
     }
   }
 
@@ -125,18 +142,26 @@ function provideSemanticTokensFull(analysis) {
   for (const col of analysis.collections) {
     mark(col.keywordToken, 'keyword');
     mark(col.token, 'type', MOD_DECLARATION | MOD_DEFINITION);
-    if (col.elementTypeToken) {
-      const eKind = analysis.structsByName.has(col.elementTypeToken.word) ? 'struct'
-        : analysis.enumsByName.has(col.elementTypeToken.word) ? 'enum' : 'type';
-      mark(col.elementTypeToken, eKind);
-    }
+    markTypeTok(col.elementTypeToken);
   }
 
   // Traits
   for (const tr of analysis.traits) {
     mark(tr.keywordToken, 'keyword');
     mark(tr.token, 'type', MOD_DECLARATION | MOD_DEFINITION);
-    if (tr.methodToken) mark(tr.methodToken, 'function', MOD_DECLARATION);
+    if (tr.methods && tr.methods.length > 0) {
+      for (const m of tr.methods) {
+        mark(m.keywordToken, 'keyword');
+        mark(m.token, 'function', MOD_DECLARATION);
+        for (const p of m.params || []) {
+          mark(p.token, 'parameter', MOD_DECLARATION);
+          markTypeTok(p.typeToken);
+        }
+        markTypeTok(m.returnTypeToken);
+      }
+    } else if (tr.methodToken) {
+      mark(tr.methodToken, 'function', MOD_DECLARATION);
+    }
   }
 
   // Impls / grants
@@ -147,7 +172,33 @@ function provideSemanticTokensFull(analysis) {
       const tKind = analysis.structsByName.has(imp.targetTypeToken.word) ? 'struct' : 'type';
       mark(imp.targetTypeToken, tKind);
     }
-    mark(imp.fnToken, 'function');
+    if (imp.methods && imp.methods.length > 0) {
+      for (const m of imp.methods) {
+        mark(m.keywordToken, 'keyword');
+        mark(m.token, 'function', MOD_DECLARATION | MOD_DEFINITION);
+        for (const p of m.params || []) {
+          mark(p.token, 'parameter', MOD_DECLARATION);
+          markTypeTok(p.typeToken);
+        }
+        markTypeTok(m.returnTypeToken);
+        for (const b of m.bindings || []) {
+          mark(b.keywordToken, 'keyword');
+          if (b.mutToken) mark(b.mutToken, 'keyword');
+          mark(b.token, 'variable', MOD_DECLARATION | (b.mutable ? 0 : MOD_READONLY));
+          markTypeTok(b.typeToken);
+        }
+        for (const tb of m.tetherBindings || []) {
+          mark(tb.keywordToken, 'keyword');
+          mark(tb.asToken, 'keyword');
+          mark(tb.token, 'variable', MOD_DECLARATION | MOD_READONLY);
+        }
+        for (const mb of m.matchBindings || []) {
+          mark(mb.token, 'variable', MOD_DECLARATION);
+        }
+      }
+    } else {
+      mark(imp.fnToken, 'function');
+    }
   }
 
   // Externs
@@ -157,11 +208,9 @@ function provideSemanticTokensFull(analysis) {
     mark(ext.token, 'function', MOD_DECLARATION);
     for (const p of ext.params) {
       mark(p.token, 'parameter', MOD_DECLARATION);
-      if (p.typeToken) mark(p.typeToken, 'type', BUILTIN_TYPES.has(p.typeToken.word) ? MOD_DEFAULT_LIB : 0);
+      markTypeTok(p.typeToken);
     }
-    if (ext.returnTypeToken) {
-      mark(ext.returnTypeToken, 'type', BUILTIN_TYPES.has(ext.returnTypeToken.word) ? MOD_DEFAULT_LIB : 0);
-    }
+    markTypeTok(ext.returnTypeToken);
   }
 
   // Functions / arts / kernels / incantations & contracts (`geis` / `requires` / `ensures` -> `macro`!)
@@ -173,17 +222,9 @@ function provideSemanticTokensFull(analysis) {
     if (!fn.genericParamTokens?.length && fn.genericParamToken) mark(fn.genericParamToken, 'type', MOD_DECLARATION);
     for (const p of fn.params) {
       mark(p.token, 'parameter', MOD_DECLARATION);
-      if (p.typeToken) {
-        const pKind = analysis.structsByName.has(p.typeToken.word) ? 'struct'
-          : analysis.enumsByName.has(p.typeToken.word) ? 'enum' : 'type';
-        mark(p.typeToken, pKind, BUILTIN_TYPES.has(p.typeToken.word) ? MOD_DEFAULT_LIB : 0);
-      }
+      markTypeTok(p.typeToken);
     }
-    if (fn.returnTypeToken) {
-      const rKind = analysis.structsByName.has(fn.returnTypeToken.word) ? 'struct'
-        : analysis.enumsByName.has(fn.returnTypeToken.word) ? 'enum' : 'type';
-      mark(fn.returnTypeToken, rKind, BUILTIN_TYPES.has(fn.returnTypeToken.word) ? MOD_DEFAULT_LIB : 0);
-    }
+    markTypeTok(fn.returnTypeToken);
     for (const c of fn.contracts) {
       mark(c.keywordToken, 'macro');
     }
@@ -191,11 +232,12 @@ function provideSemanticTokensFull(analysis) {
       mark(b.keywordToken, 'keyword');
       if (b.mutToken) mark(b.mutToken, 'keyword');
       mark(b.token, 'variable', MOD_DECLARATION | (b.mutable ? 0 : MOD_READONLY));
-      if (b.typeToken) {
-        const bKind = analysis.structsByName.has(b.typeToken.word) ? 'struct'
-          : analysis.enumsByName.has(b.typeToken.word) ? 'enum' : 'type';
-        mark(b.typeToken, bKind, BUILTIN_TYPES.has(b.typeToken.word) ? MOD_DEFAULT_LIB : 0);
-      }
+      markTypeTok(b.typeToken);
+    }
+    for (const tb of fn.tetherBindings || []) {
+      mark(tb.keywordToken, 'keyword');
+      mark(tb.asToken, 'keyword');
+      mark(tb.token, 'variable', MOD_DECLARATION | MOD_READONLY);
     }
     for (const mb of fn.matchBindings || []) {
       mark(mb.token, 'variable', MOD_DECLARATION);
@@ -276,6 +318,19 @@ function provideSemanticTokensFull(analysis) {
     const next = codeTokens[idx + 1];
     const scope = findEnclosingScope(analysis, { line: tok.line, character: tok.character });
 
+    // Path-qualified member: `Service::op`, `Enum::Variant`, `Type::method`
+    if (prev?.word === '::' && codeTokens[idx - 2]?.kind === 'ident') {
+      const qual = codeTokens[idx - 2].word;
+      if (analysis.enumsByName.has(qual)) {
+        emit(tok.line, tok.character, word.length, 'enumMember');
+        continue;
+      }
+      if (analysis.servicesByName?.has(qual) || next?.word === '(') {
+        emit(tok.line, tok.character, word.length, 'function');
+        continue;
+      }
+    }
+
     // Dot-projected member
     if (prev?.word === '.') {
       const recvType = inferReceiverType(analysis, codeTokens, idx - 1, scope);
@@ -291,14 +346,22 @@ function provideSemanticTokensFull(analysis) {
         emit(tok.line, tok.character, word.length, 'function', MOD_DEFAULT_LIB);
         continue;
       }
+      if (next?.word === '(') {
+        emit(tok.line, tok.character, word.length, 'function');
+        continue;
+      }
       emit(tok.line, tok.character, word.length, 'property');
       continue;
     }
 
-    // Scope parameter / local binding / match binding
+    // Scope parameter / local binding / tether binding / match binding
     if (scope) {
-      if (scope.genericParam && word === scope.genericParam) {
+      if ((scope.genericParams && scope.genericParams.includes(word)) || (scope.genericParam && word === scope.genericParam)) {
         emit(tok.line, tok.character, word.length, 'type');
+        continue;
+      }
+      if ((scope.tetherBindings || []).some(tb => tb.name === word && idx >= tb.scopeStartIdx && idx <= tb.scopeEndIdx)) {
+        emit(tok.line, tok.character, word.length, 'variable', MOD_READONLY);
         continue;
       }
       if ((scope.matchBindings || []).some(mb => mb.name === word && idx >= mb.scopeStartIdx && idx <= mb.scopeEndIdx)) {
@@ -315,8 +378,9 @@ function provideSemanticTokensFull(analysis) {
       }
     }
 
-    // Inline ward guard keyword
-    if (analysis.hasWards && word === 'ward' && next?.word === '[') {
+    // Inline ward / geis runtime guard
+    if ((analysis.hasWards && word === 'ward' && next?.word === '[') ||
+        (analysis.isStage6 && (word === 'ward' || word === 'geis') && next?.word === '(')) {
       emit(tok.line, tok.character, word.length, 'macro');
       continue;
     }
@@ -328,9 +392,15 @@ function provideSemanticTokensFull(analysis) {
       continue;
     }
 
-    // Match arm variant tag: `Variant(x) ->`
-    if (next?.word === '(' && isArrowAfterParen(codeTokens, idx + 1)) {
+    // Match arm variant tag: `Variant(x) ->` or `Variant(x) =>` or `Variant =>`
+    if ((next?.word === '(' && isArrowAfterParen(codeTokens, idx + 1)) || next?.word === '=>') {
       emit(tok.line, tok.character, word.length, 'enumMember');
+      continue;
+    }
+
+    // Stage-6 intrinsics (`ptr_*`, `v2f64_*`, `v4f32_*`, scalar casts) & `r6_*` runtime calls
+    if (STAGE6_INTRINSICS.has(word) || word.startsWith('r6_')) {
+      emit(tok.line, tok.character, word.length, 'function', MOD_DEFAULT_LIB);
       continue;
     }
 
@@ -340,7 +410,11 @@ function provideSemanticTokensFull(analysis) {
       continue;
     }
 
-    // Local user types
+    // Local user types & services
+    if (analysis.servicesByName?.has(word)) {
+      emit(tok.line, tok.character, word.length, 'type');
+      continue;
+    }
     if (analysis.structsByName.has(word)) {
       emit(tok.line, tok.character, word.length, 'struct');
       continue;
@@ -380,7 +454,7 @@ function provideSemanticTokensFull(analysis) {
 
     // Keywords (both active dialect and shared)
     if (activeKeywords.has(word) || STANDARD_KEYWORDS.has(word) || SPELL_KEYWORDS.has(word)) {
-      const kwType = (word === 'geis' || word === 'requires' || word === 'ensures') ? 'macro' : 'keyword';
+      const kwType = (word === 'geis' || word === 'requires' || word === 'ensures' || word === 'ward') ? 'macro' : 'keyword';
       emit(tok.line, tok.character, word.length, kwType);
       continue;
     }
@@ -404,7 +478,10 @@ function isArrowAfterParen(codeTokens, openParenIdx) {
     if (w === '(') depth++;
     else if (w === ')') {
       depth--;
-      if (depth === 0) return codeTokens[i + 1]?.word === '->';
+      if (depth === 0) {
+        const after = codeTokens[i + 1]?.word;
+        return after === '->' || after === '=>';
+      }
     }
   }
   return false;
