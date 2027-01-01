@@ -133,13 +133,15 @@ function snapshots(rows, serial, expires, keyDir) {
   return {routes, keys};
 }
 
-async function startIndex(rows, {serial = 1, expires = Math.floor(Date.now()/1000) + 3600} = {}) {
+async function startIndex(rows, {tls, serial = 1, expires = Math.floor(Date.now()/1000) + 3600} = {}) {
   const keyDir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), 'rn-index-keys-'));
   try {
     const {routes, keys} = snapshots(rows, positive(serial), positive(expires), keyDir);
     const requests = [];
     let authority;
-    const server = http.createServer({requestTimeout: 5000, headersTimeout: 5000}, (req, res) => {
+    // TLS is available only to in-process tests with explicit ephemeral material.
+    const transport = tls ? require('node:https') : http;
+    const server = transport.createServer({...(tls ? {key:tls.key,cert:tls.cert} : {}), requestTimeout: 5000, headersTimeout: 5000}, (req, res) => {
       res.setHeader('Connection', 'close');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -159,7 +161,7 @@ async function startIndex(rows, {serial = 1, expires = Math.floor(Date.now()/100
       server.listen(0, '127.0.0.1', resolve);
     });
     authority = '127.0.0.1:' + server.address().port;
-    const origin = 'http://' + authority;
+    const origin = (tls ? 'https://' : 'http://') + authority;
     let closing;
     function close() {
       return closing ??= new Promise(resolve => {

@@ -95,6 +95,86 @@ void resolution() {
     });
 }
 
+void portability() {
+    // Graph names double as directory names and publisher key stems.
+    for (const auto& name : Rows{"con","aUx","PrN","NUL","com1","Lpt9","COM0"}) {
+        reject([&] { rn::dependencies("registry_dep "+name+" *"); }, "invalid dependency name");
+        reject([&] { rn::solve(name,"*",one,leaf); }, "invalid dependency name");
+    }
+    expect(rn::dependencies("registry_dep coM11 *").size()==1,"not a device name");
+    reject([] { rn::dependencies("registry_dep xyz *\nregistry_dep XyZ *"); });
+    reject([] {
+        rn::solve("Root","*",one,[](const string& name,const string&) -> Deps {
+            if (name=="Root") return {{"child","*"}};
+            if (name=="child") return {{"ROOT","*"}};
+            return {};
+        });
+    }, "ambiguous dependency name");
+}
+
+void late_pin() {
+    // A pin discovered after 20 two-version leaves must not enumerate
+    // 2^20 irrelevant combinations before changing A.
+    for (bool reverse : {false,true}) {
+        Rows trace;
+        auto catalog = [&](const string&) {
+            return reverse ? Rows{"1.0.0","2.0.0"} : Rows{"2.0.0","1.0.0"};
+        };
+        auto graph = [&](const string& name,const string& version) -> Deps {
+            trace.push_back(name+"@"+version);
+            if (name=="root") {
+                Deps children{{"A","*"},{"z","*"}};
+                for (int k=0;k<20;++k) children.emplace("b"+std::to_string(k),"*");
+                return children;
+            }
+            if (name=="z") return {{"A","1.0.0"}};
+            return {};
+        };
+        const auto result=rn::solve("root","*",catalog,graph);
+        expect(result.size()==23 && result.at("A")=="1.0.0" &&
+               result.at("z")=="2.0.0" && result.at("root")=="2.0.0", "late pin");
+        expect(trace.size()==25 && trace.at(1)=="A@2.0.0" && trace.back()=="A@1.0.0",
+               "irrelevant alternatives were fetched");
+    }
+}
+
+// For each combination of constraints from three two-version parents, compare
+// search with all 16 complete assignments. The oracle uses no solver helpers.
+void exhaustive_diamonds() {
+    const Rows names{"a","b","c"};
+    const Rows versions{"1.0.0","2.0.0"};
+    const Rows constraints{"*","1.0.0","2.0.0"};
+    for (int code=0; code<729; ++code) {
+        int digits=code;
+        std::map<string,Deps> pins;
+        for (const auto& name:names) for (const auto& version:versions) {
+            pins[name][version]=constraints[digits%3];
+            digits/=3;
+        }
+        const auto valid=[&](const Deps& assignment) {
+            for (const auto& name:names) {
+                const auto& pin=pins.at(name).at(assignment.at(name));
+                if (pin!="*" && pin!=assignment.at("shared")) return false;
+            }
+            return true;
+        };
+        bool possible=false;
+        for (int bits=0; bits<16; ++bits)
+            if (valid({{"a",versions[bits&1]},{"b",versions[(bits>>1)&1]},
+                       {"c",versions[(bits>>2)&1]},{"shared",versions[bits>>3]}})) possible=true;
+        auto resolve=[&]() {
+            return rn::solve("root","*",[&](const string&){return versions;},
+                [&](const string& name,const string& version) -> Deps {
+                    if (name=="root") return {{"a","*"},{"b","*"},{"c","*"}};
+                    if (name=="shared") return {};
+                    return {{"shared",pins.at(name).at(version)}};
+                });
+        };
+        if (possible) expect(valid(resolve()),"invalid diamond assignment");
+        else reject(resolve,"no compatible acyclic registry graph");
+    }
+}
+
 void failures() {
     reject([] { rn::solve("../root","*",one,leaf); });
     reject([] { rn::solve("root","1.0",one,leaf); });
@@ -165,6 +245,9 @@ void limits() {
 int main() {
     parsing();
     resolution();
+    late_pin();
+    exhaustive_diamonds();
+    portability();
     failures();
     limits();
     std::cout << "registry solver checks passed\n";

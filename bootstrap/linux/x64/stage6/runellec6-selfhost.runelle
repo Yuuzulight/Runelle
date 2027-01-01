@@ -733,6 +733,8 @@ fn debug_sections(arm: i64, size: i64) -> i64 {
   return 0
 }
 
+// Read the vreg in slot 3 of a local by its logical index.
+fn local_vr(i: i64) -> i64 { return r6_sget(u64(LOC_BASE + i * 8 + 3)) }
 fn get(idx: i64) -> i64 { return r6_sget(u64(idx)) }
 fn token_kind() -> i64 { return r6_sget(u64(G_TOK)) }
 fn expr_type() -> i64 { return r6_sget(u64(E_TY)) }
@@ -3186,8 +3188,8 @@ fn coerce_vr(vr: i64, from_ty: i64, to_ty: i64) -> i64 {
 fn copy_lanes(dst: i64, src: i64, sid: i64) -> i64 {
   let mut i = 0
   while i < struct_field_cnt(sid) {
-    let d = get(LOC_BASE + (dst + i) * 8 + 3)
-    let v = get(LOC_BASE + (src + i) * 8 + 3)
+    let d = local_vr(dst + i)
+    let v = local_vr(src + i)
     ir_move(struct_field_ty(sid, i), d, v)
     i = i + 1
   }
@@ -3220,7 +3222,7 @@ fn parse_struct_ctor(sid: i64) -> i64 {
       let count = struct_field_cnt(ct - TY_STRUCT_BASE)
       let mut j = 0
       while j < count {
-        put(frame + fi + j, get(LOC_BASE + (get(E_LOC) + 1 + j) * 8 + 3))
+        put(frame + fi + j, local_vr(get(E_LOC) + 1 + j))
         j = j + 1
       }
       mask = mask | shl(shl(1, count) - 1, fi)
@@ -3237,13 +3239,13 @@ fn parse_struct_ctor(sid: i64) -> i64 {
   let lbase = loc_add_struct(0, sid, 0)
   let mut i = 0
   while i < nf {
-    let d = get(LOC_BASE + (lbase + 1 + i) * 8 + 3)
+    let d = local_vr(lbase + 1 + i)
     ir_move(struct_field_ty(sid, i), d, get(frame + i))
     i = i + 1
   }
   put(CTOR_DEPTH, depth)
   put(E_TY, TY_STRUCT_BASE + sid)
-  put(E_VR0, get(LOC_BASE + (lbase + 1) * 8 + 3))
+  put(E_VR0, local_vr(lbase + 1))
   put(E_LOC, lbase)
   return 0
 }
@@ -3297,14 +3299,14 @@ fn emit_struct_sret_reload(sid: i64, ret_ptr_vr: i64) -> i64 {
   let mut fi = 0
   while fi < nf {
     let fty = struct_field_ty(sid, fi)
-    let fvr = get(LOC_BASE + (lbase + 1 + fi) * 8 + 3)
+    let fvr = local_vr(lbase + 1 + fi)
     let idx_vr = emit_sret_idx_vr(fi, fty)
     let sc = emit_ptr_bounds_scale(fty)
     ir_emit(IR_MEM_LOAD, fty, fvr, ret_ptr_vr, idx_vr, sc)
     fi = fi + 1
   }
   put(E_TY, TY_STRUCT_BASE + sid)
-  put(E_VR0, get(LOC_BASE + (lbase + 1) * 8 + 3))
+  put(E_VR0, local_vr(lbase + 1))
   put(E_LOC, lbase)
   return 0
 }
@@ -3324,11 +3326,11 @@ fn emit_call_finish(is_ind: i64, target_id: i64, acnt: i64, rty: i64, sptr_vr: i
     }
     let lbase = loc_add_struct(0, sid, 0)
     let t0 = struct_field_ty(sid, 0)
-    let d0 = get(LOC_BASE + (lbase + 1) * 8 + 3)
+    let d0 = local_vr(lbase + 1)
     ir_emit(cop, t0, d0, target_id, acnt, rty)
     if nf == 2 {
       let t1 = struct_field_ty(sid, 1)
-      let d1 = get(LOC_BASE + (lbase + 2) * 8 + 3)
+      let d1 = local_vr(lbase + 2)
       ir_emit(IR_CALL_RES2, t1, d1, 0, 0, 0)
     }
     put(E_TY, rty)
@@ -3366,7 +3368,7 @@ fn emit_indirect_call(sig: i64, fp_vr: i64, is_clos: i64, env_vr: i64) -> i64 {
       while fi < nf {
         chk(acnt < pc)
         let wt = get(sb + 3 + acnt)
-        let fvr = get(LOC_BASE + (lbase + 1 + fi) * 8 + 3)
+        let fvr = local_vr(lbase + 1 + fi)
         put(EV_VR_BASE + save_base + acnt, coerce_vr(fvr, struct_field_ty(sid, fi), wt))
         acnt = acnt + 1
         fi = fi + 1
@@ -3430,7 +3432,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
         if acnt >= fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
         if fi > 0 { chk(get(NOMINAL_PARAM + fp_start + acnt) == 0) }
         let wt = get(FN_FPARAM_BASE + fp_start + acnt)
-        let fvr = get(LOC_BASE + (recv_loc + 1 + fi) * 8 + 3)
+        let fvr = local_vr(recv_loc + 1 + fi)
         put(EV_VR_BASE + save_base + acnt, coerce_vr(fvr, struct_field_ty(sid, fi), wt))
         acnt = acnt + 1
         fi = fi + 1
@@ -3461,7 +3463,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
         if acnt >= fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
         if fi > 0 { chk(get(NOMINAL_PARAM + fp_start + acnt) == 0) }
         let wt = get(FN_FPARAM_BASE + fp_start + acnt)
-        let fvr = get(LOC_BASE + (lbase + 1 + fi) * 8 + 3)
+        let fvr = local_vr(lbase + 1 + fi)
         put(EV_VR_BASE + save_base + acnt, coerce_vr(fvr, struct_field_ty(sid, fi), wt))
         acnt = acnt + 1
         fi = fi + 1
@@ -3657,7 +3659,7 @@ fn parse_gfn_call_inferred(gid: i64) -> i64 {
       while fi < nf {
         chk(acnt < fp_cnt)
         let wt = get(FN_FPARAM_BASE + fp_start + acnt)
-        let fvr = get(LOC_BASE + (ev + 1 + fi) * 8 + 3)
+        let fvr = local_vr(ev + 1 + fi)
         ir_argument(wt, coerce_vr(fvr, struct_field_ty(sid, fi), wt), acnt + off)
         acnt = acnt + 1
         fi = fi + 1
@@ -3703,8 +3705,8 @@ fn parse_enum_ctor(eid: i64, vsym: i64) -> i64 {
     pvr = expr_vr()
   }
   let lbase = loc_add_struct(0, esid, 0)
-  let t_dst = get(LOC_BASE + (lbase + 1) * 8 + 3)
-  let v_dst = get(LOC_BASE + (lbase + 2) * 8 + 3)
+  let t_dst = local_vr(lbase + 1)
+  let v_dst = local_vr(lbase + 2)
   emit_int_const(tag, 0, TY_I64)
   ir_move(TY_I64, t_dst, expr_vr())
   ir_move(e_pty, v_dst, pvr)
@@ -3727,8 +3729,8 @@ fn parse_match_expr() -> i64 {
   if ty_is_struct(st) != 0 {
     eid = struct_to_enum(st - TY_STRUCT_BASE)
     chk(eid >= 0 && s_loc >= 0)
-    tag_vr = get(LOC_BASE + (s_loc + 1) * 8 + 3)
-    val_vr = get(LOC_BASE + (s_loc + 2) * 8 + 3)
+    tag_vr = local_vr(s_loc + 1)
+    val_vr = local_vr(s_loc + 2)
     e_pty = get(ENUM_BASE + eid * 8 + 4)
   }
   let l_merge = lbl_new()
@@ -3821,7 +3823,7 @@ fn parse_match_expr() -> i64 {
       let mut fi = 0
       while fi < res_nf {
         let fty = struct_field_ty(res_sid, fi)
-        ir_emit(IR_EDGE_ARG, fty, -1, get(LOC_BASE + (al + 1 + fi) * 8 + 3), l_merge, fi)
+        ir_emit(IR_EDGE_ARG, fty, -1, local_vr(al + 1 + fi), l_merge, fi)
         fi = fi + 1
       }
     } else {
@@ -3855,11 +3857,11 @@ fn parse_match_expr() -> i64 {
     let mut fi = 0
     while fi < res_nf {
       let fty = struct_field_ty(res_sid, fi)
-      ir_emit(IR_BB_PARAM, fty, get(LOC_BASE + (dst_l + 1 + fi) * 8 + 3), l_merge, fi, 0)
+      ir_emit(IR_BB_PARAM, fty, local_vr(dst_l + 1 + fi), l_merge, fi, 0)
       fi = fi + 1
     }
     put(E_TY, res_ty)
-    put(E_VR0, get(LOC_BASE + (dst_l + 1) * 8 + 3))
+    put(E_VR0, local_vr(dst_l + 1))
     put(E_LOC, dst_l)
     return 0
   }
@@ -4021,7 +4023,7 @@ fn parse_closure_literal(scoped: i64) -> i64 {
     env_vr = expr_vr()
   } else if env_kind == 1 {
     let lid = loc_find(get(cb + 4))
-    let cvr = get(LOC_BASE + lid * 8 + 3)
+    let cvr = local_vr(lid)
     env_vr = coerce_vr(cvr, get(cb + 12), TY_I64)
   } else if env_kind == 2 {
     let afid = get(G_R6_ALLOC_FID)
@@ -4035,7 +4037,7 @@ fn parse_closure_literal(scoped: i64) -> i64 {
     let mut ck = 0
     while ck < ncaps {
       let lid = loc_find(get(cb + 4 + ck))
-      let cvr = get(LOC_BASE + lid * 8 + 3)
+      let cvr = local_vr(lid)
       let cty = get(cb + 12 + ck)
       emit_int_const(ck, 0, TY_U64)
       let iv = expr_vr()
@@ -4092,8 +4094,8 @@ fn make_bound_pair(clos_sid: i64, cfid: i64, env_vr: i64) -> i64 {
   let fp_vr = vr_new(TY_U64, 0)
   ir_emit(IR_FN_ADDR, TY_U64, fp_vr, cfid, 0, 0)
   let lbase = loc_add_struct(0, clos_sid, 0)
-  let d0 = get(LOC_BASE + (lbase + 1) * 8 + 3)
-  let d1 = get(LOC_BASE + (lbase + 2) * 8 + 3)
+  let d0 = local_vr(lbase + 1)
+  let d1 = local_vr(lbase + 2)
   ir_move(TY_U64, d0, fp_vr)
   ir_move(TY_I64, d1, env_vr)
   put(E_TY, TY_STRUCT_BASE + clos_sid)
@@ -4181,9 +4183,9 @@ fn parse_object(tid: i64) -> i64 {
   check_object(tid, ty)
   let ot = object_type(tid)
   let l = loc_add_struct(0, ot - TY_STRUCT_BASE, 0)
-  let tag = get(LOC_BASE + (l + 1) * 8 + 3)
+  let tag = local_vr(l + 1)
   ir_move(TY_I64, tag, emit_int_const(ty, 0, TY_I64))
-  ir_move(TY_I64, get(LOC_BASE + (l + 2) * 8 + 3), value)
+  ir_move(TY_I64, local_vr(l + 2), value)
   put(E_TY, ot) put(E_LOC, l) put(E_VR0, tag)
   return 0
 }
@@ -4240,8 +4242,8 @@ fn signature_type(fid: i64) -> i64 {
 
 fn object_call(tid: i64, msym: i64, l: i64) -> i64 {
   chk(l >= 0)
-  let tag = get(LOC_BASE + (l + 1) * 8 + 3)
-  let value = get(LOC_BASE + (l + 2) * 8 + 3)
+  let tag = local_vr(l + 1)
+  let value = local_vr(l + 2)
   expect_ch(40)
   let mut arg = -1
   let mut pc = 1
@@ -4559,7 +4561,7 @@ fn parse_if_expr() -> i64 {
     let mut fi = 0
     while fi < nf {
       let fty = struct_field_ty(sid, fi)
-      let fvr = get(LOC_BASE + (l1 + 1 + fi) * 8 + 3)
+      let fvr = local_vr(l1 + 1 + fi)
       ir_emit(IR_EDGE_ARG, fty, -1, fvr, l_merge, fi)
       fi = fi + 1
     }
@@ -4572,7 +4574,7 @@ fn parse_if_expr() -> i64 {
     fi = 0
     while fi < nf {
       let fty = struct_field_ty(sid, fi)
-      let fvr = get(LOC_BASE + (l2 + 1 + fi) * 8 + 3)
+      let fvr = local_vr(l2 + 1 + fi)
       ir_emit(IR_EDGE_ARG, fty, -1, fvr, l_merge, fi)
       fi = fi + 1
     }
@@ -4582,12 +4584,12 @@ fn parse_if_expr() -> i64 {
     fi = 0
     while fi < nf {
       let fty = struct_field_ty(sid, fi)
-      let pvr = get(LOC_BASE + (dst_l + 1 + fi) * 8 + 3)
+      let pvr = local_vr(dst_l + 1 + fi)
       ir_emit(IR_BB_PARAM, fty, pvr, l_merge, fi, 0)
       fi = fi + 1
     }
     put(E_TY, t1)
-    put(E_VR0, get(LOC_BASE + (dst_l + 1) * 8 + 3))
+    put(E_VR0, local_vr(dst_l + 1))
     put(E_LOC, dst_l)
     return 0
   }
@@ -4690,7 +4692,7 @@ fn emit_format(off: i64, len: i64) -> i64 {
       chk(ty != TY_BOOL && rhs >= 0 && get(LOC_BASE + rhs * 8 + 1) == ty)
       put(F_GUARD_ARITH, 1)
       let result = vr_new(ty, 0)
-      ir_emit(op, ty, result, value, get(LOC_BASE + rhs * 8 + 3), 0)
+      ir_emit(op, ty, result, value, local_vr(rhs), 0)
       value = result
     }
     put(FMT_ARGS + slot, value)
@@ -4874,7 +4876,7 @@ fn parse_primary() -> i64 {
           let csig = struct_to_clos_sig(lty - TY_STRUCT_BASE)
           if csig >= 0 {
             let fb = get(lb + 5)
-            return emit_indirect_call(csig, get(LOC_BASE + fb * 8 + 3), 1, get(LOC_BASE + (fb + 1) * 8 + 3))
+            return emit_indirect_call(csig, local_vr(fb), 1, local_vr(fb + 1))
           }
         }
       }
@@ -5017,10 +5019,10 @@ fn parse_postfix() -> i64 {
           copy_lanes(tmp + 1, first, ct - TY_STRUCT_BASE)
           put(E_TY, ct)
           put(E_LOC, tmp)
-          put(E_VR0, get(LOC_BASE + (tmp + 1) * 8 + 3))
+          put(E_VR0, local_vr(tmp + 1))
         } else {
           put(E_TY, struct_field_ty(sid, fi))
-          put(E_VR0, get(LOC_BASE + first * 8 + 3))
+          put(E_VR0, local_vr(first))
           put(E_LOC, -1)
         }
       }
@@ -5036,8 +5038,8 @@ fn parse_postfix() -> i64 {
       chk(ty_is_struct(ret_ty) != 0)
       let ret_eid = struct_to_enum(ret_ty - TY_STRUCT_BASE)
       chk(ret_eid >= 0)
-      let tag_vr = get(LOC_BASE + (eloc + 1) * 8 + 3)
-      let val_vr = get(LOC_BASE + (eloc + 2) * 8 + 3)
+      let tag_vr = local_vr(eloc + 1)
+      let val_vr = local_vr(eloc + 2)
       let e_pty = get(ENUM_BASE + eid * 8 + 4)
       let r_pty = get(ENUM_BASE + ret_eid * 8 + 4)
       let v0_pty = get(EVAR_BASE + get(ENUM_BASE + eid * 8 + 2) * 4 + 3)
@@ -5378,7 +5380,7 @@ fn return_record(rty: i64, unwind: i64) -> i64 {
     let mut fi = 0
     while fi < nf {
       let fty = struct_field_ty(sid, fi)
-      let fvr = get(LOC_BASE + (lbase + 1 + fi) * 8 + 3)
+      let fvr = local_vr(lbase + 1 + fi)
       let idx_vr = emit_sret_idx_vr(fi, fty)
       let sc = emit_ptr_bounds_scale(fty)
       ir_emit(IR_MEM_VAL, fty, -1, fvr, 0, 0)
@@ -5388,12 +5390,12 @@ fn return_record(rty: i64, unwind: i64) -> i64 {
     ir_emit(IR_RET, TY_U64, -1, sv, 0, 0)
     return 0
   }
-  let v0 = get(LOC_BASE + (lbase + 1) * 8 + 3)
+  let v0 = local_vr(lbase + 1)
   let t0 = struct_field_ty(sid, 0)
   let mut v1 = 0
   let mut t1 = 0
   if nf == 2 {
-    v1 = get(LOC_BASE + (lbase + 2) * 8 + 3)
+    v1 = local_vr(lbase + 2)
     t1 = struct_field_ty(sid, 1)
   }
   if unwind != 0 { emit_unwind_all() }
@@ -5433,8 +5435,8 @@ fn parse_one_stmt() -> i64 {
       let mut fi = 0
       while fi < nf {
         let fty = struct_field_ty(sid, fi)
-        let dvr = get(LOC_BASE + (dst_l + 1 + fi) * 8 + 3)
-        let svr = get(LOC_BASE + (src_l + 1 + fi) * 8 + 3)
+        let dvr = local_vr(dst_l + 1 + fi)
+        let svr = local_vr(src_l + 1 + fi)
         ir_move(fty, dvr, svr)
         fi = fi + 1
       }
@@ -5665,7 +5667,7 @@ fn parse_one_stmt() -> i64 {
         let mut fi = 0
         while fi < nf {
           let fty = struct_field_ty(sid, fi)
-          ir_move(fty, get(LOC_BASE + (fbase + fi) * 8 + 3), get(LOC_BASE + (src_l + 1 + fi) * 8 + 3))
+          ir_move(fty, local_vr(fbase + fi), local_vr(src_l + 1 + fi))
           fi = fi + 1
         }
         return 0
@@ -5678,7 +5680,7 @@ fn parse_one_stmt() -> i64 {
     if token_kind() == 91 {
       let lid = loc_find(sym)
       chk(lid >= 0 && get(LOC_BASE + lid * 8 + 1) == TY_HANDLE)
-      return parse_byte_index(get(LOC_BASE + lid * 8 + 3), 1)
+      return parse_byte_index(local_vr(lid), 1)
     }
     if token_kind() == 46 {
       next_tok()
@@ -5724,7 +5726,7 @@ fn parse_one_stmt() -> i64 {
         chk(off + count <= get(lb + 6))
         let first = get(lb + 5) + off
         let fty = struct_field_ty(sid, fi)
-        let dvr = get(LOC_BASE + first * 8 + 3)
+        let dvr = local_vr(first)
         if is_compound() != 0 { chk(ct == 0) return parse_compound(fty, dvr) }
         next_tok()
         parse_expr()
@@ -7022,6 +7024,11 @@ fn modrm_rbp(r: i64, disp: i64) -> i64 {
   return e32(disp)
 }
 
+// Keep each instruction's existing scratch register. Negative locations
+// use scratch, but the unused sentinel must never produce a frame store.
+fn result_reg(dr: i64, fallback: i64) -> i64 {
+  return if dr >= 0 { dr } else { fallback }
+}
 fn spill_disp(reg_val: i64) -> i64 {
   // SysV scalar functions: [-8..-40] 5 callee-saved GPRs, [-48] svc scratch, [-56 - slot*8] spills (disp8 for 0..9!)
   // SysV SIMD functions: [-8..-56] up to 7 callee-saved GPRs, [-64] svc scratch, [-80 - slot*16] spills
@@ -7511,7 +7518,7 @@ fn emit_double_pair(i: i64, n: i64, trap: i64) -> i64 {
   emit_trap_jcc(0x03, trap)
   load_vr_to_gpr_copy(ptr, 0)
   let dr = get(VR_REG_BASE + ir_dst(i + 6))
-  let target = if dr >= 0 { dr } else { 15 }
+  let target = result_reg(dr, 15)
   eb(0x66) emit_rex(0, target, 0, 0) eb2(0x0F, 0x10)
   eb(shl(target & 7, 3) | 4) eb(0xC8) // movupd xmm,[rax+rcx*8]
   spill_x64_vec(dr, target, 2)
@@ -7526,6 +7533,39 @@ fn spill_x64_int(dr: i64, target: i64) -> i64 {
 fn spill_x64_vec(dr: i64, target: i64, fmt: i64) -> i64 {
   if dr < 0 && dr != -999999 { emit_store_rbp_xmm(fmt, spill_disp(dr), target) }
   return 0
+}
+
+// Use the register file as it stands at the guard. No intervening
+// definition is allowed, including between MEM_VAL and the actual store.
+// A negative allocation is a spill or rematerialized constant.
+fn emit_indexed_i64(i: i64, n: i64, trap: i64) -> i64 {
+  if get(G_TARGET) != 0 || get(D_DEBUG) != 0 || get(D_NOOPT) != 0 ||
+     i + 1 >= n || ir_aux(i) != 0 { return 0 }
+  let store = ir_op(i + 1) == IR_MEM_VAL
+  let j = if store { i + 2 } else { i + 1 }
+  if j >= n || ir_ty(j) != TY_I64 || ir_aux(j) != 3 ||
+     ir_b(j) != ir_a(i) { return 0 }
+  if store {
+    if ir_ty(i + 1) != TY_I64 || ir_op(j) != IR_MEM_STORE || ir_dst(j) != -1 { return 0 }
+  } else if ir_op(j) != IR_MEM_LOAD { return 0 }
+  let v = if store { ir_a(i + 1) } else { ir_dst(j) }
+  let base = get(VR_REG_BASE + ir_a(j))
+  let idx = get(VR_REG_BASE + ir_b(j))
+  let r = get(VR_REG_BASE + v)
+  // RAX/RCX are reserved for compare scratch. RSP is never an index.
+  if base < 3 || idx < 3 || r < 3 || idx == 4 { return 0 }
+  emit_integer_compare(TY_U64, ir_a(i), ir_b(i))
+  emit_trap_jcc(0x03, trap)
+  // [base + index*8] has the same wrapping address as SHL followed
+  // by ADD. R13 needs an explicit zero displacement. R12 as an
+  // index is distinguished from the no-index code by REX.X.
+  let disp = (base & 7) == 5
+  emit_rex(1, r, idx, base)
+  eb(if store { 0x89 } else { 0x8B })
+  eb((if disp { 0x44 } else { 4 }) | shl(r & 7, 3))
+  eb(0xC0 | shl(idx & 7, 3) | (base & 7))
+  if disp { eb(0) }
+  return j - i + 1
 }
 
 fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
@@ -7792,7 +7832,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       let w = if ty == TY_I32 { 0 } else { 1 }
       let chk_ovf = (ty == TY_I32 || ty == TY_I64) && (op == IR_ADD || op == IR_SUB) && (aux == 0)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       // Fast direct in-place when dst == a (e.g. x = x ^ t, i = i + 1)!
       let cb = get(VR_CONST_BASE + b)
       let b_is_imm = (cb >= 0 && get(VR_MUT_BASE + b) == 0 && c_is_s32(c_lo(cb), c_hi(cb)) != 0)
@@ -7900,7 +7940,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       let w = if ty == TY_I32 { 0 } else { 1 }
       let ext = if op == IR_SHL { 4 } else if ty == TY_U64 || ty == TY_HANDLE { 5 } else { 7 }
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       let cb = get(VR_CONST_BASE + b)
       if cb >= 0 && get(VR_MUT_BASE + b) == 0 {
         load_vr_to_gpr_copy(a, target)
@@ -7916,7 +7956,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
     } else if op == IR_NEG {
       let w = if ty == TY_I32 { 0 } else { 1 }
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       load_vr_to_gpr_copy(a, target)
       emit_rex(w, 0, 0, target)
       eb(0xF7) modrm_rr(3, target)
@@ -7925,7 +7965,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
     } else if op == IR_BNOT {
       let w = if ty == TY_I32 { 0 } else { 1 }
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       load_vr_to_gpr_copy(a, target)
       emit_rex(w, 0, 0, target)
       eb(0xF7) modrm_rr(2, target)
@@ -7965,14 +8005,14 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
     } else if op == IR_FSQRT {
       let fmt = xmm_fmt(ty)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 15 }
+      let target = result_reg(dr, 15)
       let ra = load_vr_to_xmm(a, fmt, 15)
       emit_sse_rr(fmt, 0x51, target, ra)
       spill_x64_vec(dr, target, fmt)
     } else if op == IR_VSPLAT {
       let fmt = xmm_fmt(ty)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 15 }
+      let target = result_reg(dr, 15)
       if ty == TY_V2F64 {
         load_vr_to_xmm_copy(a, 0, target)
         // unpcklpd target, target (66 [REX] 0F 14 /r)
@@ -7994,12 +8034,12 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       spill_x64_vec(dr, target, 2)
     } else if op == IR_VEXT0 {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 15 }
+      let target = result_reg(dr, 15)
       load_vr_to_xmm_copy(a, 0, target)
       spill_x64_vec(dr, target, 0)
     } else if op == IR_VEXT1 {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 15 }
+      let target = result_reg(dr, 15)
       let ra = load_vr_to_xmm(a, 2, 15)
       emit_mov_xmm_xmm(2, target, ra)
       eb(0x66) emit_rex(0, target, 0, target) eb2(0x0F, 0x15) modrm_rr(target, target) // unpckhpd
@@ -8024,7 +8064,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       spill_x64_vec(dr, target, 3)
     } else if op == IR_VHSUM {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 14 }
+      let target = result_reg(dr, 14)
       if aux == TY_V2F64 {
         let ra = load_vr_to_xmm(a, 2, 14)
         emit_mov_xmm_xmm(2, 15, ra)
@@ -8047,7 +8087,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       let f32 = if ty == TY_F32 { 1 } else { 0 }
       let ro = if f32 != 0 { get(G_RO_OFF_F32NEG) } else { get(G_RO_OFF_F64NEG) }
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 15 }
+      let target = result_reg(dr, 15)
       load_vr_to_xmm_copy(a, f32, target)
       emit_xor_xmm_ro(f32, target, ro)
       spill_x64_vec(dr, target, f32)
@@ -8055,7 +8095,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       let f32 = if ty == TY_F32 { 1 } else { 0 }
       let ra = load_vr_to_gpr(a, 0)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 15 }
+      let target = result_reg(dr, 15)
       eb(if f32 != 0 { 0xF3 } else { 0xF2 })
       emit_rex(if aux == TY_I32 || aux == TY_BOOL { 0 } else { 1 }, target, 0, ra)
       eb2(0x0F, 0x2A)
@@ -8065,7 +8105,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       let f32 = if aux == TY_F32 { 1 } else { 0 }
       let ra = load_vr_to_xmm(a, f32, 15)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       eb(if f32 != 0 { 0xF3 } else { 0xF2 })
       emit_rex(if ty == TY_I32 { 0 } else { 1 }, target, 0, ra)
       eb2(0x0F, 0x2C)
@@ -8074,18 +8114,18 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
     } else if op == IR_F32_TO_F64 {
       let ra = load_vr_to_xmm(a, 1, 15)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 15 }
+      let target = result_reg(dr, 15)
       emit_sse_rr(1, 0x5A, target, ra) // cvtss2sd
       spill_x64_vec(dr, target, 0)
     } else if op == IR_F64_TO_F32 {
       let ra = load_vr_to_xmm(a, 0, 15)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 15 }
+      let target = result_reg(dr, 15)
       emit_sse_rr(0, 0x5A, target, ra) // cvtsd2ss
       spill_x64_vec(dr, target, 1)
     } else if op == IR_IEXT {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       let ra = load_vr_to_gpr(a, 0)
       if aux == TY_BOOL {
         emit_rex(0, target, 0, ra)
@@ -8099,7 +8139,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       spill_x64_int(dr, target)
     } else if op == IR_ITRUNC {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       let ra = load_vr_to_gpr(a, 0)
       emit_rex(0, ra, 0, target)
       eb(0x89)
@@ -8110,7 +8150,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       let l_true = lbl_new()
       let l_end = lbl_new()
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       emit_cmp_to_jcc(op, ty, a, b, l_true, 0)
       emit_mov_r64_imm(target, 0, 0)
       emit_jmp_rel32(l_end)
@@ -8285,7 +8325,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       }
     } else if op == IR_RO_ADDR {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       emit_rex(1, target, 0, 0)
       eb2(0x8D, 0x05 | shl(target & 7, 3)) // lea target, [rip + disp32]
       let rfix = e32(if get(G_TARGET) == 1 { a } else { -4 })
@@ -8293,7 +8333,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       spill_x64_int(dr, target)
     } else if op == IR_FN_ADDR {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       emit_rex(1, target, 0, 0)
       eb2(0x8D, 0x05 | shl(target & 7, 3))
       let lfix = e32(0)
@@ -8301,12 +8341,14 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       spill_x64_int(dr, target)
     } else if op == IR_STACK_ADDR {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 0 }
+      let target = result_reg(dr, 0)
       emit_rex(1, target, 0, 0)
       eb(0x8D)
       modrm_rbp(target, -(sret_off + sret_bytes - a))
       spill_x64_int(dr, target)
     } else if op == IR_MEM_BOUNDS {
+      let consumed = emit_indexed_i64(i, n, trap2)
+      if consumed != 0 { i = i + consumed continue }
       if emit_double_pair(i, n, trap2) != 0 { i = i + 7 continue }
       if aux == 0 {
         load_vr_to_gpr_copy(a, 0)
@@ -8324,14 +8366,14 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       emit_alu_rr(1, 0x01, 0, 1) // add rax, rcx
       let dr = get(VR_REG_BASE + dst)
       if ty == TY_F64 || ty == TY_F32 {
-        let target = if dr >= 0 { dr } else { 15 }
+        let target = result_reg(dr, 15)
         eb(if ty == TY_F64 { 0xF2 } else { 0xF3 })
         emit_rex(0, target, 0, 0)
         eb2(0x0F, 0x10)
         eb(shl(target & 7, 3))
         if dr < 0 && dr != -999999 { emit_store_rbp_xmm(xmm_fmt(ty), spill_disp(dr), target) }
       } else {
-        let target = if dr >= 0 { dr } else { 0 }
+        let target = result_reg(dr, 0)
         if aux == 0 {
           emit_rex(1, target, 0, 0)
           eb2(0x0F, 0xB6)
@@ -8999,7 +9041,7 @@ fn bind_parameter(pname: i64, pty: i64, first: i64) -> i64 {
     let mut fi = 0
     while fi < nf {
       let fty = struct_field_ty(sid, fi)
-      let fvr = get(LOC_BASE + (lbase + 1 + fi) * 8 + 3)
+      let fvr = local_vr(lbase + 1 + fi)
       put(PAR_VR_BASE + p_idx, fvr)
       put(PAR_TY_BASE + p_idx, fty)
       p_idx = p_idx + 1
@@ -9607,7 +9649,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
     } else if op == IR_CONST_F {
       let cls = a64_fp_cls(ty)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       a64_load_ro_fp(cls, target, c_ro(a))
       spill_arm64(dr, target, cls)
     } else if op == IR_MOV || op == IR_COPY_FROM_VR {
@@ -9623,7 +9665,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       let sf = if ty == TY_I32 { 0 } else { 1 }
       let chk_ov = (ty == TY_I32 || ty == TY_I64) && (aux == 0)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_gpr(a, 16)
       let rb = a64_load_gpr(b, 17)
       if op == IR_ADD {
@@ -9678,7 +9720,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       let sf = if ty == TY_I32 { 0 } else { 1 }
       let is_u = (ty == TY_U64 || ty == TY_HANDLE)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_gpr(a, 16)
       let rb = a64_load_gpr(b, 17)
       if aux == 0 {
@@ -9713,7 +9755,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
     } else if op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_SHL || op == IR_SHR {
       let sf = if ty == TY_I32 { 0 } else { 1 }
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_gpr(a, 16)
       let rb = a64_load_gpr(b, 17)
       let mut opc = 0x0A000000
@@ -9726,7 +9768,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
     } else if op == IR_NEG {
       let sf = if ty == TY_I32 { 0 } else { 1 }
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_gpr(a, 16)
       if ty == TY_I32 || ty == TY_I64 {
         e32(shl(sf, 31) | 0x6B0003E0 | shl(ra, 16) | target) // negs
@@ -9738,20 +9780,20 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
     } else if op == IR_BNOT {
       let sf = if ty == TY_I32 { 0 } else { 1 }
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_gpr(a, 16)
       e32(shl(sf, 31) | 0x2A2003E0 | shl(ra, 16) | target) // mvn
       spill_arm64(dr, target, 0)
     } else if op == IR_LNOT {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_gpr(a, 16)
       e32(0xD2400000 | shl(ra, 5) | target) // eor target, ra, #1 (imm12 N=1 immr=0 imms=0)
       spill_arm64(dr, target, 0)
     } else if op == IR_FADD || op == IR_FSUB || op == IR_FMUL || op == IR_FDIV {
       let cls = a64_fp_cls(ty)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_fp(a, cls, 16)
       let rb = a64_load_fp(b, cls, 17)
       if cls == 3 {
@@ -9773,7 +9815,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
     } else if op == IR_FSQRT || op == IR_FNEG {
       let cls = a64_fp_cls(ty)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_fp(a, cls, 16)
       if cls == 3 {
         let sz = if ty == TY_V2F64 { 1 } else { 0 }
@@ -9787,7 +9829,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
     } else if op == IR_VSPLAT {
       let cls = a64_fp_cls(ty)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let scls = if ty == TY_V2F64 { 1 } else { 2 }
       let ra = a64_load_fp(a, scls, 16)
       if ty == TY_V2F64 { e32(0x4E080400 | shl(ra, 5) | target) } // dup vd.2d, vn.d[0]
@@ -9795,7 +9837,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       spill_arm64(dr, target, cls)
     } else if op == IR_VMAKE2 {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_fp(a, 1, 16)
       let mut rb = a64_load_fp(b, 1, 17)
       if target == rb { a64_mov_fp(3, 17, rb) rb = 17 }
@@ -9804,19 +9846,19 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       spill_arm64(dr, target, 3)
     } else if op == IR_VEXT0 {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_fp(a, 3, 16)
       a64_mov_fp(1, target, ra)
       spill_arm64(dr, target, 1)
     } else if op == IR_VEXT1 {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_fp(a, 3, 16)
       e32(0x5E180400 | shl(ra, 5) | target) // mov dtarget, ra.d[1]
       spill_arm64(dr, target, 1)
     } else if op == IR_VPACK2_F32 {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_fp(a, 2, 16)
       let mut rb = a64_load_fp(b, 2, 17)
       if target == rb { a64_mov_fp(3, 17, rb) rb = 17 }
@@ -9825,7 +9867,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       spill_arm64(dr, target, 3)
     } else if op == IR_VMOVLH {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_fp(a, 3, 16)
       let mut rb = a64_load_fp(b, 3, 17)
       if target == rb { a64_mov_fp(3, 17, rb) rb = 17 }
@@ -9834,7 +9876,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       spill_arm64(dr, target, 3)
     } else if op == IR_VHSUM {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ra = a64_load_fp(a, 3, 16)
       if aux == TY_V2F64 {
         e32(0x7E70D800 | shl(ra, 5) | target) // faddp dtarget, ra.2d
@@ -9850,7 +9892,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       let cls = a64_fp_cls(ty)
       let ra = a64_load_gpr(a, 16)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       e32(shl(sf, 31) | 0x1E220000 | shl(tp, 22) | shl(ra, 5) | target)
       spill_arm64(dr, target, cls)
     } else if op == IR_F2I {
@@ -9858,38 +9900,38 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       let tp = if aux == TY_F32 { 0 } else { 1 }
       let ra = a64_load_fp(a, a64_fp_cls(aux), 16)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       e32(shl(sf, 31) | 0x1E380000 | shl(tp, 22) | shl(ra, 5) | target)
       spill_arm64(dr, target, 0)
     } else if op == IR_F32_TO_F64 {
       let ra = a64_load_fp(a, 2, 16)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       e32(0x1E22C000 | shl(ra, 5) | target)
       spill_arm64(dr, target, 1)
     } else if op == IR_F64_TO_F32 {
       let ra = a64_load_fp(a, 1, 16)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       e32(0x1E624000 | shl(ra, 5) | target)
       spill_arm64(dr, target, 2)
     } else if op == IR_IEXT {
       let ra = a64_load_gpr(a, 16)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       if aux == TY_BOOL { e32(0x53001C00 | shl(ra, 5) | target) } // uxtb
       else { e32(0x93407C00 | shl(ra, 5) | target) } // sxtw
       spill_arm64(dr, target, 0)
     } else if op == IR_ITRUNC {
       let ra = a64_load_gpr(a, 16)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       a64_mov_rr(0, target, ra)
       spill_arm64(dr, target, 0)
     } else if op >= IR_CMP_EQ && op <= IR_CMP_GE {
       let cond = a64_cmp_cond(op, ty, a, b)
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       e32(0x9A9F07E0 | shl(cond ^ 1, 12) | target) // cset xtarget, cond
       spill_arm64(dr, target, 0)
     } else if op == IR_CALL_ARG {
@@ -9988,7 +10030,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       }
     } else if op == IR_RO_ADDR {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let p_adrp = e32(0x90000000 | target)
       add_reloc(p_adrp, 1, a, a)
       let p_add = e32(0x91000000 | shl(target, 5) | target)
@@ -9996,13 +10038,13 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       spill_arm64(dr, target, 0)
     } else if op == IR_FN_ADDR {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let af = e32(0x10000000 | target)
       add_lea_fixup(af, a)
       spill_arm64(dr, target, 0)
     } else if op == IR_STACK_ADDR {
       let dr = get(VR_REG_BASE + dst)
-      let target = if dr >= 0 { dr } else { 16 }
+      let target = result_reg(dr, 16)
       let ad = sret_off + sret_bytes - a
       if ad < 4096 { e32(0xD10003A0 | shl(ad, 10) | target) } // sub target, x29, #ad
       else { a64_mov_imm64(17, ad, 0) e32(0xCB1103A0 | target) } // sub target, x29, x17
@@ -10024,11 +10066,11 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       let dr = get(VR_REG_BASE + dst)
       if ty == TY_F64 || ty == TY_F32 {
         let cls = a64_fp_cls(ty)
-        let target = if dr >= 0 { dr } else { 16 }
+        let target = result_reg(dr, 16)
         e32((if ty == TY_F64 { 0xFD400200 } else { 0xBD400200 }) | target)
         spill_arm64(dr, target, cls)
       } else {
-        let target = if dr >= 0 { dr } else { 16 }
+        let target = result_reg(dr, 16)
         if aux == 0 { e32(0x39400200 | target) } // ldrb
         else if ty == TY_I32 { e32(0xB9800200 | target) } // ldrsw
         else { e32(0xF9400200 | target) } // ldr x

@@ -57,6 +57,7 @@ def build(tmp, enabled):
                          "-Wl,-rpath," + str(PREFIX / "lib")]
             args += ["-DR6_OPENSSL", "-lssl", "-lcrypto"]
     subprocess.run(args, cwd=tmp, check=True, timeout=90)
+    subprocess.run([tmp / CLIENT, "dependency"], cwd=tmp, check=True, timeout=10)
 
 
 def issue(tmp, name, san):
@@ -127,13 +128,13 @@ def serve(listener, context, mode):
                 conn.unwrap().close()
 
 
-def case(tmp, cert, host, authority, mode):
+def case(tmp, cert, host, authority, mode, directory="empty"):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(tmp / (cert+".leaf.pem"), tmp / (cert+".leaf.key"))
     names = []
     context.set_servername_callback(lambda sock, name, ctx: names.append(name))
     env = dict(os.environ, SSL_CERT_FILE=str(tmp / (authority+".pem")),
-               SSL_CERT_DIR=str(tmp / "empty"))
+               SSL_CERT_DIR=str(tmp / directory))
     with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
         listener.settimeout(6)
         listener.bind(("127.0.0.1", 0))
@@ -144,7 +145,7 @@ def case(tmp, cert, host, authority, mode):
         task.result()
     expected = [None if host == "127.0.0.1" else "localhost"]
     assert names == ([] if mode == "stall" else expected)
-    print("PASS", cert, host, authority, mode)
+    print("PASS", cert, host, authority, directory, mode)
 
 
 with tempfile.TemporaryDirectory() as folder:
@@ -160,6 +161,18 @@ with tempfile.TemporaryDirectory() as folder:
     build(root, True)
     issue(root, "dns", "DNS:localhost")
     issue(root, "ip", "IP:127.0.0.1")
+    # Isolate explicit trust sources. No installed root can sign this leaf.
+    (root / "malformed.pem").write_bytes(b"not a certificate\n")
+    (root / "roots").mkdir()
+    subject = subprocess.check_output([OPENSSL, "x509", "-in", "ip.pem",
+                                       "-subject_hash", "-noout"], cwd=root,
+                                      timeout=10, text=True).strip()
+    if len(subject) != 8 or any(c not in "0123456789abcdef" for c in subject):
+        raise RuntimeError("unexpected OpenSSL subject hash")
+    (root / "roots" / (subject + ".0")).write_bytes((root / "ip.pem").read_bytes())
+    case(root, "ip", "127.0.0.1", "missing", "reject")
+    case(root, "ip", "127.0.0.1", "malformed", "reject")
+    case(root, "ip", "127.0.0.1", "missing", "accept", "roots")
     case(root, "dns", "localhost", "dns", "accept")
     case(root, "ip", "127.0.0.1", "ip", "accept")
     case(root, "ip", "localhost", "ip", "reject")

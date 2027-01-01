@@ -9,6 +9,43 @@ static void expect_bytes(uint64_t h, const char *bytes, size_t len) {
     r6_free(h);
 }
 
+/* Check the actual OS handle before the runtime closes it. */
+static void check_private_file(int fd) {
+#ifdef _WIN32
+    DWORD flags = 0;
+    assert(GetHandleInformation((HANDLE)_get_osfhandle(fd), &flags));
+    assert(!(flags & HANDLE_FLAG_INHERIT));
+#else
+    int flags = fcntl(fd, F_GETFD);
+    assert(flags >= 0 && (flags & FD_CLOEXEC));
+#endif
+}
+
+static void check_inheritance(uint64_t path) {
+    R6Path *p = r6_native_path(path);
+    assert(p);
+    for (int writing = 1; writing >= 0; --writing) {
+#ifdef _WIN32
+        FILE *fp = r6_open_whole(p, writing);
+        assert(fp);
+        check_private_file(_fileno(fp));
+        assert(!fclose(fp));
+#else
+        int fd = r6_open_whole(p, writing);
+        assert(fd >= 0);
+        check_private_file(fd);
+        assert(!close(fd));
+#endif
+    }
+    free(p);
+    uint64_t stream = r6_file_open(path, 0);
+    R6File *file = io_acquire(R6_FILE_KIND, stream);
+    assert(file);
+    check_private_file(file->fd);
+    io_release(stream);
+    assert(!r6_file_close(stream) && !r6_remove(path));
+}
+
 static r6_atomic_i64_t start_create;
 
 static int64_t try_create(int64_t path) {
@@ -89,6 +126,7 @@ int main(void) {
     assert(!r6_file_exists(dir));
     assert(!r6_mkdir(dir) && !r6_chdir(dir));
     check_create();
+    check_inheritance(src);
     expect_bytes(r6_dir_list(dot), "", 0);
     assert(!r6_file_open(src, 0) && !r6_file_open(src, 4));
     uint64_t out = r6_file_open(src, 1);

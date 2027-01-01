@@ -27,6 +27,8 @@ function generate() {
   run('cc',['-no-pie','cli.o',rt6Obj,'-Wl,-z,noexecstack','-o','runelle2'],env);
   const cli = path.join(tmp,'runelle2');
   const buildEnv = {...env,RUNELLE_RC6:rc6Exe,RUNELLE_CC:'/bin/false'};
+  const records = path.join(__dirname,'cdylib-records.cjs');
+  const schema = path.join(__dirname,'cdylib-records.json');
   const fixture = path.join(__dirname,'cdylib-case.runelle');
   const objects = {};
   let header;
@@ -39,6 +41,7 @@ function generate() {
     run(cli,args,buildEnv);
     assert(!fs.existsSync(dest),'staging must never claim a linked binary');
     const h = fs.readFileSync(path.join(dir,'sample.h'),'utf8');
+    run(process.execPath,[records,schema,path.join(dir,'sample.h'),path.join(dir,'records')],env);
     header ??= h;
     assert.equal(h,header);
     assert.match(h,/int32_t rn6_answer\(int64_t \*out\)/);
@@ -61,10 +64,13 @@ function verify() {
   const obj = lib+(platform === 'win32' ? '.obj' : '.o');
   for (const name of ['sample.h',lib+'.c',obj])
     fs.copyFileSync(path.join(root,target,name),path.join(tmp,name));
+  for (const name of ['rn6_records.h','rn6_records.c'])
+    fs.copyFileSync(path.join(root,target,'records',name),path.join(tmp,name));
   fs.copyFileSync(path.join(__dirname,'cdylib-call.c'),path.join(tmp,'call.c'));
   if (platform === 'win32') {
     const flags = ['/nologo','/std:c11','/O2','/W3','/MD'];
-    run('cl.exe',[...flags,'/LD',lib+'.c','/Fobridge.obj',obj,'/Fe'+lib,'/link','/INCREMENTAL:NO','/IMPLIB:sample.lib']);
+    run('cl.exe',[...flags,'/c','rn6_records.c']);
+    run('cl.exe',[...flags,'/LD',lib+'.c','/Fobridge.obj','rn6_records.obj',obj,'/Fe'+lib,'/link','/INCREMENTAL:NO','/IMPLIB:sample.lib']);
     run('cl.exe',[...flags,'call.c','sample.lib','/Fecall.exe']);
     const exports = run('dumpbin.exe',['/exports',lib]);
     assert.match(exports,/\brn6_answer\b/);
@@ -74,7 +80,7 @@ function verify() {
     const flags = ['-std=c11','-O2','-Wall','-Wextra','-Werror'];
     const link = apple ? ['-dynamiclib','-Wl,-install_name,@loader_path/'+lib] :
       ['-shared','-Wl,-z,defs,-z,noexecstack,-z,text,-z,relro,-z,now'];
-    run('cc',[...flags,'-fPIC',...link,lib+'.c',obj,'-o',lib]);
+    run('cc',[...flags,'-fPIC',...link,lib+'.c','rn6_records.c',obj,'-o',lib]);
     run('cc',[...flags,'call.c','./'+lib,'-pthread',...(apple?[]:['-ldl']),'-o','call']);
     const exports = run('nm',apple?['-gU',lib]:['-D','--defined-only',lib]);
     assert.match(exports,/\b_?rn6_answer\b/);

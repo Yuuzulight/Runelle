@@ -7,7 +7,10 @@ cd "$(dirname "$0")"
 case "$OUT" in /*) ;; *) exit 1;; esac
 mkdir -p "$OUT"
 "$RUNELLE_RC6" runelle2-registry.runelle -o "$OUT/registry.o"
-runtime=../../../bootstrap/linux/x64/stage6/runtime-stage6-vheap.c
+runtime=../../../runtime/runtime-stage6-vheap.c
+if [ ! -f "$runtime" ]; then
+  runtime=../../../bootstrap/linux/x64/stage6/runtime-stage6-vheap.c
+fi
 tls=-lcurl
 define=
 if [ -n "${RUNELLE_RUNTIME_SRC:-}" ]; then

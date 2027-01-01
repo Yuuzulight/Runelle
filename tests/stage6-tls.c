@@ -8,6 +8,17 @@ static int64_t cancel_read(int64_t flag) {
 }
 
 int64_t runelle_stage6_entry(void) {
+    if (r6_argc() == 2 && !strcmp(g_r6_argv[1], "dependency")) {
+#ifdef R6_OPENSSL
+        /* Check the library actually loaded, independently of the CLI. */
+        assert(OPENSSL_VERSION_MAJOR == 3 && OPENSSL_version_major() == 3);
+        printf("headers %s, linked %s\n", OPENSSL_VERSION_TEXT,
+               OpenSSL_version(OPENSSL_VERSION));
+#else
+        puts("TLS disabled");
+#endif
+        return 0;
+    }
     assert(r6_argc() == 4);
     const char *mode = g_r6_argv[3];
     uint64_t host = io_bytes(g_r6_argv[1], strlen(g_r6_argv[1]));

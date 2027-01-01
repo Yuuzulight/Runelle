@@ -1,5 +1,6 @@
 #pragma once
 // Optional adapter. No library calls are made in locked mode.
+#include "network-budget.hpp"
 #include <curl/curl.h>
 #include <strings.h>
 #include <algorithm>
@@ -58,7 +59,10 @@ inline std::string get(const std::string& url, size_t limit, bool test) {
     set(CURLOPT_SSL_VERIFYPEER, 1L);
     set(CURLOPT_SSL_VERIFYHOST, 2L);
     set(CURLOPT_CONNECTTIMEOUT, 5L);
-    set(CURLOPT_TIMEOUT, 20L);
+    const auto* version=curl_version_info(CURLVERSION_NOW);
+    check(version && (version->features & CURL_VERSION_ASYNCHDNS),"asynchronous DNS required");
+    set(CURLOPT_NOSIGNAL, 1L);
+    set(CURLOPT_TIMEOUT_MS, remaining_ms());
     set(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(limit));
     set(CURLOPT_WRITEFUNCTION, receive);
     set(CURLOPT_WRITEDATA, &out);
@@ -69,6 +73,7 @@ inline std::string get(const std::string& url, size_t limit, bool test) {
         curl_easy_getinfo(c.get(), CURLINFO_RESPONSE_CODE, &status) != CURLE_OK ||
         status != 200 || out.yanked)
         throw std::runtime_error("download rejected");
+    remaining_ms();
     return out.body;
 }
 } // namespace rn

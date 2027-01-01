@@ -1,7 +1,7 @@
 #pragma once
 // Stage-6 native TLS owns resolution, certificate/hostname verification,
 // transport and close. Here we only frame one bounded HTTP/1.1 GET per stream.
-#include "manifest.hpp"
+#include "network-budget.hpp"
 #include <cstdlib>
 #include <string_view>
 #include <chrono>
@@ -37,9 +37,14 @@ struct buffer {
 
 // Destroy the stream before ending the scope, including on parser errors.
 struct network_budget {
-    network_budget() { check(r6_net_begin(20000,0)==0,"download rejected"); }
+    bool active = true;
+    explicit network_budget(long ms) { check(r6_net_begin(ms,0)==0,"download rejected"); }
+    void finish() {
+        active=false;
+        check(r6_net_end()==0,"download rejected");
+    }
     network_budget(const network_budget&) = delete;
-    ~network_budget() { r6_net_end(); }
+    ~network_budget() { if (active) r6_net_end(); }
 };
 
 struct stream {
@@ -105,8 +110,9 @@ inline std::string get(const std::string& url,size_t limit,bool test) {
     const auto colon=authority.find(':');
     buffer host(authority.substr(0,colon));
     const auto port=colon==string::npos ? 443 : decimal(authority.substr(colon+1));
-    const auto end=clock::now()+std::chrono::seconds(20);
-    network_budget budget;
+    const auto ms=remaining_ms();
+    const auto end=clock::now()+std::chrono::milliseconds(ms);
+    network_budget budget(ms);
     stream tls(r6_tls_connect(host.handle,port));
     buffer request("GET "+url.substr(slash)+" HTTP/1.1\r\nHost: "+authority+
                    "\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n");
@@ -132,6 +138,8 @@ inline std::string get(const std::string& url,size_t limit,bool test) {
         check(data.size()-start<=length,error);
     }
     tls.close();
+    budget.finish();
+    remaining_ms();
     check(start && data.size()-start==length && clock::now()<end,error);
     return data.substr(start);
 }

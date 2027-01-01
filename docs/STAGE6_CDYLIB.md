@@ -96,3 +96,65 @@ on Linux x64. Transfer the directory to each corresponding host and run
 revision. Verification checks the host, links and loads a real library, inspects
 exports and runs threaded C calls including nested failures. Object generation
 alone does not establish that a target passed native verification.
+
+## Optional C records over scalar exports
+
+Use the build-time record adapter to offer a C function taking one named
+record by value and returning another in caller storage. Only scalar calls
+cross into generated Runelle code. The C compiler handles record layout
+and calling convention on each target. Use matching host ABI and default
+packing for both library and caller. Do not serialize record memory.
+
+Here is a complete Linux x64 example in a fresh trusted directory, with
+`repo` set to the absolute checkout and the matching native tools on PATH.
+
+```sh
+kit="$repo/tools/stage6"
+runelle2 build "$kit/cdylib-case.runelle" --emit-cdylib sample.so --stage-link
+node "$kit/cdylib-records.cjs" "$kit/cdylib-records.json" sample.h records
+cc -std=c11 -O2 -fPIC -shared -Wl,-z,defs,-z,noexecstack,-z,text,-z,relro,-z,now \
+  sample.so.c sample.so.o records/rn6_records.c -o sample.so
+cc -std=c11 -I. -Irecords "$kit/cdylib-call.c" ./sample.so -pthread -ldl -o call
+./call
+```
+
+Add the generated C source to the corresponding native link above for other
+targets. With MSVC, compile it separately using `cl /std:c11 /O2 /MD /c
+records/rn6_records.c` and add `rn6_records.obj` to the DLL link. Supply
+`rn6_records.h` to the consumer. Node is used during generation only.
+The adapter requires a new directory. Discard incomplete outputs after any
+failure and always use the original header, shim and object from one build.
+
+The schema is a JSON array of 1–32 entries. Each entry names a call, lists
+input fields in scalar argument order and maps each output field to one
+existing scalar export. For example,
+
+```json
+[["reading", [["value","i64"],["enabled","bool"]],
+             [["accepted","bool","accepted"],["score","i64","measure"]]]]
+```
+
+This generates `rnt6_reading_call(rnt6_reading_input in, rnt6_reading_output *out)`.
+Field names start with `v_` in C. Use unique lowercase ASCII names beginning
+with a letter, up to 40 letters, digits or underscores, without doubled or
+trailing underscores. Both lists require 1–8 fields. Each export must take
+the entire input tuple and return its declared scalar. The tool checks exact
+prototypes against the native CLI header. Keep inputs within 64 KiB of JSON
+and 1 MiB of header. The header cannot establish binary provenance or
+distinguish two arguments of the same type. Use trusted local artifacts.
+
+The five scalar types above are supported. Adapter `bool` uses `int32_t` with
+only 0 and 1 valid. The original scalar exports remain visible. Direct Bool
+and record exports through the compiler remain unsupported. Pointers, nested
+records, ownership transfer and user-provided C expressions are excluded.
+
+A null output or invalid input flag returns 2 before any projection. Output
+projections run once in schema order. The first scalar error is returned
+immediately. An invalid Bool result returns 2. The caller receives all fields
+only on success. This is a sequence of pure calls and does not provide a
+shared computation or a concurrency guarantee for shared output storage.
+
+Run `node --test tools/stage6/cdylib-records.test.cjs` for schema and signature
+rejections. The native ABI matrix commands above also build the example,
+check dynamically visible record calls and exercise success, invalid flags,
+mixed floating-point arguments and late overflow in threaded C callers.
