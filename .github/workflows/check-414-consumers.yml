@@ -1,0 +1,58 @@
+name: Verify 414 registry dependencies and MSVC calls
+on:
+  push:
+    branches: [codex-native/verify-414-consumers]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0ba518ca588d579c4d1b845339744aa7e6d035a6
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev pkg-config
+          pkg-config --print-errors --exists 'libcurl >= 7.85.0' 'libcrypto >= 3'
+      - run: |
+          set -eo pipefail
+          node tools/ci/package-stage6-release.js --target linux-x64 --version 2.0.0 --out "$RUNNER_TEMP/registry-seed"
+          export RUNELLE_RC6="$RUNNER_TEMP/registry-seed/bin/rc6"
+          export OUT="$RUNNER_TEMP/registry-native"
+          sh tools/stage6/registry/build.sh
+          export RUNELLE_REGISTRY_BIN="$OUT/runelle2-registry"
+          node --test --test-reporter=tap tests/stage6-local-index.test.js tests/stage6-signed-registry.test.js tools/stage6/cdylib-records.test.cjs | tee "$RUNNER_TEMP/414.tap"
+          grep -Fx "# skipped 0" "$RUNNER_TEMP/414.tap"
+      - run: node tools/stage6/cdylib-host.cjs generate artifacts/cdylib
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-414
+          path: artifacts/cdylib/win64-coff/
+          if-no-files-found: error
+          retention-days: 1
+  msvc:
+    needs: linux
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0ba518ca588d579c4d1b845339744aa7e6d035a6
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-414
+          path: artifacts/cdylib/win64-coff
+      - run: node tools/stage6/cdylib-host.cjs verify artifacts/cdylib win64-coff
