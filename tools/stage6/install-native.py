@@ -78,10 +78,14 @@ def build(work, target, cores):
     rt = 'runtime' + OBJ
     shutil.copyfile(ROOT / 'runtime/runtime-stage6-vheap.c', work / 'runtime.c')
     if WIN:
-        run('cl.exe', '/nologo', '/std:c11', '/O2', '/c', 'runtime.c', '/Fo' + rt)
+        run('cl.exe', '/nologo', '/std:c11', '/O2', '/Brepro', '/c', 'runtime.c', '/Fo' + rt)
     else:
         run('cc', '-std=c11', '-O2', '-c', 'runtime.c', '-o', rt)
     shutil.copyfile(work / rt, bin_dir / 'runtime-stage6-vheap.o')
+    if WIN:
+        shutil.copyfile(TOOLS / 'native/windows-tools.c', work / 'windows-tools.c')
+        rt = 'windows-tools.obj'
+        run('cl.exe', '/nologo', '/std:c11', '/O2', '/Brepro', '/c', 'windows-tools.c', '/Fo' + rt)
     for mod in ('lex', 'expr'):
         run(compiler, lib / (mod + '.runelle'), '--lib', '--target', target,
             '--emit-rmi', mod + '.rmi', '-o', mod + OBJ)
