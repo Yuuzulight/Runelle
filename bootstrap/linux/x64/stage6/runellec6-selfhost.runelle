@@ -7234,11 +7234,15 @@ fn regalloc_class(is_xmm: i64, pool_base: i64, pool_cnt: i64, call_cnt: i64) -> 
       p = p + 1
     }
     // At saturation, prefer a deeper loop read to a colder interval.
+    // Outside vector functions restrict transfers to scaled word loads.
+    // A register result can unlock indexed word addressing. Byte loads
+    // already allow indexed reads into scratch and keep the old policy.
     // Assign homes before emission. A victim needs a fresh whole-lifetime
     // slot: a free slot at st may have been occupied earlier in its life.
     if chosen < 0 && is_xmm == 0 && crosses == 0 && evicted < 4 &&
-       get(F_HAS_VEC) != 0 && debug_enabled() == 0 && get(D_NOOPT) == 0 &&
-       vr_read_used(vr) >= 2 {
+       debug_enabled() == 0 && get(D_NOOPT) == 0 &&
+       vr_read_used(vr) >= 2 &&
+       (get(F_HAS_VEC) != 0 || (st >= 0 && ir_op(st) == IR_MEM_LOAD && ir_aux(st) == 3 && ir_dst(st) == vr)) {
       let mut best = vr_read_used(vr)
       let mut victim = -1
       k = 0

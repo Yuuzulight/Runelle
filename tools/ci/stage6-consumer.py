@@ -223,8 +223,14 @@ def consume(target, archive, expected, sha):
         libs = run('readelf', '-d', program)
         check('libssl.so.3' in libs and 'libcurl' not in libs, 'unexpected registry transport')
         print(run('node', ROOT / 'tools/stage6/registry/fixture.cjs', program, '--runtime-tls'))
-    subprocess.run([sys.executable, '-I', ROOT / 'tests/native-target.py', root, '--with-cores'],
+    subprocess.run([sys.executable, '-I', ROOT / 'tests/native-target.py', root, '--with-cores',
+                    '--installed-tls'],
                    check=True, timeout=1120)
+    if target == 'linux-x64':
+        # Only Linux x64 has a signed registry installer. Exercise both explicit
+        # transports, then stop the fixture before building offline consumers.
+        subprocess.run(['node', ROOT / 'tests/stage6-installed-registry.cjs', root],
+                       check=True, timeout=360)
     print('PASS native consumer and fixed point', target, sha)
 
 
