@@ -7685,13 +7685,20 @@ fn emit_indexed_i64(i: i64, n: i64, trap: i64) -> i64 {
   // [base + index*8] has the same wrapping address as SHL followed
   // by ADD. R13 needs an explicit zero displacement. R12 as an
   // index is distinguished from the no-index code by REX.X.
+  emit_sib_transfer(base, idx, r, 3, if store { 0x89 } else { 0x8B })
+  return j - i + 1
+}
+
+// Scale zero selects MOVZX r64, byte. Other callers transfer a full qword.
+fn emit_sib_transfer(base: i64, idx: i64, r: i64, scale: i64, opcode: i64) -> i64 {
   let disp = (base & 7) == 5
   emit_rex(1, r, idx, base)
-  eb(if store { 0x89 } else { 0x8B })
+  if scale == 0 { eb(0x0F) }
+  eb(opcode)
   eb((if disp { 0x44 } else { 4 }) | shl(r & 7, 3))
-  eb(0xC0 | shl(idx & 7, 3) | (base & 7))
+  eb(shl(scale, 6) | shl(idx & 7, 3) | (base & 7))
   if disp { eb(0) }
-  return j - i + 1
+  return 0
 }
 
 fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
@@ -8486,6 +8493,18 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       mem_val_vr = a
       mem_val_ty = ty
     } else if op == IR_MEM_LOAD {
+      // Bounds and trap order stay in the preceding IR. The register
+      // allocator excludes RSP and reserves RAX/RCX for rematerialization.
+      if aux == 0 && ty == TY_I64 && get(G_TARGET) == 0 && get(D_DEBUG) == 0 && get(D_NOOPT) == 0 {
+        let base = load_vr_to_gpr(a, 0)
+        let idx = load_vr_to_gpr(b, 1)
+        let loc = get(VR_REG_BASE + dst)
+        let out = result_reg(loc, 0)
+        emit_sib_transfer(base, idx, out, 0, 0xB6)
+        spill_x64_int(loc, out)
+        i = i + 1
+        continue
+      }
       load_vr_to_gpr_copy(a, 0)
       load_vr_to_gpr_copy(b, 1)
       if aux > 0 { emit_shift_ri(1, 4, 1, aux) }
