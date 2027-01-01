@@ -1,3 +1,6 @@
+#if defined(_WIN32)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #define _DEFAULT_SOURCE
 
 #include <errno.h>
@@ -464,7 +467,9 @@ uint64_t r6_vheap_alloc_count(void) {
 static int write_all(int fd, const char *buf, size_t len) {
 #ifdef _WIN32
     (void)fd;
-    return fwrite(buf, 1U, len, stdout) == len ? 0 : -1;
+    if (fwrite(buf, 1U, len, stdout) != len) return -1;
+    fflush(stdout);
+    return 0;
 #else
     size_t off = 0U;
     while (off < len) {
@@ -802,7 +807,28 @@ uint64_t r6_svc_get(uint64_t slot_id) {
  * ============================================================================
  */
 
-#if !defined(_WIN32)
+#if !defined(R6_NO_MAIN)
+#if defined(_WIN32)
+extern int64_t runelle_stage6_entry(void);
+
+int main(int argc, char **argv) {
+    g_r6_argc = argc;
+    g_r6_argv = argv;
+    int64_t rc = runelle_stage6_entry();
+    fflush(stdout);
+    return (int)(rc & 0xFF);
+}
+#elif defined(__APPLE__)
+extern int64_t runelle_stage6_entry(void);
+
+int main(int argc, char **argv) {
+    g_r6_argc = argc;
+    g_r6_argv = argv;
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 3;
+    int64_t rc = runelle_stage6_entry();
+    return (int)(rc & 0xFF);
+}
+#else
 extern int64_t runelle_stage6_entry(void) __attribute__((weak));
 
 int main(int argc, char **argv) {
@@ -815,4 +841,5 @@ int main(int argc, char **argv) {
     }
     return 2;
 }
+#endif
 #endif
