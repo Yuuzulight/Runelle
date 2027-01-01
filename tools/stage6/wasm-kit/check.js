@@ -110,6 +110,7 @@ function check(rc) {
   const scalar = new WebAssembly.Module(compile('fn main()->i64{return 7}'));
   assert.deepEqual(WebAssembly.Module.imports(scalar), []);
   assert.deepEqual(WebAssembly.Module.exports(scalar), [{name:'main',kind:'function'}]);
+  require('./check-axpy')(rc);
 }
 module.exports = check;
 if (require.main === module) check(process.argv[2]);

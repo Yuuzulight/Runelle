@@ -332,6 +332,48 @@ fn main()->i64{return fib(10)}`;
       assert.equal(f.divide(1,3),1/3);
     });
 
+    await t.test('Explicit GPU widening, PTX narrowing and Vulkan early exits', () => {
+      const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
+      const compile=(target,input)=>spawnSync(rc6,['--target',target],{input,env:CLEAN_ENV,timeout:5000});
+      const mixed=path.join(kit,'mixed.runelle');
+      const ptx=mustRunRc6(rc6,['--target','ptx',mixed]).stdout;
+      assert.deepEqual(ptx,fs.readFileSync(path.join(kit,'mixed.ptx')));
+      assert.match(String(ptx),/mul\.rn\.f32[^]*cvt\.f64\.f32[^]*add\.rn\.f64[^]*sub\.rn\.f64/);
+      assert.doesNotMatch(String(ptx),/fma\.|mad\.|\.ftz/);
+      execFileSync(process.execPath,[path.join(kit,'prepare-mixed.js'),rc6],
+        {cwd:fs.mkdtempSync(path.join(tmp,'mixed-')),env:CLEAN_ENV});
+      const narrow='export fn cast(x:f64)->f32{return f32(x)}';
+      const p=compile('ptx',narrow);
+      assert.equal(p.status,0);
+      assert.match(String(p.stdout),/cvt\.rn\.f32\.f64/);
+      const bad=compile('spirv',narrow);
+      assert.equal(bad.status,2);
+      assert.equal(bad.stdout.length,0);
+      assert.match(String(bad.stderr),/spirv cannot narrow f64/);
+      for(const target of ['spirv','ptx']){
+        for(const input of ['export fn f(x:f32,y:f64)->f64{return x+y}',
+          'export fn f(x:f32)->f64{return x}']){
+          const r=compile(target,input);
+          assert.equal(r.status,2);
+          assert.equal(r.stdout.length,0);
+          assert.match(String(r.stderr),/GPU needs explicit float cast/);
+        }
+      }
+      const early=path.join(kit,'../spirv-kit/early.runelle');
+      const wasm=mustRunRc6(rc6,['--target','wasm32',early]).stdout;
+      const f=new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports.early;
+      assert.equal(f(5n,10n,3n,0n),15n);
+      assert.equal(f(7n,0n,0n,0n),7n);
+      assert.throws(()=>f(1n<<62n,2n,2n,1n),WebAssembly.RuntimeError);
+      for(const [file,digest] of [
+        [mixed,'d6767980cb2dd1c63490299e16bf0cfa085fb411b543db7ea1de6ff9fd500c88'],
+        [early,'cf6732272cdc0a5aa77fb0acda3db59eb653c6776c056404858fd6a2048db39f']
+      ]){
+        const b=mustRunRc6(rc6,['--target','spirv',file]).stdout;
+        assert.equal(require('node:crypto').createHash('sha256').update(b).digest('hex'),digest);
+      }
+    });
+
     await t.test('Direct Wasm memory, PTX floating fixtures and Vulkan flow', () => {
       require('../tools/stage6/wasm-kit/check.js')(rc6);
       const kit = path.join(REPO_ROOT,'tools/stage6/ptx-kit');

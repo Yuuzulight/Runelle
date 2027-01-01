@@ -803,6 +803,8 @@ fn diagnostic(pos: i64, reason: i64) -> i64 {
   else if reason == -5 { ob(8, 0x7461706d6f636e69) ob(8, 0x70797420656c6269) ob(2, 0x7365) } // "incompatible types"
   else if reason == -6 { ob(8, 0x6c626174756d6d69) ob(8, 0x6e69646e69622065) out_b(103) } // "immutable binding"
   else if reason == -7 { ob(8, 0x726120676e6f7277) ob(8, 0x6320746e656d7567) ob(4, 0x746e756f) } // "wrong argument count"
+  else if reason == -8 { ob(8, 0x6465656e20555047) ob(8, 0x63696c7078652073) ob(8, 0x74616f6c66207469) ob(5, 0x7473616320) } // "GPU needs explicit float cast"
+  else if reason == -9 { ob(8, 0x6163207672697073) ob(8, 0x72616e20746f6e6e) ob(7, 0x34366620776f72) } // "spirv cannot narrow f64"
   else if reason >= 32 && reason <= 126 { ob(8, 0x6465746365707865) ob(2, 0x2720) out_b(reason) out_b(39) } // "expected '"
   else { ob(8, 0x2064696c61766e69) ob(7, 0x6d6172676f7270) } // "invalid program"
   out_b(10)
@@ -4461,6 +4463,11 @@ fn parse_intrinsic_or_call(sym: i64) -> i64 {
       return 0
     }
     let d = coerce_vr(src_v, src_t, cast_ty)
+    // GPU profiles require source-written float conversions. Only these
+    // two conversions emit exactly one instruction with an unused aux.
+    if get(G_TARGET) >= 5 && src_t != cast_ty && ty_is_scalar_float(src_t) && ty_is_scalar_float(cast_ty) {
+      put(IR_BASE + get(F_IR_CNT) * 6 - 1, 1)
+    }
     scalar_result(cast_ty, d)
     return 0
   }
@@ -11874,6 +11881,14 @@ fn ptx_alu(op: i64, ty: i64, a: i64, b: i64) -> i64 {
     ptx_ascii(0x203436622e766f6d) ptx_ascii(0x0a3b6125202c7225)
     return 0
   }
+  if op == IR_F32_TO_F64 {
+    // cvt.u32.u64 %c, %a; cvt.f64.f32 %r, %c;
+    return ptx_chunks(0x2e3233752e747663, 0x202c632520343675, 0x2e7476630a3b6125, 0x203233662e343666, 0x0a3b6325202c7225, 0)
+  }
+  if op == IR_F64_TO_F32 {
+    // cvt.rn.f32.f64 %c, %a; cvt.u64.u32 %r, %c;
+    return ptx_chunks(0x662e6e722e747663, 0x25203436662e3233, 0x630a3b6125202c63, 0x752e3436752e7476, 0x25202c7225203233, 0x0a3b63)
+  }
   if op >= IR_FADD && op <= IR_FSQRT { return ptx_float(op, ty, b) }
   if op == IR_LNOT {
     // setp.eq.s64 %p, %a, 0;\nselp.b64 %r, 1, 0, %p;\n
@@ -11967,11 +11982,15 @@ fn ptx_fn(fid: i64) -> i64 {
   chk(argc >= 1 && argc <= 16 && get(fb + 7) == argc)
   let vc = get(F_VR_CNT)
   chk(vc > 0 && vc <= 4096)
+  let mut mixed = 0
   let mut i = 0
   while i < vc {
     let vt = get(VR_TY_BASE + i)
     // Shift counts are reinterpreted as u64 by parse_shift.
-    chk(vt == scalar || (!fp && (vt == TY_BOOL || vt == TY_U64)))
+    if fp {
+      chk(ty_is_scalar_float(vt))
+      if vt != scalar { mixed = 1 }
+    } else { chk(vt == TY_I64 || vt == TY_BOOL || vt == TY_U64) }
     i = i + 1
   }
   // .version 8.7\n.target sm_120\n.address_size 64\n.visible .entry runelle_map(.param .u64 inputs, .param .u64 outputs, .param .u32 rows)\n{\n
@@ -11985,7 +12004,7 @@ fn ptx_fn(fid: i64) -> i64 {
   ptx_chunks(0x36622e206765722e, 0x2c62252c61252034, 0x75252c74252c7225, 0x64252c637273252c, 0x2c776f72252c7473, 0x3b73757461747325)
   ptx_chunks(0x752e206765722e0a, 0x636f6c6225203233, 0x6874646977252c6b, 0x252c656e616c252c, 0x73252c746e756f63, 0x722e0a3b74666968)
   ptx_ascii(0x646572702e206765) ptx_ascii(0x0a3b71252c702520)
-  if scalar == TY_F32 {
+  if mixed || scalar == TY_F32 {
     // .reg .b32 %c,%d;\n
     ptx_three(0x33622e206765722e, 0x3b64252c63252032, 0x0a)
   }
@@ -12005,7 +12024,7 @@ fn ptx_fn(fid: i64) -> i64 {
   ptx_chunks(0x25203436752e6464, 0x736425202c747364, 0x6d0a3b7425202c74, 0x25203436752e766f, 0x202c737574617473, 0x0a3b30)
   i = 0
   while i < argc {
-    chk(get(PAR_TY_BASE + i) == scalar)
+    if !fp { chk(get(PAR_TY_BASE + i) == TY_I64) }
     // ld.global.b64
     ptx_ascii(0x61626f6c672e646c) ptx_ascii(0x203436622e6c) ptx_reg(get(PAR_VR_BASE + i))
     // , [%src+ ... ];\n
@@ -12022,7 +12041,13 @@ fn ptx_fn(fid: i64) -> i64 {
     i = i + 1
     if op == IR_NOP || op == IR_LOOP_BEGIN || op == IR_LOOP_END { continue }
     if fp {
-      chk(ty == scalar && (op == IR_CONST_F || op == IR_MOV || op == IR_RET || (op >= IR_FADD && op <= IR_FSQRT)))
+      // Both conversion opcodes require an explicit source cast.
+      if op == IR_F32_TO_F64 || op == IR_F64_TO_F32 {
+        if ir_aux(i - 1) != 1 { diagnostic(get(D_POS), -8) abort(2) }
+        mixed = 0
+      } else {
+        chk(op == IR_CONST_F || op == IR_MOV || op == IR_RET || (op >= IR_FADD && op <= IR_FSQRT))
+      }
     } else {
       chk(ty == TY_VOID || ty == TY_I64 || ty == TY_BOOL || (ty == TY_U64 && (op == IR_MOV || op == IR_CONST_I)))
     }
@@ -12060,6 +12085,7 @@ fn ptx_fn(fid: i64) -> i64 {
       ptx_ascii(0x203436622e766f6d) ptx_reg(d) ptx_ascii(0x0a3b7225202c)
     }
   }
+  chk(mixed == 0) // A mixed signature alone does not opt in.
   // mov.u64 %r, 0;\nbra STORE;\nFAULT2:\nmov.u64 %status, 2;\nmov.u64 %r, 0;\nbra STORE;\nFAULT3:\nmov.u64 %status, 3;\nmov.u64 %r, 0;\n
   ptx_chunks(0x203436752e766f6d, 0x620a3b30202c7225, 0x45524f5453206172, 0x32544c5541460a3b, 0x36752e766f6d0a3a, 0x7574617473252034)
   ptx_chunks(0x6f6d0a3b32202c73, 0x7225203436752e76, 0x6172620a3b30202c, 0x0a3b45524f545320, 0x0a3a33544c554146, 0x203436752e766f6d)
@@ -12078,7 +12104,8 @@ fn ptx_finish() -> i64 {
   return 0
 }
 
-// Vulkan 1.0, Shader + Int64. One homogeneous i64, f32 or f64 export.
+
+// Vulkan 1.0, Shader + Int64. One i64 or floating export with explicit f32 widening.
 // Set 0 SSBOs: binding 0 = rows of arguments, 1 = pairs (value, status).
 // Only the X dimension is active. Ignore incomplete/out-of-range rows.
 // Id 1=void, 2=bool, 3=u32, 4=i64, 5=vec3u, 6=input pointer,
@@ -12120,19 +12147,28 @@ fn spirv_un(op: i64, ty: i64, ptr: i64) -> i64 {
   spirv_3(op, ty, id, ptr)
   return id
 }
+// Id 29 is the return float type. Id 31 is f32 for widening kernels
+// and never aliases the integer-only loop budget in such a module.
+fn spirv_ft(t:i64) -> i64 { return if t == get(F_RET_TY) { 29 } else { 31 } }
 fn spirv_input(t: i64, id: i64) -> i64 {
   if t == TY_I64 { return id }
-  if t == TY_F32 { return spirv_un(124, 29, spirv_un(113, 3, id)) }
+  if t == TY_F32 { return spirv_un(124, spirv_ft(t), spirv_un(113, 3, id)) }
   return spirv_un(124, 29, id)
 }
 fn spirv_jump(label: i64) -> i64 { spirv_h(2, 249) return out_32(label) }
 fn spirv_label(label: i64) -> i64 { spirv_h(2, 248) return out_32(label) }
-fn spirv_value(v: i64) -> i64 {
-  chk(v >= 0 && v < get(F_VR_CNT) && get(VR_TY_BASE + v) == get(F_RET_TY))
+fn spirv_value(v: i64, ty: i64) -> i64 {
+  chk(v >= 0 && v < get(F_VR_CNT) && get(VR_TY_BASE + v) == ty)
   let id = get(VR_REG_BASE + v)
   if id < -1 { return spirv_un(61, 4, -id) }
   chk(id > 0)
   return id
+}
+fn spirv_store(x: i64, fault: i64, result: i64, status: i64) -> i64 {
+  let off = spirv_bin(132, 3, x, 34)
+  spirv_2(62, spirv_ptr(15, off), spirv_select(fault, 17, result))
+  spirv_2(62, spirv_ptr(15, spirv_bin(128, 3, off, 33)), spirv_select(fault, status, 17))
+  return 0
 }
 fn spirv_fn(fid: i64) -> i64 {
   let n = get(F_PARAM_CNT)
@@ -12153,19 +12189,27 @@ fn spirv_fn(fid: i64) -> i64 {
   spirv_h(5, 72) out_32(8) out_32(0) out_32(35) out_32(0)
   spirv_3(71, 14, 34, 0) spirv_3(71, 14, 33, 0) spirv_2(71, 14, 24)
   spirv_3(71, 15, 34, 0) spirv_3(71, 15, 33, 1)
+  let mut widen = 0
   if fp {
     // Reserve an id per IR instruction before emitting NoContraction.
     let mut j = 0
     while j < get(F_IR_CNT) {
       let op = ir_op(j)
       if op != IR_NOP {
-        chk(ir_ty(j) == t)
+        chk(ty_is_scalar_float(ir_ty(j)))
         if op >= IR_FADD && op <= IR_FMUL { spirv_2(71, 50 + j, 42) }
+        else if op == IR_F32_TO_F64 || op == IR_F64_TO_F32 {
+          if ir_aux(j) != 1 { diagnostic(get(D_POS), -8) abort(2) }
+          if op == IR_F64_TO_F32 { diagnostic(get(D_POS), -9) abort(2) }
+          chk(t == TY_F64)
+          widen = 1
+        }
         else { chk(op == IR_MOV || op == IR_RET || op == IR_CONST_F) }
       }
       j = j + 1
     }
     put(F_FRAME_SZ, 50 + j)
+    if widen != 0 { spirv_2(22, 31, 32) }
     spirv_2(22, 29, if t == TY_F32 { 32 } else { 64 })
   }
   spirv_h(2, 19) out_32(1) spirv_h(2, 20) out_32(2)
@@ -12236,9 +12280,10 @@ fn spirv_fn(fid: i64) -> i64 {
   let base = spirv_bin(132, 3, x, 32 + n)
   i = 0
   while i < n {
-    chk(get(PAR_TY_BASE + i) == t)
+    let param = get(PAR_TY_BASE + i)
+    chk(param == t || (widen != 0 && param == TY_F32))
     let p = spirv_ptr(14, spirv_bin(128, 3, base, 32 + i))
-    let id = spirv_input(t, spirv_un(61, 4, p))
+    let id = spirv_input(param, spirv_un(61, 4, p))
     put(VR_REG_BASE + get(PAR_VR_BASE + i), id)
     i = i + 1
   }
@@ -12255,9 +12300,21 @@ fn spirv_fn(fid: i64) -> i64 {
   let mut back = 0
   i = 0
   while i < get(F_IR_CNT) {
-    let op = ir_op(i)
+    let mut op = ir_op(i)
     if op != IR_NOP {
       chk(result == 0)
+      // Only an arm's terminal return may replace its outgoing edge.
+      // The surviving branch reloads the status saved before the split.
+      let returning = op == IR_RET && top > bottom
+      if returning {
+        chk(get(top + 2) == 0 && ir_ty(i) == TY_I64)
+        spirv_store(x, fault, spirv_value(ir_a(i), t), status)
+        spirv_h(1, 253)
+        i = i + 1
+        chk(i < get(F_IR_CNT))
+        op = ir_op(i)
+        chk(op == IR_LABEL || op == IR_JMP)
+      }
       if op == IR_LOOP_BEGIN || op == IR_BR_IF_NOT || op == IR_LABEL || op == IR_JMP {
         chk(flow != 0)
         if op == IR_BR_IF_NOT {
@@ -12301,7 +12358,7 @@ fn spirv_fn(fid: i64) -> i64 {
           }
         } else {
           chk(header == 0)
-          spirv_2(62, 30, spirv_select(fault, status, 17))
+          if !returning { spirv_2(62, 30, spirv_select(fault, status, 17)) }
           if op == IR_LOOP_BEGIN {
             i = i + 1
             chk(i < get(F_IR_CNT) && ir_op(i) == IR_LABEL)
@@ -12314,7 +12371,7 @@ fn spirv_fn(fid: i64) -> i64 {
             let merge = get(top + 1)
             if op == IR_LABEL {
               chk(get(top) == i && get(top + 2) == 0)
-              spirv_jump(merge)
+              if !returning { spirv_jump(merge) }
               spirv_label(merge)
               top = top - 5
             } else {
@@ -12332,7 +12389,7 @@ fn spirv_fn(fid: i64) -> i64 {
                 i = i + 1
               } else {
                 chk(target > i && target < get(F_IR_CNT))
-                spirv_jump(merge)
+                if !returning { spirv_jump(merge) }
                 spirv_label(other)
                 put(top, target)
               }
@@ -12360,26 +12417,27 @@ fn spirv_fn(fid: i64) -> i64 {
         i = i + 3
         continue
       }
-      chk(ir_ty(i) == t)
+      let ty = ir_ty(i)
+      chk(ty == t || (widen != 0 && ty == TY_F32))
       let dst = ir_dst(i)
       if op <= IR_CONST_F {
-        put(VR_REG_BASE + dst, spirv_input(t, get(IR_TMP_BASE + i)))
+        put(VR_REG_BASE + dst, spirv_input(ty, get(IR_TMP_BASE + i)))
       } else if op == IR_RET {
-        result = spirv_value(ir_a(i))
+        result = spirv_value(ir_a(i), t)
       } else {
         chk(dst >= 0 && dst < get(F_VR_CNT))
-        let a = spirv_value(ir_a(i))
+        let a = spirv_value(ir_a(i), if op == IR_F32_TO_F64 { TY_F32 } else { ty })
         let mut r = a
-        if op == IR_NEG {
+        if op == IR_F32_TO_F64 { r = spirv_un(115, 29, a) } else if op == IR_NEG {
           fault = spirv_bin(166, 2, fault, spirv_bin(170, 2, a, 20))
           r = spirv_bin(130, 4, 17, a)
         } else if op == IR_BNOT {
           r = spirv_bin(198, 4, a, 21)
         } else if op != IR_MOV {
-          let b = spirv_value(ir_b(i))
+          let b = spirv_value(ir_b(i), ty)
           if fp {
             r = 50 + i
-            spirv_h(5, 129 + 2 * (op - IR_FADD)) out_32(29) out_32(r) out_32(a) out_32(b)
+            spirv_h(5, 129 + 2 * (op - IR_FADD)) out_32(spirv_ft(ty)) out_32(r) out_32(a) out_32(b)
           } else if op >= IR_CMP_EQ && op <= IR_CMP_GE {
             let cmp = if op == IR_CMP_EQ { 170 } else if op == IR_CMP_NE { 171 }
               else if op == IR_CMP_LT { 177 } else if op == IR_CMP_LE { 179 }
@@ -12420,9 +12478,7 @@ fn spirv_fn(fid: i64) -> i64 {
   chk(result != 0 && top == bottom && header == 0)
   if t == TY_F32 { result = spirv_bin(80, 30, spirv_un(124, 3, result), 32) }
   if fp { result = spirv_un(124, 4, result) }
-  let off = spirv_bin(132, 3, x, 34)
-  spirv_2(62, spirv_ptr(15, off), spirv_select(fault, 17, result))
-  spirv_2(62, spirv_ptr(15, spirv_bin(128, 3, off, 33)), spirv_select(fault, status, 17))
+  spirv_store(x, fault, result, status)
   spirv_jump(27)
   spirv_label(27)
   spirv_h(1, 253) spirv_h(1, 56)
