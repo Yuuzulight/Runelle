@@ -1767,7 +1767,7 @@ fn struct_to_clos_sig(sid: i64) -> i64 {
 }
 
 fn intern_fnsig(is_clos: i64, rty: i64, pcnt: i64, args_off: i64) -> i64 {
-  chk(pcnt <= 8)
+  chk(pcnt <= 8 && (is_clos == 0 || pcnt <= 7))
   let cnt = get(G_FNSIG_CNT)
   let mut i = 0
   while i < cnt {
@@ -1802,6 +1802,7 @@ fn intern_fnsig(is_clos: i64, rty: i64, pcnt: i64, args_off: i64) -> i64 {
     chk(csid < 128)
     put(G_STRUCT_CNT, csid + 1)
     let fstart = get(G_SFIELD_CNT)
+    chk(fstart + 2 <= 1024)
     let sname = mangle_clos_ty_sym(cnt)
     put(STRUCT_BASE + csid * 4, sname)
     put(STRUCT_BASE + csid * 4 + 1, fstart)
@@ -3414,8 +3415,8 @@ fn sym_eq_1(sym: i64) -> i64 {
 
 fn parse_closure_literal() -> i64 {
   let save_ty = get(G_TY_STK_SP)
-  chk(save_ty + 8 <= 512)
-  put(G_TY_STK_SP, save_ty + 8)
+  chk(save_ty + 16 <= 512)
+  put(G_TY_STK_SP, save_ty + 16)
   let mut pp = get(G_POS)
   while pp > 0 && src_at(pp - 1) != 124 { pp = pp - 1 }
   pp = pp - 1
@@ -3428,9 +3429,17 @@ fn parse_closure_literal() -> i64 {
     expect_ch(124) // '|'
     while get(G_TOK) != 124 {
       chk(pc < 7)
-      let _pn = expect_ident()
+      let pn = expect_ident()
+      let mut k = 0
+      while k < pc {
+        chk(get(TY_ARG_STK_BASE + save_ty + 8 + k) != pn)
+        k = k + 1
+      }
+      put(TY_ARG_STK_BASE + save_ty + 8 + pc, pn)
       expect_ch(58)
-      put(TY_ARG_STK_BASE + save_ty + pc, parse_type_expr())
+      let pt = parse_type_expr()
+      chk(ty_is_struct(pt) == 0)
+      put(TY_ARG_STK_BASE + save_ty + pc, pt)
       pc = pc + 1
       if get(G_TOK) == 44 { next_tok() }
     }
@@ -3474,7 +3483,7 @@ fn parse_closure_literal() -> i64 {
       let isym = intern_bytes_from_src(st, p - st)
       if kw_from_sym(isym) == 0 {
         let lid = loc_find(isym)
-        if lid >= 0 && get(LOC_BASE + lid * 8 + 4) == 0 {
+        if lid >= 0 {
           // Ensure not already captured and not a parameter of this closure
           let mut dup = 0
           let mut ck = 0
@@ -3482,28 +3491,20 @@ fn parse_closure_literal() -> i64 {
             if get(cb + 4 + ck) == isym { dup = 1 }
             ck = ck + 1
           }
-          // Skip if shadowed by closure param
-          if dup == 0 {
-            let sp = get(G_POS) let st2 = get(G_TOK) let sv2 = get(G_TOK_VAL)
-            put(G_POS, param_pos) next_tok()
-            if get(G_TOK) == 124 {
-              next_tok()
-              while get(G_TOK) != 124 {
-                if get(G_TOK) == TK_IDENT && get(G_TOK_VAL) == isym { dup = 1 }
-                expect_ident() expect_ch(58)
-                let mut td = 0
-                while get(G_TOK) != 44 && get(G_TOK) != 124 {
-                  if get(G_TOK) == 40 || get(G_TOK) == 60 { td = td + 1 }
-                  else if get(G_TOK) == 41 || get(G_TOK) == 62 { td = td - 1 }
-                  if td == 0 && (get(G_TOK) == 44 || get(G_TOK) == 124) { break }
-                  next_tok()
-                }
-                if get(G_TOK) == 44 { next_tok() }
-              }
-            }
-            put(G_POS, sp) put(G_TOK, st2) put(G_TOK_VAL, sv2)
+          // Parameter names shadow enclosing locals. A field name is
+          // not a reference to a same-named local.
+          let mut k = 0
+          while k < pc {
+            if get(TY_ARG_STK_BASE + save_ty + 8 + k) == isym { dup = 1 }
+            k = k + 1
           }
-          if dup == 0 && ncaps < 6 {
+          let mut prev = st
+          while prev > 0 && src_at(prev - 1) <= 32 { prev = prev - 1 }
+          if prev > 0 && src_at(prev - 1) == 46 { dup = 1 }
+          if dup == 0 {
+            chk(ncaps < 6)
+            let lb = LOC_BASE + lid * 8
+            chk(get(lb + 4) == 0 && ty_is_vec(get(lb + 1)) == 0)
             put(cb + 4 + ncaps, isym)
             put(cb + 10 + ncaps, get(LOC_BASE + lid * 8 + 1))
             ncaps = ncaps + 1
@@ -3572,7 +3573,12 @@ fn parse_closure_literal() -> i64 {
   let clos_ty = intern_fnsig(1, rty, pc, save_ty)
   let clos_sid = clos_ty - TY_STRUCT_BASE
   put(G_TY_STK_SP, save_ty)
-  // Load closure code pointer & build canonical 2-field struct (__fp, __env)
+  skip_balanced_braces()
+  return make_bound_pair(clos_sid, cfid, env_vr)
+}
+
+// Both a literal and a bound method own their inline environment word.
+fn make_bound_pair(clos_sid: i64, cfid: i64, env_vr: i64) -> i64 {
   let fp_vr = vr_new(TY_U64, 0)
   ir_emit(IR_FN_ADDR, TY_U64, fp_vr, cfid, 0, 0)
   let lbase = loc_add_struct(0, clos_sid, 0)
@@ -3580,11 +3586,58 @@ fn parse_closure_literal() -> i64 {
   let d1 = get(LOC_BASE + (lbase + 2) * 8 + 3)
   ir_emit(IR_MOV, TY_U64, d0, fp_vr, 0, 0)
   ir_emit(IR_MOV, TY_I64, d1, env_vr, 0, 0)
-  skip_balanced_braces()
-  put(E_TY, clos_ty)
+  put(E_TY, TY_STRUCT_BASE + clos_sid)
   put(E_VR0, d0)
   put(E_LOC, lbase)
   return 0
+}
+
+// Trait::method.bound(receiver) erases one concrete receiver by value.
+// A single i64 SROA field occupies exactly the hidden Fn environment
+// argument. No adapter, heap handle, or user-provided code address.
+fn parse_bound_method(tid: i64, msym: i64) -> i64 {
+  expect_ch(46)
+  chk(sym_eq_5(expect_ident(), 98, 111, 117, 110, 100) != 0)
+  expect_ch(40)
+  parse_expr()
+  expect_ch(41)
+  let ty = get(E_TY)
+  chk(ty_is_struct(ty) != 0 && get(E_LOC) >= 0)
+  let sid = ty - TY_STRUCT_BASE
+  chk(struct_field_cnt(sid) == 1 && struct_field_ty(sid, 0) == TY_I64)
+  chk(get(SFIELD_BASE + get(STRUCT_BASE + sid * 4 + 1) * 4 + 2) == 0)
+  let env = get(E_VR0)
+  let tb = TRAIT_BASE + tid * 4
+  let mut mb = -1
+  let mut i = 0
+  while i < get(tb + 2) {
+    let m = TRAITM_BASE + (get(tb + 1) + i) * 8
+    if get(m + 1) == msym { chk(mb < 0) mb = m }
+    i = i + 1
+  }
+  chk(mb >= 0)
+  let pc = get(mb + 4)
+  chk(pc >= 1 && pc <= 4 && get(mb + 2) == TY_I64)
+  let params = TRAIT_PARAM_BASE + get(mb + 3)
+  chk(get(params) == -1 && get(mb + 5) != 0)
+  let fid = find_trait_impl(tid, ty, msym)
+  chk(fid >= 0)
+  let fb = FN_BASE + fid * 16
+  chk(get(fb + 5) == TY_I64 && get(fb + 7) == pc)
+  let inst = FN_INST_BASE + fid * 8
+  chk(get(inst) == 0 && get(inst + 1) == 1 && get(inst + 7) == ty)
+  chk(get(fb + 1) != 0 && get(fb + 2) == 0 && get(fb + 4) == 0)
+  let save = get(G_TY_STK_SP)
+  chk(save + pc - 1 <= 512)
+  i = 1
+  while i < pc {
+    chk(get(params + i) == TY_I64)
+    put(TY_ARG_STK_BASE + save + i - 1, TY_I64)
+    i = i + 1
+  }
+  let ct = intern_fnsig(1, TY_I64, pc - 1, save)
+  put(fb + 15, 1)
+  return make_bound_pair(ct - TY_STRUCT_BASE, fid, env)
 }
 
 fn parse_ptr_intrinsic(sym: i64) -> i64 {
@@ -4065,6 +4118,7 @@ fn parse_primary() -> i64 {
       let trid = find_trait(sym)
       let msym = expect_ident()
       if trid >= 0 {
+        if get(G_TOK) == 46 { return parse_bound_method(trid, msym) }
         let ifid = find_trait_impl(trid, -1, msym)
         chk(ifid >= 0)
         return emit_call_by_fid(ifid, 0, 0, 0, -1)
@@ -7364,6 +7418,7 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
   next_tok() // consume trait
   let tsym = expect_ident()
   expect_ch(123)
+  chk(find_trait(tsym) < 0)
   let tid = get(G_TRAIT_CNT)
   chk(tid < 128)
   put(G_TRAIT_CNT, tid + 1)
@@ -7377,8 +7432,10 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
     expect_ch(40)
     let pstart = get(G_TRAIT_PCNT)
     let mut pc = 0
+    let mut has_self = 0
     while get(G_TOK) != 41 {
       let pname = expect_ident()
+      if pc == 0 { has_self = sym_eq_4(pname, 115, 101, 108, 102) }
       let mut pty = -1
       if get(G_TOK) == 58 {
         next_tok()
@@ -7386,6 +7443,7 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
       } else {
         chk(sym_eq_4(pname, 115, 101, 108, 102) != 0)
       }
+      chk(pstart + pc < 512)
       put(TRAIT_PARAM_BASE + pstart + pc, pty)
       pc = pc + 1
       if get(G_TOK) == 44 { next_tok() }
@@ -7394,8 +7452,9 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
     put(G_TRAIT_PCNT, pstart + pc)
     let mut rty = TY_VOID
     if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
+    chk(mst + nm < 1024)
     let mb = TRAITM_BASE + (mst + nm) * 8
-    put(mb, tid) put(mb + 1, msym) put(mb + 2, rty) put(mb + 3, pstart) put(mb + 4, pc)
+    put(mb, tid) put(mb + 1, msym) put(mb + 2, rty) put(mb + 3, pstart) put(mb + 4, pc) put(mb + 5, has_self)
     nm = nm + 1
     if get(G_TOK) == 44 || get(G_TOK) == 59 { next_tok() }
   }
@@ -7426,12 +7485,16 @@ fn parse_impl_body(first_sym: i64) -> i64 {
     next_tok()
     let msym = expect_ident()
     let mang = mangle_method_sym(target_ty, msym)
+    // Method symbols use the concrete type and method name. A second
+    // declaration would overwrite the implementation for existing callers.
+    chk(find_fn(mang) < 0)
     let fid = fn_alloc(mang)
     let lpar = find_src_lparen_before()
     put(FN_BODY_OFF_BASE + fid, lpar)
     put(FN_INST_BASE + fid * 8 + 7, target_ty)
     let fp_start = get(38)
     let mut fp_cnt = 0
+    let mut bound_ok = 1
     expect_ch(40)
     while get(G_TOK) != 41 {
       let pn = expect_ident()
@@ -7439,22 +7502,29 @@ fn parse_impl_body(first_sym: i64) -> i64 {
       if get(G_TOK) == 58 { next_tok() pty = parse_type_expr() }
       else { chk(sym_eq_4(pn, 115, 101, 108, 102) != 0) }
       chk(nested_type(pty) == 0)
+      // Record the source signature before flattening can erase it.
+      if fp_cnt == 0 {
+        if sym_eq_4(pn, 115, 101, 108, 102) == 0 || pty != target_ty { bound_ok = 0 }
+      } else if pty != TY_I64 { bound_ok = 0 }
       if ty_is_struct(pty) != 0 {
         let sid = pty - TY_STRUCT_BASE
         let nf = struct_field_cnt(sid)
         let mut fi = 0
         while fi < nf {
+          chk(fp_start + fp_cnt < 65536)
           put(FN_FPARAM_BASE + fp_start + fp_cnt, struct_field_ty(sid, fi))
           fp_cnt = fp_cnt + 1
           fi = fi + 1
         }
       } else {
+        chk(fp_start + fp_cnt < 65536)
         put(FN_FPARAM_BASE + fp_start + fp_cnt, pty)
         fp_cnt = fp_cnt + 1
       }
       if get(G_TOK) == 44 { next_tok() }
     }
     expect_ch(41)
+    put(FN_INST_BASE + fid * 8 + 1, bound_ok)
     put(38, fp_start + fp_cnt)
     let mut rty = TY_VOID
     if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
@@ -7505,6 +7575,7 @@ fn parse_fn_decl(is_exp: i64) -> i64 {
     return 0
   }
   let fid = fn_alloc(fsym)
+  chk(get(FN_INST_BASE + fid * 8 + 7) == 0)
   let lpar = find_src_lparen_before()
   put(FN_BODY_OFF_BASE + fid, lpar)
   let fp_start = get(38)
