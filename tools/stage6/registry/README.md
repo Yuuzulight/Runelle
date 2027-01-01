@@ -49,3 +49,37 @@ The decoder accepts only the compact field order produced by tools/registry/regi
 ## Integration boundary
 
 The optional adapter needs a bounded GET with authenticated TLS, response status and yank header, and owned private directories with exclusive no-follow writes, locking, sync and atomic rename. The current r6 runtime is used only for existing argument and handle APIs. Runtime-owner review, a production signed-index service, non-Linux qualification, release packaging and ecosystem integration remain open. Successful local fixtures do not establish those capabilities.
+
+## Runtime TLS integration with #385
+
+To exercise the shared runtime instead of the standalone libcurl adapter, use a
+trusted clean checkout of #385 at `4917a9f1175e60b94cc61870ef0cc9789582aa89`.
+No runtime file is vendored. From this branch's root run
+
+```sh
+export RUNELLE_RUNTIME_SRC=/absolute/path/to/385/bootstrap/linux/x64/stage6/runtime-stage6-vheap.c
+node --test tests/stage6-signed-registry.test.js
+```
+
+The same variable selects the adapter in build.sh. The test verifies that
+libssl.so.3 is present and libcurl is absent, then exercises the Stage-6
+executable over HTTPS only. It uses a temporary IP-SAN certificate as an
+explicit SSL_CERT_FILE root for loopback children. The untrusted-root case
+omits it. A production process must have a trusted host environment including
+the OpenSSL default verification paths.
+
+In this variant r6_tls_connect owns DNS, connect, chain and hostname
+validation. Each bounded GET sends one request on a fresh stream and reads
+through authenticated EOF. Only HTTP/1.1 status 200 with one positive
+Content-Length and no transfer or content encoding is accepted. Header bytes
+are limited to 32 KiB, lines to 8 KiB. The 20-second elapsed time check is
+between blocking calls. DNS, connect and a slow individual call may outlast
+it. This is not a hard timeout. No plaintext retry or TLS implementation is
+added. Byte handles are freed separately from closing TLS resource handles.
+
+The fixture tests the full signed-index extension using ephemeral publishers.
+The deployed registry still needs to supply that extension. The native file
+ABI in #385 follows host symlinks and lacks exclusive no-follow creation and
+directory locking. Keep the Linux private-store adapter until those guarantees
+are available. Runtime CI, other targets and production deployment remain
+separate qualification steps.

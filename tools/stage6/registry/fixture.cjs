@@ -19,9 +19,10 @@ const pem = k => k.publicKey.export({type:'spki',format:'pem'});
 const sign = (data,k=publisher) => crypto.sign(null,data,k.privateKey).toString('hex');
 const artifacts = new Map();
 const requests = [];
-let snapshot, redirect=false, yanked=false, origin;
+let rawResponse, snapshot, redirect=false, yanked=false, origin;
 function respond(req,res) {
   requests.push(req.url);
+  if (rawResponse) return req.socket.end(rawResponse);
   if (redirect) return res.writeHead(302,{Location:'/redirected'}).end();
   if (req.url==='/v1/packages/math_lib/signed-index') return res.end(snapshot);
   const data = artifacts.get(req.url);
@@ -29,7 +30,8 @@ function respond(req,res) {
   res.setHeader('X-Runelle-Yanked',String(yanked));
   res.end(data);
 }
-const server = http.createServer(respond);
+const runtime = process.argv[3]==='--runtime-tls';
+let server, fixtureCA;
 const archive = v => '/v1/packages/math_lib/'+v+'/archive';
 function bundle(version, value=42) {
   const dir = fs.mkdtempSync(path.join(home,'bundle-'));
@@ -53,7 +55,7 @@ async function cli(error, {mode='update',range='^1.0.0',pub=key,base=origin,flag
   const before = fs.existsSync(lock) ? fs.readFileSync(lock) : null;
   const count = requests.length;
   let result;
-  try { result=await exec(binary,args,{timeout:10000,env:{LC_ALL:'C',PATH:'/nonexistent',RUNELLE_TEST_CA:ca}}); }
+  try { result=await exec(binary,args,{timeout:10000,env:{LC_ALL:'C',PATH:'/nonexistent',RUNELLE_TEST_CA:ca,SSL_CERT_FILE:runtime && flag ? (base===origin ? fixtureCA : ca) : undefined}}); }
   catch (e) {
     if (!error) throw e;
     assert.equal(e.code,1,e.message);
@@ -70,11 +72,18 @@ async function cli(error, {mode='update',range='^1.0.0',pub=key,base=origin,flag
 async function main() {
   fs.mkdirSync(store,{mode:0o700});
   fs.writeFileSync(key,pem(publisher),{mode:0o600});
+  const ca = path.join(home,'server.pem');
+  const secret = path.join(home,'server.key');
+  await exec('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',secret,'-out',ca]);
+  fixtureCA=ca;
+  server = runtime ? require('node:https').createServer({cert:fs.readFileSync(ca),key:fs.readFileSync(secret)},respond)
+                   : http.createServer(respond);
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  origin = 'http://127.0.0.1:'+server.address().port;
+  origin = (runtime?'https':'http')+'://127.0.0.1:'+server.address().port;
   const a=row('1.0.0'), b=row('1.9.0'), pre=row('1.10.0-rc.1'), major=row('2.0.0');
   snapshot=index(2,[a,b,pre,major]);
-  await cli(/origin/,{flag:false});
+  await cli(/origin/,{flag:false,base:'http://127.0.0.1:1'});
   await cli(/origin/,{base:'http://localhost:1234'});
   await cli(/decimal/,{base:origin+'@example.invalid'});
   await cli(/invalid request/,{name:'../escape'});
@@ -84,6 +93,19 @@ async function main() {
   await cli(/download rejected/);
   redirect=false;
   assert.deepEqual(requests,['/v1/packages/math_lib/signed-index']);
+  if (runtime) {
+    // A valid signature must never excuse ambiguous HTTP framing.
+    const length='Content-Length: '+snapshot.length;
+    for (const fields of [
+      [length,length], [length,'Transfer-Encoding: chunked'], ['Content-Length: 10000000'],
+      ['Content-Length: '+(snapshot.length+1)], ['Content-Length: '+(snapshot.length-1)],
+      [length,'Content-Encoding: gzip'], [length,'X-Long: '+'a'.repeat(9000)]
+    ]) {
+      rawResponse=Buffer.concat([Buffer.from(['HTTP/1.1 200 OK',...fields,'',''].join('\r\n')),snapshot]);
+      await cli(/download rejected/);
+    }
+    rawResponse=null;
+  }
   const location=await cli();
   assert.deepEqual(requests.slice(-2),['/v1/packages/math_lib/signed-index',archive('1.9.0')]);
   const entry=path.join(location,'src/lib.runelle');
@@ -165,22 +187,18 @@ async function main() {
   // The production path must ignore test roots. No requests leave literal loopback.
   const tlsStore = path.join(home,'tls-store');
   fs.mkdirSync(tlsStore,{mode:0o700});
-  const ca = path.join(home,'server.pem');
-  const secret = path.join(home,'server.key');
-  await exec('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
-    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',secret,'-out',ca]);
   const tls = require('node:https').createServer({cert:fs.readFileSync(ca),key:fs.readFileSync(secret)},respond);
   await new Promise(resolve=>tls.listen(0,'127.0.0.1',resolve));
   try {
     const base='https://127.0.0.1:'+tls.address().port;
     snapshot=index(3,[row('1.10.0',original)]);
     await cli(/download rejected/,{root:tlsStore,base,ca,flag:false});
-    await cli(/requires RUNELLE_TEST_CA/,{root:tlsStore,base});
+    await cli(/requires (RUNELLE_TEST_CA|SSL_CERT_FILE)/,{root:tlsStore,base});
     assert.equal(await cli(null,{root:tlsStore,base,ca}),path.join(tlsStore,'math_lib',sha256Hex(original),'src'));
   } finally { tls.close(); }
   console.log('Passed '+checks+' native registry checks');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{
-  server.close();
+  server?.close();
   fs.rmSync(home,{recursive:true,force:true});
 });
