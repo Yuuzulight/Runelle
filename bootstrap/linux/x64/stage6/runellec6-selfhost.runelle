@@ -3,6 +3,7 @@
 // pure Stage-6 runtime handles and dynamic generational state root All state lives in the 64-bit generational vheap.
 program
 
+extern fn r6_eprint_str(h: Handle) -> i64
 extern fn r6_alloc(bytes: u64) -> Handle
 extern fn r6_realloc(h: Handle, bytes: u64) -> Handle
 extern fn r6_free(h: Handle) -> i64
@@ -420,6 +421,301 @@ const MAX_CONST: i64 = 16384
 // 2. Core Helpers & Dynamic Byte Buffers
 // ============================================================================
 
+const D_STMT: i64 = 1990006
+const D_LINES: i64 = 1990007
+const D_COUNT: i64 = 1990008
+const D_IR: i64 = 1952000       // MAX_IR original source byte positions
+const D_TMP: i64 = 1970000      // parallel region rewrite buffer
+const D_LINE: i64 = 2010000     // 200000 line starts
+const D_ROW: i64 = 2210000      // 131072 * (pc, line, column, fid)
+const D_DIE: i64 = 1943000      // MAX_FN address relocation positions
+
+fn index_source() -> i64 {
+  let mut n = 1
+  let mut i = 0
+  while i < get(G_SLEN) {
+    if src_at(i) == 10 { chk(n < 200000) put(D_LINE + n, i + 1) n = n + 1 }
+    i = i + 1
+  }
+  put(D_LINES, n)
+  return 0
+}
+fn debug_row(fid: i64, pos: i64) -> i64 {
+  let pc = get(G_TEXT_LEN)
+  let mut n = get(D_COUNT)
+  let mut lo = 0
+  let mut hi = get(D_LINES)
+  while lo + 1 < hi {
+    let mid = (hi + lo) / 2
+    if get(D_LINE + mid) <= pos { lo = mid } else { hi = mid }
+  }
+  let col = pos - get(D_LINE + lo) + 1
+  if n > 0 {
+    let prev = D_ROW + (n - 1) * 4
+    if get(prev) == pc { n = n - 1 }
+    else if get(prev + 1) == lo + 1 && get(prev + 2) == col && get(prev + 3) == fid { return 0 }
+  }
+  chk(n < 131072)
+  let row = D_ROW + n * 4
+  put(row, pc) put(row + 1, lo + 1) put(row + 2, col) put(row + 3, fid)
+  put(D_COUNT, n + 1)
+  return 0
+}
+// -g only. Preserve immutable signed i64 names beyond per-function arena
+// resets. Record the allocator home only for a contiguous straight-line range.
+// Per entry: fid, symbol, vreg, first PC, exclusive end, register/disp,
+// location-list offset and DIE relocation. All PCs are relative to .text.
+const D_VARS: i64 = 1990030
+const D_FIRST: i64 = 1990031
+const D_LAST: i64 = 1990032
+fn dv(i: i64) -> i64 { return r6_get32(geth(D_VARS), u64(i)) }
+fn ds(i: i64, v: i64) -> i64 { return r6_set32(geth(D_VARS), u64(i), v) }
+fn local_aliases() -> i64 {
+  let mut i = get(D_FIRST)
+  while i < get(D_LAST) {
+    ds(i + 2, vr_resolve_copy(dv(i + 2)))
+    i = i + 8
+  }
+  return 0
+}
+fn local_ranges() -> i64 {
+  if get(F_LBL_CNT) != 0 { put(D_LAST, get(D_FIRST)) return 0 }
+  let mut i = get(D_FIRST)
+  while i < get(D_LAST) {
+    let vr = dv(i + 2)
+    let start = get(VR_START_BASE + vr)
+    let end = get(VR_END_BASE + vr)
+    let reg = get(VR_REG_BASE + vr)
+    ds(i + 4, 0)
+    if start >= 0 && start < end && reg != -999999 && get(VR_CONST_BASE + vr) < 0 {
+      let first = get(D_TMP + start + 1)
+      let last = get(D_TMP + end)
+      // The last use itself can clobber the home. Include its breakpoint
+      // PC, never a subsequent instruction. x86 instructions are variable.
+      if first <= last && last < get(G_TEXT_LEN) && get(D_IR + start) >= dv(i + 3) {
+        ds(i + 3, first)
+        ds(i + 4, last + (if get(G_TARGET) >= 2 { 4 } else { 1 }))
+        if reg >= 0 { ds(i + 5, reg) }
+        else if get(G_TARGET) >= 2 { ds(i + 5, a64_spill_disp(reg)) }
+        else { ds(i + 5, spill_disp(reg)) }
+      }
+    }
+    i = i + 8
+  }
+  return 0
+}
+fn debug_locations(arm: i64) -> i64 {
+  let start = get(G_OUT_LEN)
+  let mut i = 0
+  while i < get(D_LAST) {
+    if dv(i + 4) != 0 {
+      ds(i + 6, get(G_OUT_LEN) - start)
+      out_64u(dv(i + 3)) out_64u(dv(i + 4))
+      let reg = dv(i + 5)
+      if reg >= 0 {
+        out_16(1)
+        if arm == 0 && reg >= 6 && reg <= 7 { out_b(80 + reg - 2) }
+        else { out_b(80 + reg) }
+      } else {
+        let fix = get(G_OUT_LEN)
+        out_16(0) out_b(if arm == 0 { 118 } else { 141 }) // breg6 or breg29
+        signed_leb(reg)
+        let stop = get(G_OUT_LEN)
+        put(G_OUT_LEN, fix) out_16(stop - fix - 2) put(G_OUT_LEN, stop)
+      }
+      out_zeros(16)
+    }
+    i = i + 8
+  }
+  debug_header(15, 161, start, 0)
+  return 0
+}
+fn debug_name(fid: i64) -> i64 {
+  return debug_sym(get(FN_BASE + fid * 16))
+}
+fn debug_sym(sym: i64) -> i64 {
+  let sb = SYM_BASE + sym * 4
+  let mut i = 0
+  while i < get(sb + 1) { out_b(r6_get8(geth(H_POOL), get(sb) + i)) i = i + 1 }
+  return 0
+}
+fn debug_names() -> i64 {
+  out_b(46) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(97) out_b(98) out_b(98) out_b(114) out_b(101) out_b(118) out_b(0)
+  out_b(46) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(108) out_b(105) out_b(110) out_b(101) out_b(0)
+  out_b(46) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(105) out_b(110) out_b(102) out_b(111) out_b(0)
+  out_b(46) out_b(114) out_b(101) out_b(108) out_b(97) out_b(46) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(108) out_b(105) out_b(110) out_b(101) out_b(0)
+  out_b(46) out_b(114) out_b(101) out_b(108) out_b(97) out_b(46) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(105) out_b(110) out_b(102) out_b(111) out_b(0)
+  return 0
+}
+fn unit_length(off: i64) -> i64 {
+  let end = get(G_OUT_LEN)
+  put(G_OUT_LEN, off)
+  out_32(end - off - 4)
+  put(G_OUT_LEN, end)
+  return 0
+}
+fn debug_header(idx: i64, name: i64, start: i64, target: i64) -> i64 {
+  let end = get(G_OUT_LEN)
+  if get(G_TARGET) == 3 {
+    put(D_MACH + (idx - 8) * 2, start)
+    put(D_MACH + (idx - 8) * 2 + 1, end)
+    return 0
+  }
+  put(G_OUT_LEN, 64 + 64 * idx)
+  if target == 0 { emit_shdr(name, 1, 0, start, end - start, 0, 0, 1) }
+  else { emit_shdr(name, 4, 64, start, end - start, 3, target, 8) }
+  put(G_OUT_LEN, end)
+  return 0
+}
+fn leb(x: i64) -> i64 {
+  let mut v = x
+  while v >= 128 { out_b(128 | (v & 127)) v = v / 128 }
+  return out_b(v)
+}
+fn signed_leb(x: i64) -> i64 {
+  let mut v = x
+  while v < -64 || v >= 64 {
+    out_b(128 | (v & 127))
+    v = (v - (v & 127)) / 128
+  }
+  return out_b(v & 127)
+}
+fn debug_rela(off: i64, kind: i64, sym: i64, add: i64) -> i64 {
+  out_64u(off) out_32(kind) out_32(sym) out_64u(add)
+  return 0
+}
+
+// DWARF v4, one CU per object. All PC fields relocate against .text.
+// Offsets into concatenated debug sections must relocate independently too.
+fn debug_sections(arm: i64, size: i64) -> i64 {
+  let addr = if arm != 0 { 257 } else { 1 }
+  let sec = if arm != 0 { 258 } else { 10 }
+  let ab = get(G_OUT_LEN)
+  out_b(1) out_b(17) out_b(1) // compile_unit with children
+  out_b(3) out_b(8) out_b(16) out_b(23) // name, stmt_list
+  out_b(17) out_b(1) out_b(18) out_b(7) out_16(0) // low_pc, high_pc (length)
+  out_b(2) out_b(46) out_b(1) // subprogram with children
+  out_b(3) out_b(8) out_b(17) out_b(1) out_b(18) out_b(7) out_16(0)
+  out_b(6) out_b(46) out_b(0) // subprogram without children
+  out_b(3) out_b(8) out_b(17) out_b(1) out_b(18) out_b(7) out_16(0)
+  out_b(3) out_b(36) out_b(0) // signed base type
+  out_b(3) out_b(8) out_b(62) out_b(11) out_b(11) out_b(11) out_16(0)
+  out_b(4) out_b(52) out_b(0) // available variable
+  out_b(3) out_b(8) out_b(73) out_b(19) out_b(2) out_b(23) out_16(0)
+  out_b(5) out_b(52) out_b(0) // optimized out
+  out_b(3) out_b(8) out_b(73) out_b(19) out_16(0)
+  out_b(0)
+  debug_header(8, 68, ab, 0)
+  let ln = get(G_OUT_LEN)
+  out_32(0) out_16(4) out_32(0)
+  out_b(1) out_b(1) out_b(1) out_b(-5) out_b(14) out_b(13)
+  out_b(0) out_b(1) out_b(1) out_b(1) out_b(1) out_b(0)
+  out_b(0) out_b(0) out_b(1) out_b(0) out_b(0) out_b(1)
+  out_b(0) source_name() out_b(0) out_32(0)
+  unit_length(ln + 6)
+  out_b(0) out_b(9) out_b(2) // DW_LNE_set_address
+  let pc_off = get(G_OUT_LEN) - ln
+  out_64u(0)
+  let mut i = 0
+  let mut pc = 0
+  let mut line = 1
+  while i < get(D_COUNT) {
+    let r = D_ROW + i * 4
+    out_b(2) leb(get(r) - pc)
+    out_b(3) signed_leb(get(r + 1) - line)
+    out_b(5) leb(get(r + 2))
+    out_b(1)
+    pc = get(r) line = get(r + 1)
+    i = i + 1
+  }
+  out_b(2) leb(size - pc)
+  out_b(0) out_b(1) out_b(1)
+  unit_length(ln)
+  debug_header(9, 82, ln, 0)
+  let cu = get(G_OUT_LEN)
+  out_32(0) out_16(4) out_32(0) out_b(8)
+  out_b(1) source_name() out_b(0)
+  let stmt = get(G_OUT_LEN) - cu
+  out_32(0) out_64u(0) out_64u(size)
+  let itype = get(G_OUT_LEN) - cu
+  out_b(3) out_b(105) out_b(54) out_b(52) out_b(0) out_b(5) out_b(8)
+  let mut v = 0
+  i = 0
+  while i < get(G_FN_CNT) {
+    let fb = FN_BASE + i * 16
+    if get(fb + 1) != 0 {
+      let children = v < get(D_LAST) && dv(v) == i
+      out_b(if children { 2 } else { 6 }) debug_name(i) out_b(0)
+      put(D_DIE + i, get(G_OUT_LEN) - cu)
+      out_64u(if get(G_TARGET) == 3 { get(fb + 10) } else { 0 }) out_64u(get(fb + 11))
+      while v < get(D_LAST) && dv(v) == i {
+        out_b(if dv(v + 4) == 0 { 5 } else { 4 })
+        debug_sym(dv(v + 1)) out_b(0) out_32(itype)
+        if dv(v + 4) != 0 { ds(v + 7, get(G_OUT_LEN) - cu) out_32(0) }
+        v = v + 8
+      }
+      if children { out_b(0) }
+    }
+    i = i + 1
+  }
+  out_b(0) unit_length(cu)
+  debug_header(10, 94, cu, 0)
+  debug_locations(arm)
+  out_pad8(get(G_OUT_LEN))
+  if get(G_TARGET) == 3 { return mach_debug(pc_off, stmt + 4) }
+  let lr = get(G_OUT_LEN)
+  debug_rela(pc_off, addr, 1, 0)
+  debug_header(11, 106, lr, 9)
+  let ir = get(G_OUT_LEN)
+  debug_rela(6, sec, 3, 0)
+  debug_rela(stmt, sec, 4, 0)
+  debug_rela(stmt + 4, addr, 1, 0)
+  i = 0
+  while i < get(G_FN_CNT) {
+    let fb = FN_BASE + i * 16
+    if get(fb + 1) != 0 { debug_rela(get(D_DIE + i), addr, 1, get(fb + 10)) }
+    i = i + 1
+  }
+  v = 0
+  while v < get(D_LAST) {
+    if dv(v + 4) != 0 { debug_rela(dv(v + 7), sec, 5, dv(v + 6)) }
+    v = v + 8
+  }
+  debug_header(12, 123, ir, 10)
+  // Read-only call-site records. Resolve addresses at link time using PC-relative
+  // relocations, even for PIE. No runtime file or debug-section access.
+  let sites = get(G_OUT_LEN)
+  i = 0
+  while i < get(G_FIXUP_CNT) {
+    let b = FIXUP_BASE + i * 4
+    let row = get(b + 2)
+    if row > 0 && get(FN_BASE + get(b + 1) * 16 + 1) == 0 {
+      let r = D_ROW + (row - 1) * 4
+      let start = get(G_OUT_LEN)
+      put(b + 3, start - sites)
+      out_32(0) out_32(0)
+      debug_name(get(r + 3)) out_b(32) location(get(r + 1), get(r + 2)) out_b(10)
+      unit_length(start + 4)
+    }
+    i = i + 1
+  }
+  let end = get(G_OUT_LEN)
+  put(G_OUT_LEN, 64 + 13 * 64)
+  emit_shdr(140, 1, 2, sites, end - sites, 0, 0, 1)
+  put(G_OUT_LEN, end) out_pad8(end)
+  let links = get(G_OUT_LEN)
+  i = 0
+  while i < get(G_FIXUP_CNT) {
+    let b = FIXUP_BASE + i * 4
+    if get(b + 2) > 0 && get(FN_BASE + get(b + 1) * 16 + 1) == 0 {
+      debug_rela(get(b + 3), if arm != 0 { 261 } else { 2 }, 1, get(b) + 4)
+    }
+    i = i + 1
+  }
+  debug_header(14, 148, links, 13)
+  return 0
+}
+
 fn get(idx: i64) -> i64 { return r6_sget(u64(idx)) }
 fn put(idx: i64, v: i64) -> i64 { return r6_sput(u64(idx), v) }
 fn geth(idx: i64) -> Handle { return Handle(u64(r6_sget(u64(idx)))) }
@@ -431,7 +727,89 @@ fn shr32(v: i64, n: i64) -> i64 { return i64(shr(u64(v) & 0xFFFFFFFFu64, u64(n))
 fn shr64(v: i64, n: i64) -> i64 { return i64(shr(u64(v), u64(n))) }
 fn sx32(v: i64) -> i64 { return i64(i32(v)) }
 
-fn die() -> i64 { return abort(2) }
+// Compiler-private source state, above ESC_USE_BASE, within the root arena.
+const D_POS: i64 = 1990000
+const D_PATH: i64 = 1990001
+const D_ACTIVE: i64 = 1990002
+const D_ERRORS: i64 = 1990003
+const D_DEBUG: i64 = 1990004
+const D_NOOPT: i64 = 1990005
+
+// Only the sanitized final component is ever serialized.
+fn source_name() -> i64 {
+  if get(D_PATH) == 0 { out_b(115) out_b(116) out_b(100) out_b(105) out_b(110) return 0 } // "stdin"
+  let h = geth(D_PATH)
+  let n = i64(r6_len(h))
+  let mut i = n
+  while i > 0 && r6_get8(h, i - 1) != 47 && r6_get8(h, i - 1) != 92 { i = i - 1 }
+  if n == i || n - i > 255 { out_b(115) out_b(111) out_b(117) out_b(114) out_b(99) out_b(101) return 0 } // "source"
+  while i < n {
+    let c = r6_get8(h, i)
+    if is_alnum(c) != 0 || c == 46 || c == 45 { out_b(c) } else { out_b(95) }
+    i = i + 1
+  }
+  return 0
+}
+fn dec_out(v: i64) -> i64 {
+  if v >= 10 { dec_out(v / 10) }
+  return out_b(48 + v % 10)
+}
+fn location(line: i64, col: i64) -> i64 {
+  source_name() out_b(58) dec_out(line) out_b(58) dec_out(col)
+  return 0
+}
+
+// The bootstrap SSA compiler requires literal bytes for diagnostic text.
+// Synchronize missing operands at a statement delimiter. Unknown values get
+// an inert type solely for continued parsing. Never lower a recovered body.
+fn diagnostic(pos: i64, reason: i64) -> i64 {
+  if get(D_ACTIVE) == 0 { return 0 }
+  put(D_ACTIVE, 0)
+  put(D_ERRORS, get(D_ERRORS) + 1)
+  let mut i = 0
+  let mut start = 0
+  let mut line = 1
+  while i < pos && i < get(G_SLEN) {
+    if src_at(i) == 10 { start = i + 1 line = line + 1 }
+    i = i + 1
+  }
+  put(G_OUT_LEN, 0)
+  location(line, i - start + 1)
+  out_b(58) out_b(32) out_b(101) out_b(114) out_b(114) out_b(111) out_b(114) out_b(58) out_b(32) // ": error: "
+  if reason == -1 { out_b(117) out_b(110) out_b(107) out_b(110) out_b(111) out_b(119) out_b(110) out_b(32) out_b(110) out_b(97) out_b(109) out_b(101) } // "unknown name"
+  else if reason == -2 { out_b(101) out_b(120) out_b(112) out_b(101) out_b(99) out_b(116) out_b(101) out_b(100) out_b(32) out_b(101) out_b(120) out_b(112) out_b(114) out_b(101) out_b(115) out_b(115) out_b(105) out_b(111) out_b(110) } // "expected expression"
+  else if reason == -3 { out_b(101) out_b(120) out_b(112) out_b(101) out_b(99) out_b(116) out_b(101) out_b(100) out_b(32) out_b(105) out_b(100) out_b(101) out_b(110) out_b(116) out_b(105) out_b(102) out_b(105) out_b(101) out_b(114) } // "expected identifier"
+  else if reason == -4 { out_b(117) out_b(110) out_b(107) out_b(110) out_b(111) out_b(119) out_b(110) out_b(32) out_b(102) out_b(117) out_b(110) out_b(99) out_b(116) out_b(105) out_b(111) out_b(110) } // "unknown function"
+  else if reason == -5 { out_b(105) out_b(110) out_b(99) out_b(111) out_b(109) out_b(112) out_b(97) out_b(116) out_b(105) out_b(98) out_b(108) out_b(101) out_b(32) out_b(116) out_b(121) out_b(112) out_b(101) out_b(115) } // "incompatible types"
+  else if reason == -6 { out_b(105) out_b(109) out_b(109) out_b(117) out_b(116) out_b(97) out_b(98) out_b(108) out_b(101) out_b(32) out_b(98) out_b(105) out_b(110) out_b(100) out_b(105) out_b(110) out_b(103) } // "immutable binding"
+  else if reason == -7 { out_b(119) out_b(114) out_b(111) out_b(110) out_b(103) out_b(32) out_b(97) out_b(114) out_b(103) out_b(117) out_b(109) out_b(101) out_b(110) out_b(116) out_b(32) out_b(99) out_b(111) out_b(117) out_b(110) out_b(116) } // "wrong argument count"
+  else if reason >= 32 && reason <= 126 { out_b(101) out_b(120) out_b(112) out_b(101) out_b(99) out_b(116) out_b(101) out_b(100) out_b(32) out_b(39) out_b(reason) out_b(39) } // "expected '"
+  else { out_b(105) out_b(110) out_b(118) out_b(97) out_b(108) out_b(105) out_b(100) out_b(32) out_b(112) out_b(114) out_b(111) out_b(103) out_b(114) out_b(97) out_b(109) } // "invalid program"
+  out_b(10)
+  if i - start > 120 { start = i - 120 }
+  let mut k = start
+  while k < get(G_SLEN) && k < start + 200 && src_at(k) != 10 {
+    let c = src_at(k)
+    if c == 9 || (c >= 32 && c <= 126) { out_b(c) } else { out_b(32) }
+    k = k + 1
+  }
+  out_b(10)
+  k = start
+  while k < i {
+    if src_at(k) == 9 { out_b(9) } else { out_b(32) }
+    k = k + 1
+  }
+  out_b(94)
+  let h = r6_realloc(geth(H_OUT), u64(get(G_OUT_LEN)))
+  r6_eprint_str(h)
+  puth(H_OUT, r6_realloc(h, u64(get(CAP_OUT))))
+  put(G_OUT_LEN, 0)
+  if get(D_ERRORS) >= 16 { abort(2) }
+  put(D_ACTIVE, 1)
+  return 0
+}
+fn die() -> i64 { diagnostic(get(D_POS), 0) return abort(2) }
+
 fn chk(cond: i64) -> i64 { if cond == 0 { die() } return 0 }
 
 fn dyn_ensure(slot_h: i64, slot_cap: i64, need: i64) -> i64 {
@@ -591,7 +969,7 @@ fn add_fixup(off: i64, fidx: i64) -> i64 {
   let b = FIXUP_BASE + c * 4
   put(b, off)
   put(b + 1, fidx)
-  put(b + 2, 0)
+  put(b + 2, get(D_COUNT)) // one-based source row of this call
   put(b + 3, 0)
   put(G_FIXUP_CNT, c + 1)
   return c
@@ -1207,8 +1585,10 @@ fn parse_num_suffix() -> i64 {
 }
 
 fn next_tok() -> i64 {
+  put(D_POS, get(G_POS))
   skip_ws_comments()
   let mut p = get(G_POS)
+  put(D_POS, p)
   let sl = get(G_SLEN)
   put(G_TOK_SUFFIX, 0)
   if p >= sl {
@@ -1367,8 +1747,8 @@ fn next_tok() -> i64 {
 }
 
 fn is_kw(id: i64) -> i64 { return get(G_TOK) == TK_KW && get(G_TOK_VAL) == id }
-fn expect_ch(ch: i64) -> i64 { chk(get(G_TOK) == ch) next_tok() return 0 }
-fn expect_ident() -> i64 { chk(get(G_TOK) == TK_IDENT) let s = get(G_TOK_VAL) next_tok() return s }
+fn expect_ch(ch: i64) -> i64 { if get(G_TOK) != ch { diagnostic(get(D_POS), ch) abort(2) } next_tok() return 0 }
+fn expect_ident() -> i64 { if get(G_TOK) != TK_IDENT { diagnostic(get(D_POS), -3) abort(2) } let s = get(G_TOK_VAL) next_tok() return s }
 
 // ============================================================================
 // 6. Struct, Function & RMI1 Interface Tables
@@ -1858,7 +2238,7 @@ fn instantiate_generic_struct(gsym: i64, argc: i64, args_off: i64) -> i64 {
   let msym = mangle_sym(gsym, argc, args_off)
   let existing = find_struct(msym)
   if existing >= 0 { return TY_STRUCT_BASE + existing }
-  let sp = get(G_POS) let st = get(G_TOK) let sv = get(G_TOK_VAL)
+  let saved_token = get(D_POS) let sp = get(G_POS) let st = get(G_TOK) let sv = get(G_TOK_VAL)
   let slo = get(G_TOK_LO) let shi = get(G_TOK_HI) let ss = get(G_TOK_SUFFIX)
   let saved_sub = get(G_TYSUB_CNT)
   let mut k = 0
@@ -1894,7 +2274,7 @@ fn instantiate_generic_struct(gsym: i64, argc: i64, args_off: i64) -> i64 {
   put(STRUCT_BASE + sid * 4 + 3, get(gb + 7))
   put(G_SFIELD_CNT, fstart + nf)
   put(G_TYSUB_CNT, saved_sub)
-  put(G_POS, sp) put(G_TOK, st) put(G_TOK_VAL, sv)
+  put(D_POS, saved_token) put(G_POS, sp) put(G_TOK, st) put(G_TOK_VAL, sv)
   put(G_TOK_LO, slo) put(G_TOK_HI, shi) put(G_TOK_SUFFIX, ss)
   return TY_STRUCT_BASE + sid
 }
@@ -1904,11 +2284,11 @@ fn parse_type_expr() -> i64 {
   let is_fn_kw = is_kw(KW_FN)
   let is_clos_kw = if get(G_TOK) == TK_IDENT && sym_eq_2(get(G_TOK_VAL), 70, 110) != 0 { 1 } else { 0 }
   if is_fn_kw != 0 || is_clos_kw != 0 {
-    let sp = get(G_POS) let st = get(G_TOK) let sv = get(G_TOK_VAL)
+    let saved_token = get(D_POS) let sp = get(G_POS) let st = get(G_TOK) let sv = get(G_TOK_VAL)
     let slo = get(G_TOK_LO) let shi = get(G_TOK_HI) let ss = get(G_TOK_SUFFIX)
     next_tok()
     if is_clos_kw != 0 && get(G_TOK) != 40 {
-      put(G_POS, sp) put(G_TOK, st) put(G_TOK_VAL, sv)
+      put(D_POS, saved_token) put(G_POS, sp) put(G_TOK, st) put(G_TOK_VAL, sv)
       put(G_TOK_LO, slo) put(G_TOK_HI, shi) put(G_TOK_SUFFIX, ss)
     } else {
       let save = get(G_TY_STK_SP)
@@ -2443,6 +2823,7 @@ fn ir_emit(op: i64, ty: i64, dst: i64, a: i64, b: i64, aux: i64) -> i64 {
   let id = get(F_IR_CNT)
   chk(id < MAX_IR)
   put(F_IR_CNT, id + 1)
+  if get(D_DEBUG) != 0 { put(D_IR + id, get(D_STMT)) }
   let base = IR_BASE + id * 6
   put(base, op)
   put(base + 1, ty)
@@ -2624,8 +3005,8 @@ fn coerce_vr(vr: i64, from_ty: i64, to_ty: i64) -> i64 {
     ir_emit(IR_I2F, to_ty, d, vr, 0, from_ty)
     return d
   }
-  die()
-  return vr
+  diagnostic(get(D_STMT), -5)
+  return abort(2)
 }
 
 // Forward recursive-descent helpers:
@@ -2843,7 +3224,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
       chk(recv_loc >= 0)
       let mut fi = 0
       while fi < nf {
-        chk(acnt < fp_cnt)
+        if acnt >= fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
         let wt = get(FN_FPARAM_BASE + fp_start + acnt)
         let fvr = get(LOC_BASE + (recv_loc + 1 + fi) * 8 + 3)
         put(EV_VR_BASE + save_base + acnt, coerce_vr(fvr, struct_field_ty(sid, fi), wt))
@@ -2851,7 +3232,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
         fi = fi + 1
       }
     } else {
-      chk(acnt < fp_cnt)
+      if acnt >= fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
       let wt = get(FN_FPARAM_BASE + fp_start + acnt)
       put(EV_VR_BASE + save_base + acnt, coerce_vr(recv_vr, recv_ty, wt))
       acnt = acnt + 1
@@ -2868,7 +3249,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
       chk(lbase >= 0)
       let mut fi = 0
       while fi < nf {
-        chk(acnt < fp_cnt)
+        if acnt >= fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
         let wt = get(FN_FPARAM_BASE + fp_start + acnt)
         let fvr = get(LOC_BASE + (lbase + 1 + fi) * 8 + 3)
         put(EV_VR_BASE + save_base + acnt, coerce_vr(fvr, struct_field_ty(sid, fi), wt))
@@ -2876,7 +3257,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
         fi = fi + 1
       }
     } else {
-      chk(acnt < fp_cnt)
+      if acnt >= fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
       let wt = get(FN_FPARAM_BASE + fp_start + acnt)
       put(EV_VR_BASE + save_base + acnt, coerce_vr(get(E_VR0), et, wt))
       acnt = acnt + 1
@@ -2884,7 +3265,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
     if get(G_TOK) == 44 { next_tok() }
   }
   expect_ch(41)
-  chk(acnt == fp_cnt)
+  if acnt != fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
   let sbytes = fn_sret_bytes(rty)
   let mut sptr = -1
   let mut off = 0
@@ -2915,7 +3296,7 @@ fn instantiate_generic_fn(gid: i64, argc: i64, args_off: i64, self_ty: i64) -> i
   let existing = find_fn(msym)
   if existing >= 0 { return existing }
   let fid = fn_alloc(msym)
-  let sp = get(G_POS) let st = get(G_TOK) let sv = get(G_TOK_VAL)
+  let saved_token = get(D_POS) let sp = get(G_POS) let st = get(G_TOK) let sv = get(G_TOK_VAL)
   let slo = get(G_TOK_LO) let shi = get(G_TOK_HI) let ss = get(G_TOK_SUFFIX)
   let saved_sub = get(G_TYSUB_CNT)
   let saved_self = get(G_SELF_TY)
@@ -2969,7 +3350,7 @@ fn instantiate_generic_fn(gid: i64, argc: i64, args_off: i64, self_ty: i64) -> i
   put(fb + 1, 1) put(fb + 5, rty) put(fb + 6, fp_start) put(fb + 7, fp_cnt)
   put(G_SELF_TY, saved_self)
   put(G_TYSUB_CNT, saved_sub)
-  put(G_POS, sp) put(G_TOK, st) put(G_TOK_VAL, sv)
+  put(D_POS, saved_token) put(G_POS, sp) put(G_TOK, st) put(G_TOK_VAL, sv)
   put(G_TOK_LO, slo) put(G_TOK_HI, shi) put(G_TOK_SUFFIX, ss)
   return fid
 }
@@ -3002,7 +3383,7 @@ fn parse_gfn_call_inferred(gid: i64) -> i64 {
   }
   expect_ch(41)
   // Infer type params by scanning generic header param types against arg types
-  let sp = get(G_POS) let st = get(G_TOK) let sv = get(G_TOK_VAL)
+  let saved_token = get(D_POS) let sp = get(G_POS) let st = get(G_TOK) let sv = get(G_TOK_VAL)
   let slo = get(G_TOK_LO) let shi = get(G_TOK_HI) let ss = get(G_TOK_SUFFIX)
   put(G_POS, get(gb + 6))
   next_tok()
@@ -3030,7 +3411,7 @@ fn parse_gfn_call_inferred(gid: i64) -> i64 {
     pi = pi + 1
     if get(G_TOK) == 44 { next_tok() }
   }
-  put(G_POS, sp) put(G_TOK, st) put(G_TOK_VAL, sv)
+  put(D_POS, saved_token) put(G_POS, sp) put(G_TOK, st) put(G_TOK_VAL, sv)
   put(G_TOK_LO, slo) put(G_TOK_HI, shi) put(G_TOK_SUFFIX, ss)
   k = 0
   while k < tp_cnt { chk(get(TY_ARG_STK_BASE + save_ty + k) != 0) k = k + 1 }
@@ -3360,7 +3741,7 @@ fn parse_closure_literal() -> i64 {
           }
           // Skip if shadowed by closure param
           if dup == 0 {
-            let sp = get(G_POS) let st2 = get(G_TOK) let sv2 = get(G_TOK_VAL)
+            let saved_token = get(D_POS) let sp = get(G_POS) let st2 = get(G_TOK) let sv2 = get(G_TOK_VAL)
             put(G_POS, param_pos) next_tok()
             if get(G_TOK) == 124 {
               next_tok()
@@ -3377,7 +3758,7 @@ fn parse_closure_literal() -> i64 {
                 if get(G_TOK) == 44 { next_tok() }
               }
             }
-            put(G_POS, sp) put(G_TOK, st2) put(G_TOK_VAL, sv2)
+            put(D_POS, saved_token) put(G_POS, sp) put(G_TOK, st2) put(G_TOK_VAL, sv2)
           }
           if dup == 0 && ncaps < 6 {
             put(cb + 4 + ncaps, isym)
@@ -3691,7 +4072,20 @@ fn parse_intrinsic_or_call(sym: i64) -> i64 {
   let fid = find_fn(sym)
   if fid < 0 {
     let gid = find_gfn(sym)
-    chk(gid >= 0)
+    if gid < 0 {
+      diagnostic(get(D_STMT), -4)
+      // Skip only the balanced argument list, without resolving nested calls.
+      let mut depth = 1
+      next_tok()
+      while depth > 0 {
+        if get(G_TOK) == TK_EOF { abort(2) }
+        if get(G_TOK) == 40 { depth = depth + 1 }
+        if get(G_TOK) == 41 { depth = depth - 1 }
+        next_tok()
+      }
+      emit_int_const(0, 0, TY_I64)
+      return 0
+    }
     return parse_gfn_call_inferred(gid)
   }
   return emit_call_by_fid(fid, 0, 0, 0, -1)
@@ -3795,6 +4189,7 @@ fn parse_if_expr() -> i64 {
 fn expect_kw_else() -> i64 { chk(is_kw(KW_ELSE) != 0) next_tok() return 0 }
 
 fn parse_primary() -> i64 {
+  let start_pos = get(D_POS)
   let tok = get(G_TOK)
   if tok == TK_INT {
     let lo = get(G_TOK_LO)
@@ -3925,7 +4320,11 @@ fn parse_primary() -> i64 {
           }
         }
       }
-      return parse_intrinsic_or_call(sym)
+      let prev = get(D_STMT)
+      put(D_STMT, start_pos)
+      parse_intrinsic_or_call(sym)
+      put(D_STMT, prev)
+      return 0
     }
     // Local variable, const, or bare fn reference (fn pointer value)
     let lid = loc_find(sym)
@@ -3943,7 +4342,11 @@ fn parse_primary() -> i64 {
         return 0
       }
       let rfid = find_fn(sym)
-      chk(rfid >= 0)
+      if rfid < 0 {
+        diagnostic(start_pos, -1)
+        emit_int_const(0, 0, TY_I64)
+        return 0
+      }
       mark_ext_used(rfid)
       let fty = intern_fnsig_from_fn(rfid)
       let d = vr_new(fty, 0)
@@ -3964,7 +4367,9 @@ fn parse_primary() -> i64 {
     put(E_LOC, -1)
     return 0
   }
-  die()
+  diagnostic(start_pos, -2)
+  if tok != 59 && tok != 125 { abort(2) }
+  emit_int_const(0, 0, TY_I64)
   return 0
 }
 
@@ -4039,6 +4444,7 @@ fn parse_postfix() -> i64 {
 fn parse_unary() -> i64 {
   let tok = get(G_TOK)
   if tok == 45 {
+    let neg_pos = get(D_POS)
     next_tok()
     parse_unary()
     let t = get(E_TY)
@@ -4046,6 +4452,7 @@ fn parse_unary() -> i64 {
     let d = vr_new(t, 0)
     if ty_is_float(t) != 0 { ir_emit(IR_FNEG, t, d, v, 0, 0) }
     else { ir_emit(IR_NEG, t, d, v, 0, 0) }
+    if get(D_DEBUG) != 0 { put(D_IR + get(F_IR_CNT) - 1, neg_pos) }
     put(E_TY, t) put(E_VR0, d) put(E_LOC, -1)
     return 0
   }
@@ -4072,6 +4479,7 @@ fn parse_unary() -> i64 {
 fn parse_mul() -> i64 {
   parse_unary()
   while get(G_TOK) == 42 || get(G_TOK) == 47 || get(G_TOK) == 37 {
+    let op_pos = get(D_POS)
     let op_ch = get(G_TOK)
     let lt = get(E_TY)
     let lv = get(E_VR0)
@@ -4089,6 +4497,7 @@ fn parse_mul() -> i64 {
       if op_ch == 42 { IR_MUL } else if op_ch == 47 { IR_DIV } else { IR_MOD }
     }
     ir_emit(irop, t, d, cvl, cvr, 0)
+    if get(D_DEBUG) != 0 { put(D_IR + get(F_IR_CNT) - 1, op_pos) }
     put(E_TY, t) put(E_VR0, d) put(E_LOC, -1)
   }
   return 0
@@ -4097,6 +4506,7 @@ fn parse_mul() -> i64 {
 fn parse_add() -> i64 {
   parse_mul()
   while get(G_TOK) == 43 || get(G_TOK) == 45 {
+    let op_pos = get(D_POS)
     let op_ch = get(G_TOK)
     let lt = get(E_TY)
     let lv = get(E_VR0)
@@ -4114,6 +4524,7 @@ fn parse_add() -> i64 {
       if op_ch == 43 { IR_ADD } else { IR_SUB }
     }
     ir_emit(irop, t, d, cvl, cvr, 0)
+    if get(D_DEBUG) != 0 { put(D_IR + get(F_IR_CNT) - 1, op_pos) }
     put(E_TY, t) put(E_VR0, d) put(E_LOC, -1)
   }
   return 0
@@ -4138,6 +4549,7 @@ fn parse_shift() -> i64 {
 fn parse_rel() -> i64 {
   parse_shift()
   while get(G_TOK) == 60 || get(G_TOK) == 62 || get(G_TOK) == OP_LE || get(G_TOK) == OP_GE {
+    let op_pos = get(D_POS)
     let op = get(G_TOK)
     let lt = get(E_TY)
     let lv = get(E_VR0)
@@ -4151,6 +4563,7 @@ fn parse_rel() -> i64 {
     let d = vr_new(TY_BOOL, 0)
     let irop = if op == 60 { IR_CMP_LT } else if op == 62 { IR_CMP_GT } else if op == OP_LE { IR_CMP_LE } else { IR_CMP_GE }
     ir_emit(irop, t, d, cvl, cvr, 0)
+    if get(D_DEBUG) != 0 { put(D_IR + get(F_IR_CNT) - 1, op_pos) }
     put(E_TY, TY_BOOL) put(E_VR0, d) put(E_LOC, -1)
   }
   return 0
@@ -4159,6 +4572,7 @@ fn parse_rel() -> i64 {
 fn parse_eq() -> i64 {
   parse_rel()
   while get(G_TOK) == OP_EQEQ || get(G_TOK) == OP_NEQ {
+    let op_pos = get(D_POS)
     let op = get(G_TOK)
     let lt = get(E_TY)
     let lv = get(E_VR0)
@@ -4171,6 +4585,7 @@ fn parse_eq() -> i64 {
     let cvr = coerce_vr(rv, rt, t)
     let d = vr_new(TY_BOOL, 0)
     ir_emit(if op == OP_EQEQ { IR_CMP_EQ } else { IR_CMP_NE }, t, d, cvl, cvr, 0)
+    if get(D_DEBUG) != 0 { put(D_IR + get(F_IR_CNT) - 1, op_pos) }
     put(E_TY, TY_BOOL) put(E_VR0, d) put(E_LOC, -1)
   }
   return 0
@@ -4283,6 +4698,13 @@ fn parse_block() -> i64 {
 }
 
 fn parse_stmt() -> i64 {
+  let prev = get(D_STMT)
+  put(D_STMT, get(D_POS))
+  parse_one_stmt()
+  put(D_STMT, prev)
+  return 0
+}
+fn parse_one_stmt() -> i64 {
   if is_kw(KW_LET) != 0 {
     next_tok()
     let mut is_mut = 0
@@ -4318,6 +4740,12 @@ fn parse_stmt() -> i64 {
     let vr = vr_new(final_ty, is_mut)
     ir_emit(IR_MOV, final_ty, vr, src_v, 0, 0)
     loc_add_scalar(sym, final_ty, is_mut, vr)
+    if get(D_DEBUG) != 0 && is_mut == 0 && final_ty == TY_I64 {
+      let id = get(D_LAST)
+      chk(id < 524288)
+      ds(id, get(F_CUR_FN)) ds(id + 1, sym) ds(id + 2, vr) ds(id + 3, get(D_STMT))
+      put(D_LAST, id + 8)
+    }
     return 0
   }
   if is_kw(KW_GEIS) != 0 {
@@ -4518,12 +4946,13 @@ fn parse_stmt() -> i64 {
   if get(G_TOK) == TK_IDENT {
     let sym = get(G_TOK_VAL)
     let saved_pos = get(G_POS)
+    let saved_start = get(D_POS)
     next_tok()
     if get(G_TOK) == 61 {
       let lid = loc_find(sym)
-      chk(lid >= 0)
+      if lid < 0 { diagnostic(saved_start, -1) next_tok() parse_expr() return 0 }
       let lb = LOC_BASE + lid * 8
-      chk(get(lb + 2) != 0) // must be mut
+      if get(lb + 2) == 0 { diagnostic(saved_start, -6) next_tok() parse_expr() return 0 }
       next_tok()
       parse_expr()
       if get(lb + 4) != 0 {
@@ -4567,6 +4996,7 @@ fn parse_stmt() -> i64 {
     }
     // Rewind and parse as expression statement
     put(G_POS, saved_pos)
+    put(D_POS, saved_start)
     put(G_TOK, TK_IDENT)
     put(G_TOK_VAL, sym)
     parse_expr()
@@ -5063,6 +5493,7 @@ fn opt_escape_to_region() -> i64 {
     let a = ir_a(i)
     let b = ir_b(i)
     let aux = ir_aux(i)
+    let mut origin = out_n
     // Skip arg belonging to alloc/free/get/set/len of an escaped-to-region handle
     let mut handled = 0
     if op == IR_CALL_ARG {
@@ -5168,11 +5599,18 @@ fn opt_escape_to_region() -> i64 {
       else if op == IR_LOOP_END { put(LOOP_END_BASE + a, out_n) }
       out_n = out_n + 1
     }
+    if get(D_DEBUG) != 0 {
+      while origin < out_n { put(D_TMP + origin, get(D_IR + i)) origin = origin + 1 }
+    }
     let _l = li
     i = i + 1
   }
   i = 0
   while i < out_n * 6 { put(IR_BASE + i, get(IR_TMP_BASE + i)) i = i + 1 }
+  if get(D_DEBUG) != 0 {
+    i = 0
+    while i < out_n { put(D_IR + i, get(D_TMP + i)) i = i + 1 }
+  }
   put(F_IR_CNT, out_n)
   return 0
 }
@@ -5949,14 +6387,89 @@ fn emit_jcc_rel32(cc: i64, lbl: i64) -> i64 {
   put(39, lp + 1)
   return fix
 }
+// Linux x64 only. Keep every conditional branch the original length (including
+// the division overflow guards). Redirect its rel32 to a cold, nonreturning
+// diagnostic block. No additional register or frame slot on the success path.
+const D_CODE_SIZE: i64 = 1990009
+const D_SITES: i64 = 1990010
+// The last MiB of D_VARS holds 65536 * 4 signed 32-bit fields. Text
+// offsets fit MAX_BUF and row indices fit the three-million-slot root.
+const D_TRACE: i64 = 524288
+fn trace_site(pc: i64, trap: i64) -> i64 {
+  let n = get(D_SITES)
+  chk(n < 65536 && get(D_COUNT) > 0)
+  let b = D_TRACE + n * 4
+  ds(b, pc) ds(b + 1, trap) ds(b + 2, D_ROW + (get(D_COUNT) - 1) * 4)
+  put(D_SITES, n + 1)
+  return 0
+}
+fn trace_emit() -> i64 {
+  let n = get(D_SITES)
+  if n == 0 { return 0 }
+  // Each direct same-object return PC identifies exactly one caller.
+  // Never traverse past the entry shim, a foreign frame, or 32 frames.
+  let walk = get(G_TEXT_LEN)
+  eb3(0x41, 0xFF, 0xC9) // dec r9d
+  eb2(0x0F, 0x84)
+  let done = e32(0)
+  eb4(0x48, 0x8B, 0x45, 8) // mov rax,[rbp+8]
+  let mut i = 0
+  while i < n {
+    let b = D_TRACE + i * 4
+    if dv(b + 1) == 0 {
+      eb3(0x48, 0x8D, 0x15) // lea rdx,[rip+return_pc]
+      e32(dv(b) - get(G_TEXT_LEN) - 4)
+      eb3(0x48, 0x39, 0xD0)
+      eb2(0x0F, 0x84)
+      ds(b + 3, e32(0))
+    }
+    i = i + 1
+  }
+  p32(done, get(G_TEXT_LEN) - done - 4)
+  eb3(0x44, 0x89, 0xC7) // mov edi,r8d
+  eb(0xB8) e32(231) eb2(15, 5) eb2(15, 11) // exit_group
+  i = 0
+  while i < n {
+    let b = D_TRACE + i * 4
+    let trap = dv(b + 1)
+    let r = dv(b + 2)
+    let msg = get(G_TEXT_LEN)
+    put(G_OUT_LEN, 0)
+    if trap != 0 { out_b(116) out_b(114) out_b(97) out_b(112) out_b(32) dec_out(trap) out_b(10) } // "trap "
+    out_b(32) out_b(32) out_b(97) out_b(116) out_b(32) debug_name(get(r + 3)) out_b(32) location(get(r + 1), get(r + 2)) out_b(10) // "  at "
+    let len = get(G_OUT_LEN)
+    let mut k = 0
+    while k < len { eb(r6_get8(geth(H_OUT), k)) k = k + 1 }
+    if trap != 0 {
+      p32(dv(b), get(G_TEXT_LEN) - dv(b) - 4)
+      eb2(0x41, 0xB8) e32(trap)
+      eb2(0x41, 0xB9) e32(32)
+    } else {
+      let fix = dv(b + 3)
+      p32(fix, get(G_TEXT_LEN) - fix - 4)
+      eb4(0x48, 0x8B, 0x6D, 0) // mov rbp,[rbp]
+    }
+    eb3(0x48, 0x8D, 0x35) e32(msg - get(G_TEXT_LEN) - 4)
+    eb(0xBA) e32(len)
+    eb(0xBF) e32(2)
+    eb(0xB8) e32(1) eb2(15, 5) // write(2,msg,len)
+    eb(0xE9) e32(walk - get(G_TEXT_LEN) - 4)
+    i = i + 1
+  }
+  put(G_OUT_LEN, 0)
+  return 0
+}
+
 fn emit_trap_jcc(cc: i64, trap_off: i64) -> i64 {
   eb2(0x0F, 0x80 + cc)
   let cur = get(G_TEXT_LEN)
+  if get(D_DEBUG) != 0 && get(G_TARGET) == 0 { trace_site(cur, if trap_off == get(G_TRAP2_OFF) { 2 } else { 3 }) }
   return e32(trap_off - (cur + 4))
 }
 fn emit_trap_jmp(trap_off: i64) -> i64 {
   eb(0xE9)
   let cur = get(G_TEXT_LEN)
+  if get(D_DEBUG) != 0 && get(G_TARGET) == 0 { trace_site(cur, if trap_off == get(G_TRAP2_OFF) { 2 } else { 3 }) }
   return e32(trap_off - (cur + 4))
 }
 
@@ -6107,6 +6620,7 @@ fn emit_fn_code(fid: i64) -> i64 {
   let fb = FN_BASE + fid * 16
   let code_off = get(G_TEXT_LEN)
   put(fb + 10, code_off)
+  if get(D_DEBUG) != 0 { debug_row(fid, get(FN_BODY_OFF_BASE + fid)) }
 
   // Compute callee-saved registers used + frame layout (16-byte aligned!)
   let cs_mask = get(F_CS_MASK)
@@ -6274,9 +6788,11 @@ fn emit_fn_code(fid: i64) -> i64 {
   let mut mem_val_ty = TY_I64
   let mut i = 0
   while i < n {
+    if get(D_DEBUG) != 0 { put(D_TMP + i, get(G_TEXT_LEN)) }
     let base = IR_BASE + i * 6
     let op = get(base)
     if op == IR_NOP || op == IR_LOOP_BEGIN || op == IR_LOOP_END { i = i + 1 continue }
+    if get(D_DEBUG) != 0 { debug_row(fid, get(D_IR + i)) }
     let ty = get(base + 1)
     let dst = get(base + 2)
     let a = get(base + 3)
@@ -6686,6 +7202,7 @@ fn emit_fn_code(fid: i64) -> i64 {
           eb(0xE8)
           let fix = e32(0)
           add_fixup(fix, a)
+          if get(D_DEBUG) != 0 && get(G_TARGET) == 0 && get(FN_BASE + a * 16 + 1) != 0 { trace_site(get(G_TEXT_LEN), 0) }
         }
       } else {
         // Save all args safely into call temp area first
@@ -6792,6 +7309,7 @@ fn emit_fn_code(fid: i64) -> i64 {
           eb(0xE8)
           let fix = e32(0)
           add_fixup(fix, a)
+          if get(D_DEBUG) != 0 && get(G_TARGET) == 0 && get(FN_BASE + a * 16 + 1) != 0 { trace_site(get(G_TEXT_LEN), 0) }
         }
         if win64 == 0 && stki > 0 {
           let adj = stki * 8 + stk_pad
@@ -6978,6 +7496,7 @@ fn emit_fn_code(fid: i64) -> i64 {
     p32(foff, target - (foff + 4))
     k = k + 1
   }
+  if get(D_DEBUG) != 0 { local_ranges() }
   put(fb + 11, get(G_TEXT_LEN) - code_off)
   return 0
 }
@@ -7367,6 +7886,8 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
 fn compile_fn_body(fid: i64) -> i64 {
   fn_arena_reset()
   put(F_CUR_FN, fid)
+  if get(D_DEBUG) != 0 { put(D_FIRST, get(D_LAST)) }
+  put(D_STMT, get(FN_BODY_OFF_BASE + fid))
   let fb = FN_BASE + fid * 16
   let rty = get(fb + 5)
   put(F_RET_TY, rty)
@@ -7547,14 +8068,19 @@ fn compile_fn_body(fid: i64) -> i64 {
   }
   put(G_SELF_TY, saved_self)
   put(G_TYSUB_CNT, saved_sub)
+  if get(D_ERRORS) != 0 { return 0 }
   let bpc = verify_cfg_ssa()
   opt_lower_block_params(bpc)
-  opt_copy_prop_and_fold()
-  opt_local_cse()
-  opt_escape_to_region()
-  opt_refinement()
-  opt_dce()
-  opt_coalesce_dst()
+  if get(D_NOOPT) == 0 {
+    opt_copy_prop_and_fold()
+    if get(D_DEBUG) != 0 { local_aliases() }
+    opt_local_cse()
+    if get(D_DEBUG) != 0 { local_aliases() }
+    opt_escape_to_region()
+    opt_refinement()
+    opt_dce()
+    opt_coalesce_dst()
+  }
   if get(G_TARGET) == 2 || get(G_TARGET) == 3 {
     run_regalloc_arm64()
     emit_fn_code_arm64(fid)
@@ -7927,6 +8453,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
   let fb = FN_BASE + fid * 16
   let code_off = get(G_TEXT_LEN)
   put(fb + 10, code_off)
+  if get(D_DEBUG) != 0 { debug_row(fid, get(FN_BODY_OFF_BASE + fid)) }
   let cs_mask = get(F_CS_MASK)
   let spills = get(F_SPILL_CNT)
   let max_cargs = get(F_MAX_CALL_ARGS)
@@ -8005,9 +8532,11 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
   let n = get(F_IR_CNT)
   let mut i = 0
   while i < n {
+    if get(D_DEBUG) != 0 { put(D_TMP + i, get(G_TEXT_LEN)) }
     let base = IR_BASE + i * 6
     let op = get(base)
     if op == IR_NOP || op == IR_LOOP_BEGIN || op == IR_LOOP_END { i = i + 1 continue }
+    if get(D_DEBUG) != 0 { debug_row(fid, get(D_IR + i)) }
     let ty = get(base + 1)
     let dst = get(base + 2)
     let a = get(base + 3)
@@ -8553,6 +9082,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
     }
     k = k + 1
   }
+  if get(D_DEBUG) != 0 { local_ranges() }
   put(fb + 11, get(G_TEXT_LEN) - code_off)
   return 0
 }
@@ -8596,6 +9126,112 @@ fn emit_coff_short_sym(sym: i64) -> i64 {
   return 0
 }
 
+// AMD64 CodeView C13. SECREL and SECTION pairs use a distinct private
+// symbol per function. Record lengths include padding.
+const D_CV: i64 = 1906000 // two pairs per function
+fn cv_addr(fid: i64, idx: i64, base: i64) -> i64 {
+  chk(idx < MAX_FN * 2)
+  put(D_CV + idx * 2, get(G_OUT_LEN) - base) put(D_CV + idx * 2 + 1, get(D_DIE + fid))
+  out_32(0) out_16(0)
+  return 0
+}
+fn codeview(header: i64) -> i64 {
+  let base = get(G_OUT_LEN)
+  out_32(4)
+  out_32(0xF3) // DEBUG_S_STRINGTABLE
+  let names = get(G_OUT_LEN)
+  out_32(0)
+  out_b(0) source_name() out_b(0)
+  unit_length(names) out_pad4(get(G_OUT_LEN))
+  out_32(0xF4) out_32(8) out_32(1) out_32(0) // no source checksum
+  let mut i = 0
+  let mut rel = 0
+  let mut v = 0
+  while i < get(D_COUNT) {
+    let fid = get(D_ROW + i * 4 + 3)
+    let fb = FN_BASE + fid * 16
+    let size = get(fb + 11)
+    let start = i
+    while i < get(D_COUNT) && get(D_ROW + i * 4 + 3) == fid { i = i + 1 }
+    out_32(0xF1)
+    let syms = get(G_OUT_LEN)
+    out_32(0)
+    let proc = get(G_OUT_LEN)
+    out_16(0) out_16(0x1110) // S_GPROC32
+    out_zeros(12) out_32(size) out_32(0) out_32(size) out_32(0)
+    cv_addr(fid, rel, base)
+    rel = rel + 1
+    out_b(0) debug_name(fid) out_b(0) out_pad4(get(G_OUT_LEN))
+    let end = get(G_OUT_LEN)
+    chk(end - proc < 65536)
+    put(G_OUT_LEN, proc) out_16(end - proc - 2) put(G_OUT_LEN, end)
+    while v < get(D_LAST) && dv(v) == fid {
+      let length = dv(v + 4) - dv(v + 3)
+      let live = dv(v + 4) > 0 && length > 0 && length < 65536 && rel + 2 * (get(G_FN_CNT) - fid) < MAX_FN * 2
+      let rec = get(G_OUT_LEN)
+      out_16(0) out_16(0x113E) out_32(0x76) // S_LOCAL, T_INT8
+      out_16(if live { 0 } else { 256 }) // OptimizedOut
+      debug_sym(dv(v + 1)) out_b(0) out_pad4(get(G_OUT_LEN))
+      let finish = get(G_OUT_LEN)
+      chk(finish - rec < 65536)
+      put(G_OUT_LEN, rec) out_16(finish - rec - 2) put(G_OUT_LEN, finish)
+      if live {
+        let r = dv(v + 5)
+        if r < 0 {
+          out_16(18) out_16(0x1145) out_16(334) out_16(0) out_32(r) // RBP-relative spill
+        } else {
+          out_16(14) out_16(0x1141)
+          out_16(if r == 3 { 329 } else if r < 8 { 326 + r } else { 328 + r })
+          out_16(0)
+        }
+        let fix = get(G_OUT_LEN)
+        cv_addr(fid, rel, base)
+        put(G_OUT_LEN, fix) out_32(dv(v + 3) - get(fb + 10)) out_16(0)
+        out_16(length)
+        rel = rel + 1
+      }
+      v = v + 8
+    }
+    out_16(2) out_16(6) // S_END
+    unit_length(syms)
+    let count = i - start
+    out_32(0xF2) out_32(24 + 12 * count) // DEBUG_S_LINES
+    cv_addr(fid, rel, base)
+    rel = rel + 1
+    out_16(1) out_32(size)
+    out_32(0) out_32(count) out_32(12 + 12 * count)
+    let mut k = start
+    while k < i {
+      let row = D_ROW + k * 4
+      out_32(get(row) - get(fb + 10))
+      out_32(get(row + 1) | 0x80000000)
+      k = k + 1
+    }
+    k = start
+    while k < i {
+      let col = get(D_ROW + k * 4 + 2)
+      out_16(if col < 65536 { col } else { 0 }) out_16(0)
+      k = k + 1
+    }
+  }
+  let reloc = get(G_OUT_LEN)
+  i = 0
+  while i < rel {
+    out_32(get(D_CV + i * 2)) out_32(get(D_CV + i * 2 + 1)) out_16(11)
+    out_32(get(D_CV + i * 2) + 4) out_32(get(D_CV + i * 2 + 1)) out_16(10)
+    i = i + 1
+  }
+  let symtab = get(G_OUT_LEN)
+  put(G_OUT_LEN, header)
+  out_b(46) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(36) out_b(83) // ".debug$S"
+  out_32(0) out_32(0) out_32(reloc - base) out_32(base)
+  out_32(if rel != 0 { reloc } else { 0 }) out_32(0)
+  out_16(rel * 2) out_16(0) out_32(0x42300040)
+  put(G_OUT_LEN, 8) out_32(symtab)
+  put(G_OUT_LEN, symtab)
+  return 0
+}
+
 fn build_coff_obj() -> i64 {
   put(G_STRTAB_LEN, 4)
   put(G_OUT_LEN, 0)
@@ -8610,9 +9246,9 @@ fn build_coff_obj() -> i64 {
   let rlen = get(G_RODATA_LEN)
   let rcnt = get(G_RELOC_CNT)
   let has_rd = if rlen > 0 { 1 } else { 0 }
-  let nsecs = 1 + has_rd
+  let nsecs = 1 + has_rd + get(D_DEBUG)
   // Assign COFF symbol indices: .text, [.rdata], [entry], globals, undefs
-  let mut cur_idx = nsecs
+  let mut cur_idx = 1 + has_rd
   let entry_sym = cur_idx
   if has_entry != 0 { cur_idx = cur_idx + 1 }
   let fcnt = get(G_FN_CNT)
@@ -8652,6 +9288,16 @@ fn build_coff_obj() -> i64 {
     else { p32(get(rb), 0) }
     i = i + 1
   }
+  if get(D_DEBUG) != 0 {
+    i = 0
+    while i < fcnt {
+      if get(FN_BASE + i * 16 + 1) != 0 {
+        put(D_DIE + i, cur_idx)
+        cur_idx = cur_idx + 1
+      }
+      i = i + 1
+    }
+  }
   let nsyms = cur_idx
   let text_off = 20 + nsecs * 40
   let rdata_off = text_off + tlen + ((4 - (tlen & 3)) & 3)
@@ -8671,6 +9317,7 @@ fn build_coff_obj() -> i64 {
     out_32(0) out_32(0) out_32(rlen) out_32(rdata_off)
     out_32(0) out_32(0) out_16(0) out_16(0) out_32(0x40400040)
   }
+  if get(D_DEBUG) != 0 { out_zeros(40) }
   let ht = geth(H_TEXT)
   i = 0
   while i < tlen { out_b(r6_get8(ht, i)) i = i + 1 }
@@ -8691,6 +9338,7 @@ fn build_coff_obj() -> i64 {
     i = i + 1
   }
   out_pad4(reloc_sz)
+  if get(D_DEBUG) != 0 { codeview(text_off - 40) }
   // Symbols
   out_b(46) out_b(116) out_b(101) out_b(120) out_b(116) out_zeros(3)
   out_32(0) out_16(1) out_16(0) out_b(3) out_b(0)
@@ -8720,6 +9368,17 @@ fn build_coff_obj() -> i64 {
     out_32(0) out_16(0) out_16(32) out_b(2) out_b(0)
     i = i + 1
   }
+  if get(D_DEBUG) != 0 {
+    i = 0
+    while i < fcnt {
+      let fb = FN_BASE + i * 16
+      if get(fb + 1) != 0 {
+        out_32(0) out_32(st_add_sym_us(get(fb), 0))
+        out_32(get(fb + 10)) out_16(1) out_16(32) out_b(3) out_b(0)
+      }
+      i = i + 1
+    }
+  }
   let stlen = get(G_STRTAB_LEN)
   out_32(stlen)
   i = 4
@@ -8737,11 +9396,55 @@ fn emit_sym(name: i64, info: i64, shndx: i64, val: i64, sz: i64) -> i64 {
   out_32(name) out_b(info) out_b(0) out_16(shndx) out_64u(val) return out_64u(sz)
 }
 
+// Mach-O stores the address addend in place. ARM64_RELOC_UNSIGNED,
+// 8-byte local relocation against section 1 (__text).
+const D_MACH: i64 = 1990020
+fn mach_debug(pc: i64, low: i64) -> i64 {
+  let cu = get(D_MACH + 4)
+  let saved = get(G_OUT_LEN)
+  let mut vi = 0
+  while vi < get(D_LAST) {
+    if dv(vi + 4) != 0 { put(G_OUT_LEN, cu + dv(vi + 7)) out_32(dv(vi + 6)) }
+    vi = vi + 8
+  }
+  put(G_OUT_LEN, saved)
+  let line_rel = get(G_OUT_LEN)
+  out_32(pc) out_32(0x06000001)
+  let info_rel = get(G_OUT_LEN)
+  let mut i = get(G_FN_CNT)
+  while i > 0 {
+    i = i - 1
+    if get(FN_BASE + i * 16 + 1) != 0 { out_32(get(D_DIE + i)) out_32(0x06000001) }
+  }
+  out_32(low) out_32(0x06000001)
+  let end = get(G_OUT_LEN)
+  let data = 32 + 72 + 80 * (if get(G_RODATA_LEN) > 0 { 6 } else { 5 }) + 128
+  put(G_OUT_LEN, data - 128 - 320)
+  i = 0
+  while i < 4 {
+    let off = get(D_MACH + (if i == 3 { 14 } else { i * 2 }))
+    if i == 0 { out_b(95) out_b(95) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(97) out_b(98) out_b(98) out_b(114) out_b(101) out_b(118) out_zeros(2) } // "__debug_abbrev"
+    else if i == 1 { out_b(95) out_b(95) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(108) out_b(105) out_b(110) out_b(101) out_zeros(4) } // "__debug_line"
+    else if i == 3 { out_b(95) out_b(95) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(108) out_b(111) out_b(99) out_zeros(5) }
+    else { out_b(95) out_b(95) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(105) out_b(110) out_b(102) out_b(111) out_zeros(4) } // "__debug_info"
+    out_b(95) out_b(95) out_b(68) out_b(87) out_b(65) out_b(82) out_b(70) out_zeros(9) // "__DWARF"
+    out_64u(off - data) out_64u(get(D_MACH + (if i == 3 { 15 } else { i * 2 + 1 })) - off)
+    out_32(off) out_32(0)
+    if i == 0 || i == 3 { out_64u(0) }
+    else if i == 1 { out_32(line_rel) out_32(1) }
+    else { out_32(info_rel) out_32((end - info_rel) / 8) }
+    out_32(0x02000000) out_zeros(12)
+    i = i + 1
+  }
+  put(G_OUT_LEN, end)
+  return 0
+}
+
 fn build_macho_arm64_obj() -> i64 {
   let tlen = get(G_TEXT_LEN)
   let rlen = get(G_RODATA_LEN)
   let has_ro = if rlen > 0 { 1 } else { 0 }
-  let nsects = 1 + has_ro
+  let nsects = 1 + has_ro + get(D_DEBUG) * 4
   let rcnt = get(G_RELOC_CNT)
   put(G_STRTAB_LEN, 0)
   put(G_OUT_LEN, 0)
@@ -8792,6 +9495,19 @@ fn build_macho_arm64_obj() -> i64 {
   let has_entry = (get(G_LIB_MODE) == 0 && get(G_MAIN_FN) >= 0)
   let nextdef = if has_entry != 0 { 1 } else { 0 }
   let fcnt = get(G_FN_CNT)
+  // dsymutil resolves subprograms through the object debug map.
+  let const_cnt = nlocal
+  if get(D_DEBUG) != 0 {
+    i = 0
+    while i < fcnt {
+      let fb = FN_BASE + i * 16
+      if get(fb + 1) != 0 && get(fb + 3) == 0 {
+        put(fb + 13, st_add_sym_us(get(fb), 1))
+        nlocal = nlocal + 1
+      }
+      i = i + 1
+    }
+  }
   let mut g_cnt = 0
   i = 0
   while i < fcnt {
@@ -8838,6 +9554,7 @@ fn build_macho_arm64_obj() -> i64 {
     out_b(95) out_b(95) out_b(84) out_b(69) out_b(88) out_b(84) out_zeros(10)
     out_64u(text_aligned) out_64u(rlen) out_32(data_off + text_aligned) out_32(3) out_32(0) out_32(0) out_32(0) out_32(0) out_32(0) out_32(0)
   }
+  if get(D_DEBUG) != 0 { out_zeros(320) }
   out_32(0x32) out_32(24) out_32(1) out_32(0x000b0000) out_32(0) out_32(0) // LC_BUILD_VERSION
   out_32(0x02) out_32(24) out_32(sym_off) out_32(nsyms) out_32(str_off) out_32(str_size) // LC_SYMTAB
   out_32(0x0b) out_32(80) out_32(0) out_32(nlocal) out_32(nlocal) out_32(nextdef + g_cnt) out_32(nlocal + nextdef + g_cnt) out_32(nundef) // LC_DYSYMTAB
@@ -8854,6 +9571,17 @@ fn build_macho_arm64_obj() -> i64 {
     while i < rlen { out_b(r6_get8(hr, i)) i = i + 1 }
     out_pad8(rlen)
   }
+  if get(D_DEBUG) != 0 {
+    debug_sections(1, tlen)
+    let end = get(G_OUT_LEN)
+    let delta = end - reloc_off
+    let seg = get(D_MACH + 15) - data_off
+    put(G_OUT_LEN, 64) out_64u(seg)
+    put(G_OUT_LEN, 80) out_64u(seg)
+    put(G_OUT_LEN, 160) out_32(if rcnt > 0 { end } else { 0 })
+    put(G_OUT_LEN, data_off - 96) out_32(sym_off + delta) out_32(nsyms) out_32(str_off + delta)
+    put(G_OUT_LEN, end)
+  }
   i = 0
   while i < rcnt {
     let rb = RELOC_BASE + i * 4
@@ -8867,9 +9595,19 @@ fn build_macho_arm64_obj() -> i64 {
     i = i + 1
   }
   i = 0
-  while i < nlocal {
+  while i < const_cnt {
     out_32(get(COFF_LONG_BASE + 2048 + i)) out_b(0x0e) out_b(2) out_16(0) out_64u(text_aligned + get(COFF_LONG_BASE + i))
     i = i + 1
+  }
+  if get(D_DEBUG) != 0 {
+    i = 0
+    while i < fcnt {
+      let fb = FN_BASE + i * 16
+      if get(fb + 1) != 0 && get(fb + 3) == 0 {
+        out_32(get(fb + 13)) out_b(0x0e) out_b(1) out_16(0) out_64u(get(fb + 10))
+      }
+      i = i + 1
+    }
   }
   if has_entry != 0 { out_32(entry_off) out_b(0x0f) out_b(1) out_16(0) out_64u(0) }
   i = 0
@@ -8902,6 +9640,8 @@ fn build_elf64_obj(is_arm64: i64) -> i64 {
   st_b(115) st_b(116) st_b(97) st_b(103) st_b(101) st_b(54) st_b(95) st_b(101)
   st_b(110) st_b(116) st_b(114) st_b(121) st_b(0)
 
+  let debug = get(D_DEBUG)
+  let locals = 3 + debug * 3
   let has_entry = (get(G_LIB_MODE) == 0 && get(G_MAIN_FN) >= 0)
   let mut g_cnt = 0
   // Global defined symbols: optional runelle_stage6_entry + all exported functions
@@ -8911,7 +9651,7 @@ fn build_elf64_obj(is_arm64: i64) -> i64 {
     let fb = FN_BASE + i * 16
     if get(fb + 1) != 0 && get(fb + 3) != 0 {
       put(fb + 13, st_add_sym(get(fb)))
-      put(fb + 12, 3 + (if has_entry != 0 { 1 } else { 0 }) + g_cnt)
+      put(fb + 12, locals + (if has_entry != 0 { 1 } else { 0 }) + g_cnt)
       put(EXT_LIST_BASE + g_cnt, i)
       g_cnt = g_cnt + 1
     }
@@ -8924,25 +9664,25 @@ fn build_elf64_obj(is_arm64: i64) -> i64 {
     let fb = FN_BASE + i * 16
     if get(fb + 1) == 0 && get(fb + 2) != 0 && get(fb + 15) != 0 {
       put(fb + 13, st_add_sym(get(fb)))
-      put(fb + 12, 3 + (if has_entry != 0 { 1 } else { 0 }) + g_cnt + u_cnt)
+      put(fb + 12, locals + (if has_entry != 0 { 1 } else { 0 }) + g_cnt + u_cnt)
       put(EXP_LIST_BASE + u_cnt, i)
       u_cnt = u_cnt + 1
     }
     i = i + 1
   }
 
-  let shnum = if get(G_RELOC_CNT) > 0 { 8 } else { 7 }
+  let shnum = if debug != 0 { 16 } else if get(G_RELOC_CNT) > 0 { 8 } else { 7 }
   let text_off = 64 + shnum * 64
   let tlen = get(G_TEXT_LEN)
   let rlen = get(G_RODATA_LEN)
   let rodata_off = align8(text_off + tlen)
   let symtab_off = align8(rodata_off + rlen)
-  let sym_cnt = 3 + (if has_entry != 0 { 1 } else { 0 }) + g_cnt + u_cnt
+  let sym_cnt = locals + (if has_entry != 0 { 1 } else { 0 }) + g_cnt + u_cnt
   let symtab_sz = sym_cnt * 24
   let strtab_off = symtab_off + symtab_sz
   let stlen = get(G_STRTAB_LEN)
   let shstrtab_off = align8(strtab_off + stlen)
-  let shstrtab_sz = 68
+  let shstrtab_sz = 68 + debug * 104
   let rela_off = align8(shstrtab_off + shstrtab_sz)
 
   // Elf64_Ehdr
@@ -8961,14 +9701,15 @@ fn build_elf64_obj(is_arm64: i64) -> i64 {
   emit_shdr(0, 0, 0, 0, 0, 0, 0, 0)
   emit_shdr(1, 1, 6, text_off, tlen, 0, 0, if is_arm64 != 0 { 4 } else { 16 })
   emit_shdr(7, 1, 2, rodata_off, rlen, 0, 0, 8)
-  emit_shdr(15, 2, 0, symtab_off, symtab_sz, 4, 3, 8)
+  emit_shdr(15, 2, 0, symtab_off, symtab_sz, 4, locals, 8)
   emit_shdr(23, 3, 0, strtab_off, stlen, 0, 0, 1)
   emit_shdr(31, 3, 0, shstrtab_off, shstrtab_sz, 0, 0, 1)
   emit_shdr(41, 1, 0, rela_off, 0, 0, 0, 1)
-  if shnum == 8 {
+  if shnum >= 8 {
     emit_shdr(57, 4, 64, rela_off, get(G_RELOC_CNT) * 24, 3, 1, 8)
   }
 
+  if debug != 0 { while get(G_OUT_LEN) < text_off { out_b(0) } }
   // .text + pad8
   let ht = geth(H_TEXT)
   i = 0
@@ -8981,10 +9722,11 @@ fn build_elf64_obj(is_arm64: i64) -> i64 {
   while i < rlen { out_b(r6_get8(hr, i)) i = i + 1 }
   out_pad8(rlen)
 
-  // .symtab (sh_info = 3 locals: NULL, .text, .rodata)
+  // Local section symbols precede globals, including the two debug targets.
   emit_sym(0, 0, 0, 0, 0)
   emit_sym(0, 3, 1, 0, 0)
   emit_sym(0, 3, 2, 0, 0)
+  if debug != 0 { emit_sym(0, 3, 8, 0, 0) emit_sym(0, 3, 9, 0, 0) emit_sym(0, 3, 15, 0, 0) }
   if has_entry != 0 {
     emit_sym(entry_off, 18, 1, 0, if is_arm64 != 0 { 20 } else { 32 })
   }
@@ -9017,10 +9759,15 @@ fn build_elf64_obj(is_arm64: i64) -> i64 {
   out_b(46) out_b(115) out_b(104) out_b(115) out_b(116) out_b(114) out_b(116) out_b(97) out_b(98) out_b(0) // .shstrtab
   out_b(46) out_b(110) out_b(111) out_b(116) out_b(101) out_b(46) out_b(71) out_b(78) out_b(85) out_b(45) out_b(115) out_b(116) out_b(97) out_b(99) out_b(107) out_b(0) // .note.GNU-stack
   out_b(46) out_b(114) out_b(101) out_b(108) out_b(97) out_b(46) out_b(116) out_b(101) out_b(120) out_b(116) out_b(0) // .rela.text
+  if debug != 0 { debug_names()
+    out_b(114) out_b(54) out_b(115) out_b(105) out_b(116) out_b(101) out_b(115) out_b(0) // r6sites
+    out_b(46) out_b(114) out_b(101) out_b(108) out_b(97) out_b(114) out_b(54) out_b(115) out_b(105) out_b(116) out_b(101) out_b(115) out_b(0) // .relar6sites
+    out_b(46) out_b(100) out_b(101) out_b(98) out_b(117) out_b(103) out_b(95) out_b(108) out_b(111) out_b(99) out_b(0) // .debug_loc
+    chk(get(G_OUT_LEN) == shstrtab_off + shstrtab_sz) }
   out_pad8(shstrtab_sz)
 
   // .rela.text
-  if shnum == 8 {
+  if shnum >= 8 {
     let rc = get(G_RELOC_CNT)
     i = 0
     while i < rc {
@@ -9044,6 +9791,7 @@ fn build_elf64_obj(is_arm64: i64) -> i64 {
       i = i + 1
     }
   }
+  if debug != 0 { debug_sections(is_arm64, get(D_CODE_SIZE)) }
   return 0
 }
 
@@ -9349,7 +10097,9 @@ fn main() -> i64 {
   let mut ai = 1
   while ai < argc {
     let ah = r6_argv(ai)
-    if hstr_eq_2(ah, 45, 111) != 0 { // -o
+    if hstr_eq_2(ah, 45, 103) != 0 { put(D_DEBUG, 1) }
+    else if i64(r6_len(ah)) == 3 && r6_get8(ah, 0) == 45 && r6_get8(ah, 1) == 79 && r6_get8(ah, 2) == 48 { put(D_NOOPT, 1) }
+    else if hstr_eq_2(ah, 45, 111) != 0 { // -o
       ai = ai + 1 chk(ai < argc)
       puth(G_OUT_PATH_H, r6_argv(ai))
     } else if hstr_eq_5(ah, 45, 45, 108, 105, 98) != 0 { // --lib
@@ -9381,6 +10131,7 @@ fn main() -> i64 {
     ai = ai + 1
   }
 
+  if get(D_DEBUG) != 0 { chk(get(G_EXE_MODE) == 0) }
   // Load source from file arg or stdin
   if i64(u64(in_path_h)) != 0 {
     let fh = r6_file_read(in_path_h)
@@ -9504,6 +10255,9 @@ fn main() -> i64 {
     eb(0xC3)              // ret
   }
 
+  puth(D_PATH, in_path_h)
+  put(D_ACTIVE, 1)
+  if get(D_DEBUG) != 0 { index_source() puth(D_VARS, r6_alloc(3145728u64)) }
   // Pass 1: Scan top-level declarations, consts, services, structs, exports, externs & record body offsets
   put(G_POS, 0)
   next_tok()
@@ -9575,7 +10329,13 @@ fn main() -> i64 {
     fi = fi + 1
   }
 
+  if get(D_ERRORS) != 0 { abort(2) }
+  put(D_ACTIVE, 0)
   resolve_all_fixups()
+  if get(D_DEBUG) != 0 {
+    put(D_CODE_SIZE, get(G_TEXT_LEN))
+    if tgt == 0 { trace_emit() }
+  }
 
   // Optional .rmi output
   if get(G_RMI_PATH_H) != 0 {

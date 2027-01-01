@@ -9,10 +9,10 @@ program
 // Commands:
 //   runelle2 --version
 //   runelle2 --help
-//   runelle2 build <src.runelle> [-o <out>] [--target <t>] [--lib]
+//   runelle2 build <src.runelle> [-g] [-O0] [-o <out>] [--target <t>] [--lib]
 //                  [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]
 //                  [--runtime <rt.o>] [--link-obj <obj.o>]
-//   runelle2 run <src.runelle> [--import-rmi <p>] [--link-obj <obj.o>]
+//   runelle2 run <src.runelle> [-g] [-O0] [--import-rmi <p>] [--link-obj <obj.o>]
 //                [--runtime <rt.o>] [-- args...]
 //   runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]
 //   runelle2 rmi-hash <file.rmi> [-o <out>]
@@ -566,10 +566,10 @@ fn cmd_help() -> i64 {
   print_lit("Usage:")
   print_lit("  runelle2 --version")
   print_lit("  runelle2 --help")
-  print_lit("  runelle2 build <src.runelle> [-o <out>] [--target <t>] [--lib]")
+  print_lit("  runelle2 build <src.runelle> [-g] [-O0] [-o <out>] [--target <t>] [--lib]")
   print_lit("                 [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]")
   print_lit("                 [--runtime <rt.o>] [--link-obj <obj.o>]")
-  print_lit("  runelle2 run <src.runelle> [--import-rmi <p>] [--link-obj <obj.o>] [-- args...]")
+  print_lit("  runelle2 run <src.runelle> [-g] [-O0] [--import-rmi <p>] [--link-obj <obj.o>] [-- args...]")
   print_lit("  runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]")
   print_lit("  runelle2 rmi-hash <file.rmi> [-o <out>]")
   print_lit("")
@@ -823,10 +823,18 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
   let import_rmis: Handle = hlist_new()
   let link_objs: Handle = hlist_new()
 
+  let mut debug: i64 = 0i64
+  let mut noopt: i64 = 0i64
   let mut ai: i64 = start_idx
   while ai < argc {
     let a: Handle = r6_argv(ai)
-    if eq_lit(a, "-o") != 0i64 {
+    if eq_lit(a, "-g") != 0i64 {
+      r6_free(a)
+      debug = 1i64
+    } else if eq_lit(a, "-O0") != 0i64 {
+      r6_free(a)
+      noopt = 1i64
+    } else if eq_lit(a, "-o") != 0i64 {
       r6_free(a)
       ai = ai + 1i64
       if ai >= argc {
@@ -926,7 +934,7 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
   }
 
   if is_null_h(src_path) != 0i64 {
-    eprint_lit("error: usage: runelle2 build <src.runelle> [-o <out>] [--target <t>] [--lib] [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]")
+    eprint_lit("error: usage: runelle2 build <src.runelle> [-g] [-O0] [-o <out>] [--target <t>] [--lib] [--emit-rmi <p>] [--import-rmi <p>] [--emit-exe <bin>]")
     free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
     hlist_free_all(import_rmis) hlist_free_all(link_objs)
     return 1i64
@@ -1000,6 +1008,8 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
   let rc6: Handle = find_rc6()
   let av: Handle = buf_new(256u64)
   buf_push_arg(av, rc6)
+  if debug != 0i64 { buf_push_arg_lit(av, "-g") }
+  if noopt != 0i64 { buf_push_arg_lit(av, "-O0") }
   buf_push_arg(av, src_path)
   if is_lib != 0i64 {
     buf_push_arg_lit(av, "--lib")
@@ -1083,6 +1093,8 @@ fn cmd_run(argc: i64, start_idx: i64) -> i64 {
   let prog_args: Handle = hlist_new()
   let mut after_sep: i64 = 0i64
 
+  let mut debug: i64 = 0i64
+  let mut noopt: i64 = 0i64
   let mut ai: i64 = start_idx
   while ai < argc {
     let a: Handle = r6_argv(ai)
@@ -1091,6 +1103,12 @@ fn cmd_run(argc: i64, start_idx: i64) -> i64 {
     } else if eq_lit(a, "--") != 0i64 {
       r6_free(a)
       after_sep = 1i64
+    } else if eq_lit(a, "-g") != 0i64 {
+      r6_free(a)
+      debug = 1i64
+    } else if eq_lit(a, "-O0") != 0i64 {
+      r6_free(a)
+      noopt = 1i64
     } else if eq_lit(a, "--import-rmi") != 0i64 {
       r6_free(a)
       ai = ai + 1i64
@@ -1131,7 +1149,7 @@ fn cmd_run(argc: i64, start_idx: i64) -> i64 {
   }
 
   if is_null_h(src_path) != 0i64 {
-    eprint_lit("error: usage: runelle2 run <src.runelle> [-- args...]")
+    eprint_lit("error: usage: runelle2 run <src.runelle> [-g] [-O0] [-- args...]")
     free_opt(explicit_rt)
     hlist_free_all(import_rmis) hlist_free_all(link_objs) hlist_free_all(prog_args)
     return 1i64
@@ -1155,6 +1173,8 @@ fn cmd_run(argc: i64, start_idx: i64) -> i64 {
   let rc6: Handle = find_rc6()
   let av: Handle = buf_new(256u64)
   buf_push_arg(av, rc6)
+  if debug != 0i64 { buf_push_arg_lit(av, "-g") }
+  if noopt != 0i64 { buf_push_arg_lit(av, "-O0") }
   buf_push_arg(av, src_path)
   let n_imp: u64 = hlist_len(import_rmis)
   let mut ii: u64 = 0u64

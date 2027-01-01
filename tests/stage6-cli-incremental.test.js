@@ -138,6 +138,175 @@ test('Stage-6 native CLI (runelle2) & .rmi content-hash incremental DAG build gr
       timeout: 60000,
     });
 
+    await t.test('Stage-6 carets recover only up to the error limit and never publish a failed object', () => {
+      const src = path.join(tmp, 'broken.runelle');
+      const out = path.join(tmp, 'broken.o');
+      fs.writeFileSync(src, 'fn main() -> i64 {\n let x = ;\n x = 7\n missing(1)\n return bad\n}\n');
+      for (const args of [['check', src], ['build', src, '-g', '-o', out]]) {
+        const r = runCli(args);
+        assert.equal(r.status, 2, r.stderr);
+        assert.equal(r.stdout, '');
+        assert.ok(!r.stderr.includes(tmp));
+        assert.match(r.stderr, /broken\.runelle:2:10: error: expected expression\n let x = ;\n {9}\^/);
+        assert.match(r.stderr, /:3:2: error: immutable binding[\s\S]*:4:2: error: unknown function[\s\S]*:5:9: error: unknown name/);
+        assert.ok(!fs.existsSync(out));
+      }
+      fs.writeFileSync(src, 'fn main() -> i64 {\n' + ' unknown\n'.repeat(30) + ' return 0\n}\n');
+      const many = runCli(['check', src]);
+      assert.equal(many.status, 2);
+      assert.equal((many.stderr.match(/error: unknown name/g) || []).length, 16);
+    });
+
+    await t.test('Native debugger locations and trap frames survive both optimization modes', () => {
+      const src = path.join(tmp, 'divide.runelle');
+      const text = [
+        'fn divide(x: i64) -> i64 {', '  let a = 40 + 2', '  return a / x', '}',
+        'fn middle(n: i64) -> i64 {', '  return divide(n)', '}',
+        'fn main() -> i64 {', '  return middle(0)', '}', '',
+      ].join('\n');
+      fs.writeFileSync(src, text);
+      const other = path.join(tmp, 'private-folder');
+      fs.mkdirSync(other);
+      const copy = path.join(other, path.basename(src));
+      fs.writeFileSync(copy, text);
+      const plain = runCli(['run', src]);
+      assert.equal(plain.status, 3);
+      assert.equal(plain.stderr, '');
+      const obj = path.join(tmp, 'locations.o');
+      const exe = path.join(tmp, 'locations');
+      for (const mode of [[], ['-O0']]) {
+        const args = ['-g', ...mode];
+        const trap = runCli(['run', src, ...args]);
+        assert.equal(trap.status, 3, trap.stderr);
+        assert.equal(trap.stderr, 'trap 3\n  at divide divide.runelle:3:12\n  at middle divide.runelle:6:10\n  at main divide.runelle:9:10\n');
+        for (const target of ['x64-elf', 'arm64-elf', 'arm64-macho', 'win64-coff']) {
+          const build = (file) => {
+            const r = runCli(['build', file, ...args, '--target', target, '-o', obj]);
+            assert.equal(r.status, 0, r.stderr);
+            return fs.readFileSync(obj);
+          };
+          const bytes = build(src);
+          assert.ok(bytes.equals(build(copy)), target);
+          assert.ok(!bytes.includes(tmp) && !bytes.includes('private-folder'));
+          assert.ok(bytes.includes('divide.runelle'));
+          if (target.endsWith('-elf')) {
+            const lines = execFileSync('readelf', ['--debug-dump=decodedline', obj], { encoding: 'utf8', env: CLEAN_ENV });
+            for (const n of [3, 6, 9]) assert.match(lines, new RegExp('divide\\.runelle\\s+' + n + '\\s+0x'));
+          } else assert.ok(bytes.includes(target === 'win64-coff' ? '.debug$S' : '__debug_line'));
+        }
+        const linked = runCli(['build', src, ...args, '-o', exe]);
+        assert.equal(linked.status, 0, linked.stderr);
+        assert.ok(!fs.readFileSync(exe).includes(tmp));
+        if (process.env.RUNELLE_TEST_GDB) {
+          const session = spawnSync(process.env.RUNELLE_TEST_GDB, [
+            '-nx', '-batch', '-iex', 'set auto-load off', '-ex', 'set disable-randomization off',
+            '-ex', 'break divide.runelle:3', '-ex', 'run', '-ex', 'bt', '-ex', 'continue', exe,
+          ], { cwd: tmp, encoding: 'utf8', timeout: 30000 });
+          assert.equal(session.status, 0, session.stderr);
+          assert.match(session.stdout, /#0\s+.*divide .*divide\.runelle:3[\s\S]*#1\s+.*middle .*divide\.runelle:6[\s\S]*#2\s+.*main .*divide\.runelle:9/);
+          assert.match(session.stdout, /exited with code 03/);
+        }
+        for (const [stmt, status, col] of [['geis 0 return 0', 2, 3], ['return 9223372036854775807 + 1', 3, 30]]) {
+          const edge = path.join(tmp, 'edge.runelle');
+          fs.writeFileSync(edge, 'fn main() -> i64 {\n  ' + stmt + '\n}\n');
+          const result = runCli(['run', edge, ...args]);
+          assert.equal(result.status, status);
+          assert.equal(result.stderr, 'trap ' + status + '\n  at main edge.runelle:2:' + col + '\n');
+        }
+      }
+    });
+
+    await t.test('C runtime failure maps the external return PC and preserves exit status', () => {
+      const src = path.join(tmp, 'runtime.runelle');
+      for (const [make, use, status] of [['r6_alloc', 'r6_get8', 2], ['r6_atomic_new', 'r6_atomic_add', 3]]) {
+        const signature = status === 2 ? 'u64' : 'i64';
+        const init = status === 2 ? '1u64' : '9223372036854775807';
+        fs.writeFileSync(src, [
+          'extern fn ' + make + '(x: ' + signature + ') -> Handle',
+          'extern fn ' + use + '(h: Handle, n: ' + signature + ') -> i64',
+          'fn main() -> i64 {', '  let h = ' + make + '(' + init + ')',
+          '  return ' + use + '(h, 1)', '}', '',
+        ].join('\n'));
+        for (const mode of [[], ['-g'], ['-O0', '-g']]) {
+          const run = runCli(['run', src, ...mode]);
+          assert.equal(run.status, status, run.stderr);
+          assert.equal(run.stdout, '');
+          const glibc = process.report.getReport().header.glibcVersionRuntime;
+          assert.equal(run.stderr, glibc && mode.length ? 'trap ' + status + '\n  at main runtime.runelle:5:10\n' : '');
+        }
+      }
+    });
+
+    await t.test('Allocator debug ranges include spill slots and exclude stale values', () => {
+      const src = path.join(tmp, 'live.runelle');
+      const vars = Array.from({ length: 18 }, (_, i) => 'v' + i);
+      const text = [
+        'fn many(x: i64) -> i64 {',
+        ...vars.map((name, i) => '  let ' + name + ' = x + ' + (i + 1)),
+        '  let unused = 123', '  return ' + vars.join(' + '), '}',
+        'fn main() -> i64 { return many(5) - 261 }', '',
+      ].join('\n');
+      fs.writeFileSync(src, text);
+      for (const mode of [[], ['-O0']]) {
+        const exe = path.join(tmp, 'live');
+        const build = runCli(['build', src, '-g', ...mode, '-o', exe]);
+        assert.equal(build.status, 0, build.stderr);
+        const loc = execFileSync('readelf', ['--debug-dump=loc', exe], { encoding: 'utf8', env: CLEAN_ENV });
+        assert.match(loc, /DW_OP_breg6 .*-\d+/);
+        assert.match(loc, /DW_OP_reg\d+/);
+        if (process.env.RUNELLE_TEST_GDB) {
+          const session = execFileSync(process.env.RUNELLE_TEST_GDB, [
+            '-nx', '-batch', '-iex', 'set auto-load off', '-ex', 'set disable-randomization off',
+            '-ex', 'tbreak live.runelle:21', '-ex', 'run', '-ex', 'info locals', '-ex', 'continue', exe,
+          ], { cwd: tmp, encoding: 'utf8', timeout: 30000 });
+          for (const [i, name] of vars.entries()) assert.match(session, new RegExp('^' + name + ' = ' + (i + 6) + '$', 'm'));
+          assert.match(session, /unused = <optimized out>/);
+          assert.match(session, /exited normally/);
+        }
+      }
+    });
+
+    // Pinned tool directory is optional. A normal test run still checks all
+    // four native objects above. Foreign link products are inspected only.
+    if (process.env.RUNELLE_TEST_LLVM) {
+      await t.test('Cross-link CodeView/PDB and Mach-O/dSYM with native LLVM tools', () => {
+        const tool = (name, ...args) => execFileSync(path.join(process.env.RUNELLE_TEST_LLVM, name), args, {
+          cwd: tmp, timeout: 30000, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' },
+        });
+        const src = path.join(tmp, 'trace.runelle');
+        fs.writeFileSync(src, 'fn inc(x: i64) -> i64 {\n  let value = x + 1\n  return value + 2\n}\nfn main() -> i64 {\n  return inc(1)\n}\n');
+        // Only supply the Windows import descriptor. The cross-link has no
+        // executable runtime implementation and is never launched.
+        fs.writeFileSync(path.join(tmp, 'rt.def'), 'LIBRARY rt6.dll\nEXPORTS\nr6_abort\n');
+        tool('llvm-dlltool', '-m', 'i386:x86-64', '-d', 'rt.def', '-l', 'rt.lib');
+        for (const mode of [[], ['-O0']]) {
+          for (const [target, file] of [['win64-coff', 't.obj'], ['arm64-macho', 'm.o'], ['arm64-elf', 'a.o'], ['x64-elf', 'x.o']]) {
+            const r = runCli(['build', src, '-g', ...mode, '--target', target, '-o', path.join(tmp, file)]);
+            assert.equal(r.status, 0, r.stderr);
+            if (target !== 'win64-coff') tool('llvm-dwarfdump', '--verify', file);
+          }
+          assert.match(tool('llvm-readobj', '--codeview', 't.obj'), /LineNumberStart: 6/);
+          tool('lld-link', '/entry:runelle_stage6_entry', '/nodefaultlib', '/subsystem:console', '/debug:full',
+            '/pdb:t.pdb', '/pdbaltpath:t.pdb', '/pdbsourcepath:C:\\src', 't.obj', 'rt.lib');
+          const pdb = tool('llvm-pdbutil', 'dump', '-l', '--files', '--symbols', 't.pdb');
+          assert.match(pdb, /trace\.runelle[\s\S]*\b2 0+[\dA-F]+[\s\S]*\b6 0+[\dA-F]+/);
+          assert.match(pdb, /S_GPROC32 .*inc/);
+          assert.match(pdb, /S_LOCAL .*value[\s\S]*S_DEFRANGE_REGISTER/);
+          tool('ld64.lld', '-arch', 'arm64', '-platform_version', 'macos', '11', '11', '-oso_prefix', tmp + '/',
+            '-dylib', '-undefined', 'dynamic_lookup', '-o', 'm.dylib', 'm.o');
+          tool('dsymutil', 'm.dylib', '-o', 'm.dSYM');
+          tool('llvm-dwarfdump', '--verify', 'm.dSYM');
+          assert.match(tool('llvm-dwarfdump', '--debug-info', 'm.dSYM'), /DW_TAG_subprogram[\s\S]*"inc"[\s\S]*DW_TAG_variable[\s\S]*"value"[\s\S]*DW_AT_location/);
+          for (const file of ['m.dylib', 'm.dSYM/Contents/Resources/DWARF/m.dylib', 't.exe', 't.pdb']) {
+            const bytes = fs.readFileSync(path.join(tmp, file));
+            for (const prefix of [tmp, tmp.replaceAll('/', '\\')]) {
+              assert.ok(!bytes.includes(prefix) && !bytes.includes(Buffer.from(prefix, 'utf16le')), file);
+            }
+          }
+        }
+      });
+    }
+
     await t.test('2. runelle2 --version, --help, rmi-hash, check, build & run end-to-end', () => {
       // --version
       const ver = runCli(['--version']);

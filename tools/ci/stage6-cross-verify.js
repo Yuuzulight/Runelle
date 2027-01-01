@@ -848,6 +848,9 @@ function emitTargets(targets, tmp, outDir) {
       };
       emitted[target][w] = { objPath, objBuf };
     }
+    if (outDir && process.env.RUNELLE_DEBUG_PROOF === '1') {
+      manifest.targets[target].debug = require('./stage6-debugger').emit(rc6Exe, flag, tmp, poisonEnv, path.join(outDir, target));
+    }
   }
 
   if (emitted['arm64-elf'] && emitted['arm64-macho']) {
@@ -958,6 +961,10 @@ function main() {
       if (!opts.compileOnly) {
         const expMap = manifest.expectedStdoutByWorkload || { s6_smoke: manifest.expectedStdoutLines };
         linkAndExecAll(opts.target, rtC, objects, tmp, expMap, manifest.expectedExitCodes);
+        if (process.env.RUNELLE_DEBUG_PROOF === '1') {
+          assert.equal(detectHostTarget(), opts.target);
+          require('./stage6-debugger').verify(opts.target, path.join(opts.verifyBundle, opts.target), tmp, entry.debug);
+        }
       }
       const result = {
         target: opts.target,
