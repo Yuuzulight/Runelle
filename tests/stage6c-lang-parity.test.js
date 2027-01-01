@@ -98,7 +98,7 @@ test('Runelle Stage-6c language parity: enums/match/?, strings/tether/ptr_*, gen
     const rc6 = path.join(tmp, 'rc6_3');
     assert.ok(fs.readFileSync(path.join(tmp, 'rc6_2.o')).equals(fs.readFileSync(path.join(tmp, 'rc6_3.o'))),
       'Stage-6 self-host fixed point differs');
-    for (const pass of ['cleanup', 'format', 'owned', 'ranges', 'records', 'dispatch', 'format-expr', 'owned-records', 'object-calls', 'receiver-scope', 'object-targets', 'transfer', 'owned-pairs', 'owned-factory']) {
+    for (const pass of ['cleanup', 'format', 'owned', 'ranges', 'records', 'dispatch', 'format-expr', 'owned-records', 'object-calls', 'receiver-scope', 'object-targets', 'transfer', 'owned-pairs', 'owned-factory', 'owner-composition']) {
       await t.test('Stage-6 ergonomics / ' + pass, () => {
         execFileSync(process.execPath, [path.join(__dirname, 'stage6-' + pass + '.js'), rc6, rt6Obj],
           { env: CLEAN_ENV, timeout: 60000 });
