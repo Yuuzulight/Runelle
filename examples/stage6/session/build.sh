@@ -7,14 +7,23 @@ if [[ $# != 1 && ( $# != 2 || ${2:-} != --local-kit ) ]]; then
 fi
 src=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$src/../../.." && pwd)
-compiler=$(command -v "${RC6:-rc6_3}")
+runtime="$root/runtime/runtime-stage6-vheap.c"
+if [[ -f "$runtime" ]]; then
+  compiler=$(command -v "${RC6:-$root/bin/rc6}")
+else
+  runtime="$root/bootstrap/linux/x64/stage6/runtime-stage6-vheap.c"
+  compiler=$(command -v "${RC6:-rc6_3}")
+fi
 mkdir -- "$1"
 out=$(cd "$1" && pwd)
 flags=(-std=c11 -Wall -Wextra -Werror -Wpedantic -O2)
 if [[ ${SANITIZE:-0} == 1 ]]; then
   flags+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 fi
-cc "${flags[@]}" -c "$root/bootstrap/linux/x64/stage6/runtime-stage6-vheap.c" -o "$out/runtime.o"
+cc "${flags[@]}" -c "$runtime" -o "$out/runtime.o"
+if [[ -n ${RUNELLE_SDL_PREFIX:-} ]]; then
+  flags+=("-I$RUNELLE_SDL_PREFIX/include" "-L$RUNELLE_SDL_PREFIX/lib" "-Wl,-rpath,$RUNELLE_SDL_PREFIX/lib")
+fi
 imports=()
 objects=()
 for name in canvas2d audio_dsp session; do

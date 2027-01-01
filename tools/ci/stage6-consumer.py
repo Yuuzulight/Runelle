@@ -209,6 +209,10 @@ def consume(target, archive, expected, sha):
         print(run('python3', ROOT / 'tests/stage6-loopback.py', binary))
         print(run('node', '--test', ROOT / 'tests/stage6-scope.test.js',
                   env=dict(os.environ, RUNELLE_SCOPE_KIT=str(root), RUNELLE_SCOPE_DUMMY='1')))
+        session_env = dict(PATH='/usr/bin:/bin', LC_ALL='C')
+        if os.environ.get('RUNELLE_SDL_PREFIX'):
+            session_env['RUNELLE_SDL_PREFIX'] = os.environ['RUNELLE_SDL_PREFIX']
+        print(run('bash', root / 'examples/stage6/session/check.sh', env=session_env))
         # Node supplies the local test server only. Build the native companion
         # against the verified archive's compiler and runtime, outside checkout.
         client = Path.cwd() / 'optional registry'

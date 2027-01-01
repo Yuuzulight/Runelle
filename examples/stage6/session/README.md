@@ -1,15 +1,18 @@
 # A bounded Stage-6 SDL session
 
 This opt-in Linux x64 example keeps the new API, app, and tests together.
-The module is built from the checkout, outside the installed stdlib. No
+The Linux x64 source kit includes this example outside the installed stdlib. No
 changes to the shared runtime or compiler are required. Use the trusted
 Stage-6 compiler from the same revision, C11, GNU ld, binutils, coreutils
 and [SDL 2.32.4 headers and runtime](../../../experiments/SDL2.md).
 
 ## Replay without hardware
 
-From the repository root, put rc6_3 on PATH or set RC6 to its absolute
-path. Use a new output directory.
+From the verified Linux x64 kit root, the scripts use bin/rc6 and the bundled
+runtime source. From a checkout, put rc6_3 on PATH or set RC6 to its absolute
+path. Use a new output directory. If SDL is outside the system search paths,
+set RUNELLE_SDL_PREFIX to its trusted SDK root. The resulting binaries use
+that SDK's lib directory at runtime. SDL is not redistributed.
 
 ```sh
 examples/stage6/session/build.sh build-session
