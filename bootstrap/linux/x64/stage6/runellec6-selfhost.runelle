@@ -526,7 +526,7 @@ fn local_ranges() -> i64 {
     let valid = if start == -1 { dv(i + 7) } else {
       start >= 0 && start < end && ir_dst(start) == vr && get(D_IR + start) >= dv(i + 3)
     }
-    if valid != 0 && get(F_LOOP_CNT) == 0 && start < end && reg != -999999 && get(VR_CONST_BASE + vr) < 0 {
+    if valid != 0 && get(F_LOOP_CNT) == 0 && start < end && reg != -999999 && vr_read_const(vr) < 0 {
       let first = get(D_TMP + start + 1)
       let last = get(D_TMP + end)
       // The last use itself can clobber the home. Include its breakpoint
@@ -6166,7 +6166,7 @@ fn opt_copy_prop_and_fold() -> i64 {
     if inputs == 2 { b = vr_resolve_copy(b) put(base + 4, b) }
 
     // Track single-assignment copies (never copy-prop mutable home vregs!)
-    if op == IR_MOV && dst >= 0 && get(VR_MUT_BASE + dst) == 0 && get(VR_MUT_BASE + a) == 0 {
+    if op == IR_MOV && dst >= 0 && vr_read_mut(dst) == 0 && vr_read_mut(a) == 0 {
       put(VR_COPY_BASE + dst, a)
       put(base, IR_NOP)
       i = i + 1
@@ -6174,8 +6174,8 @@ fn opt_copy_prop_and_fold() -> i64 {
     }
 
     // Constant folding & algebraic identities for integer ops
-    let ca = if a >= 0 && a < vc { get(VR_CONST_BASE + a) } else { -1 }
-    let cb = if b >= 0 && b < vc { get(VR_CONST_BASE + b) } else { -1 }
+    let ca = if a >= 0 && a < vc { vr_read_const(a) } else { -1 }
+    let cb = if b >= 0 && b < vc { vr_read_const(b) } else { -1 }
     if op == IR_ADD && ty == TY_U64 && ca >= 0 && cb >= 0 {
       u64_add_to_scr(c_lo(ca), c_hi(ca), c_lo(cb), c_hi(cb))
       let nc = const_add(u64_pack_lo(SCR_BASE + 16), u64_pack_hi(SCR_BASE + 16), 0)
@@ -6189,14 +6189,14 @@ fn opt_copy_prop_and_fold() -> i64 {
       let nc = const_add(u64_pack_lo(SCR_BASE + 16), u64_pack_hi(SCR_BASE + 16), 0)
       put(base, IR_CONST_I) put(base + 3, nc) put(base + 4, 0) put(VR_CONST_BASE + dst, nc)
     } else if (op == IR_ADD || op == IR_SUB || op == IR_XOR || op == IR_OR) && cb >= 0 && c_is_zero(c_lo(cb), c_hi(cb)) != 0 {
-      if get(VR_MUT_BASE + dst) == 0 && get(VR_MUT_BASE + a) == 0 {
+      if vr_read_mut(dst) == 0 && vr_read_mut(a) == 0 {
         put(VR_COPY_BASE + dst, a)
         put(base, IR_NOP)
       } else {
         put(base, IR_MOV) put(base + 4, 0)
       }
     } else if op == IR_MUL && cb >= 0 && c_is_one(c_lo(cb), c_hi(cb)) != 0 {
-      if get(VR_MUT_BASE + dst) == 0 && get(VR_MUT_BASE + a) == 0 {
+      if vr_read_mut(dst) == 0 && vr_read_mut(a) == 0 {
         put(VR_COPY_BASE + dst, a)
         put(base, IR_NOP)
       } else {
@@ -6248,7 +6248,7 @@ fn opt_local_cse() -> i64 {
     if pure != 0 {
       let ty = get(base + 1)
       let dst = get(base + 2)
-      if dst >= 0 && get(VR_MUT_BASE + dst) == 0 && get(VR_MUT_BASE + a) == 0 && (op == IR_FSQRT || get(VR_MUT_BASE + b) == 0) {
+      if dst >= 0 && vr_read_mut(dst) == 0 && vr_read_mut(a) == 0 && (op == IR_FSQRT || vr_read_mut(b) == 0) {
         let mut k = 0
         let mut found = -1
         while k < cse_n {
@@ -6357,13 +6357,13 @@ fn opt_coalesce_dst() -> i64 {
     if coal_ok != 0 {
       let dst = get(base + 2)
       let b = get(base + 4)
-      if dst >= 0 && get(VR_MUT_BASE + dst) == 0 && get(VR_USED_BASE + dst) == 1 {
+      if dst >= 0 && vr_read_mut(dst) == 0 && get(VR_USED_BASE + dst) == 1 {
         let mut j = i + 1
         while j < n && ir_op(j) == IR_NOP { j = j + 1 }
         if j < n && ir_op(j) == IR_MOV && ir_a(j) == dst && get(base + 1) == ir_ty(j) {
           let mdst = ir_dst(j)
           let non_comm = (op == IR_SUB || op == IR_SHL || op == IR_SHR || op == IR_FSUB || op == IR_FDIV)
-          if mdst >= 0 && get(VR_MUT_BASE + mdst) != 0 && (non_comm == 0 || b != mdst) {
+          if mdst >= 0 && vr_read_mut(mdst) != 0 && (non_comm == 0 || b != mdst) {
             put(base + 2, mdst)
             put(IR_BASE + j * 6, IR_NOP)
           }
@@ -6394,7 +6394,7 @@ fn opt_escape_to_region() -> i64 {
   while i < n && ecnt < 32 {
     if ir_op(i) == IR_CALL && ir_a(i) == afid && ir_op(i - 1) == IR_CALL_ARG {
       let sz_vr = ir_a(i - 1)
-      let cid = get(VR_CONST_BASE + sz_vr)
+      let cid = vr_read_const(sz_vr)
       if cid >= 0 && c_hi(cid) == 0 {
         let bytes = c_lo(cid)
         if bytes >= 1 && bytes <= 65536 {
@@ -6626,7 +6626,7 @@ fn opt_refinement() -> i64 {
   // Seed constant ranges
   v = 0
   while v < vc {
-    let cid = get(VR_CONST_BASE + v)
+    let cid = vr_read_const(v)
     if cid >= 0 {
       let lo = c_lo(cid)
       let hi = c_hi(cid)
@@ -6652,14 +6652,14 @@ fn opt_refinement() -> i64 {
       let mut iv = ir_a(j)
       let mut limv = ir_b(j)
       // Resolve single-hop IR_MOV (e.g. i64 -> u64 coercion in while i < n)
-      if get(VR_MUT_BASE + iv) == 0 {
+      if vr_read_mut(iv) == 0 {
         let mut mj = j - 1
         while mj > ls {
           if ir_op(mj) == IR_MOV && ir_dst(mj) == iv { iv = ir_a(mj) break }
           mj = mj - 1
         }
       }
-      if get(VR_MUT_BASE + limv) == 0 {
+      if vr_read_mut(limv) == 0 {
         let mut mj = j - 1
         while mj > ls {
           if ir_op(mj) == IR_MOV && ir_dst(mj) == limv { limv = ir_a(mj) break }
@@ -6679,11 +6679,11 @@ fn opt_refinement() -> i64 {
             }
           } else if ir_op(k) == IR_MOV {
             let srcv = ir_a(k)
-            let scid = get(VR_CONST_BASE + srcv)
+            let scid = vr_read_const(srcv)
             if scid >= 0 && c_is_s32(c_lo(scid), c_hi(scid)) != 0 && c_lo(scid) >= 0 {
               init_ok = 1 init_val = c_lo(scid)
-            } else if get(VR_HAS_RNG_BASE + srcv) != 0 && get(VR_MIN_BASE + srcv) >= 0 {
-              init_ok = 1 init_val = get(VR_MIN_BASE + srcv)
+            } else if vr_read_has_rng(srcv) != 0 && vr_read_min(srcv) >= 0 {
+              init_ok = 1 init_val = vr_read_min(srcv)
             }
           }
           break
@@ -6719,7 +6719,7 @@ fn opt_refinement() -> i64 {
       }
       if init_ok != 0 && defs == 1 && step_ok != 0 {
         put(VR_LOOP_LIM_BASE + iv, limv)
-        if ir_ty(j) == TY_I32 || ir_ty(j) == TY_I64 || (get(VR_HAS_RNG_BASE + limv) != 0 && get(VR_MAX_BASE + limv) < 2147483647) {
+        if ir_ty(j) == TY_I32 || ir_ty(j) == TY_I64 || (vr_read_has_rng(limv) != 0 && vr_read_max(limv) < 2147483647) {
           put(IR_BASE + step_idx * 6 + 5, 1) // i < lim <= INT_MAX => i + 1 cannot overflow!
         }
         // Run refinement inside this loop body [br_j+1 .. le)
@@ -6735,7 +6735,7 @@ fn opt_refinement() -> i64 {
           // update, for the same operands and a stable limit. Do not
           // export it through mutable copies, joins or the loop exit.
           if op == IR_MEM_BOUNDS && bi < step_idx && ir_ty(j) == TY_U64 &&
-             a == ir_a(j) && b == ir_b(j) && get(VR_MUT_BASE + b) == 0 &&
+             a == ir_a(j) && b == ir_b(j) && vr_read_mut(b) == 0 &&
              ir_a(br_j) == ir_dst(j) {
             put(base, IR_NOP)
           }
@@ -6755,7 +6755,7 @@ fn opt_refinement() -> i64 {
     let a = get(base + 3)
     let b = get(base + 4)
     // A mutable home may be reached from a back edge or another arm.
-    if dst >= 0 && get(VR_MUT_BASE + dst) != 0 {
+    if dst >= 0 && vr_read_mut(dst) != 0 {
       put(VR_HAS_RNG_BASE + dst, 0)
       i = i + 1
       continue
@@ -6769,13 +6769,13 @@ fn opt_refinement() -> i64 {
         put(VR_HAS_RNG_BASE + dst, 1)
       }
     } else if op == IR_MOV && dst >= 0 && a >= 0 {
-      if get(VR_HAS_RNG_BASE + a) != 0 && get(VR_LOOP_LIM_BASE + dst) < 0 {
-        put(VR_MIN_BASE + dst, get(VR_MIN_BASE + a))
-        put(VR_MAX_BASE + dst, get(VR_MAX_BASE + a))
+      if vr_read_has_rng(a) != 0 && get(VR_LOOP_LIM_BASE + dst) < 0 {
+        put(VR_MIN_BASE + dst, vr_read_min(a))
+        put(VR_MAX_BASE + dst, vr_read_max(a))
         put(VR_HAS_RNG_BASE + dst, 1)
       }
     } else if op == IR_AND && dst >= 0 && b >= 0 {
-      let bc = get(VR_CONST_BASE + b)
+      let bc = vr_read_const(b)
       if bc >= 0 && c_hi(bc) == 0 && c_lo(bc) >= 0 && c_lo(bc) <= 0x7FFFFFFF {
         put(VR_MIN_BASE + dst, 0)
         put(VR_MAX_BASE + dst, c_lo(bc))
@@ -6786,15 +6786,15 @@ fn opt_refinement() -> i64 {
         put(VR_MIN_BASE + dst, 0)
         put(VR_MAX_BASE + dst, 1)
         put(VR_HAS_RNG_BASE + dst, 1)
-      } else if get(VR_HAS_RNG_BASE + a) != 0 {
-        put(VR_MIN_BASE + dst, get(VR_MIN_BASE + a))
-        put(VR_MAX_BASE + dst, get(VR_MAX_BASE + a))
+      } else if vr_read_has_rng(a) != 0 {
+        put(VR_MIN_BASE + dst, vr_read_min(a))
+        put(VR_MAX_BASE + dst, vr_read_max(a))
         put(VR_HAS_RNG_BASE + dst, 1)
       }
     } else if (op == IR_ADD || op == IR_SUB) && (ty == TY_I32 || ty == TY_I64) && a >= 0 && b >= 0 {
-      if get(VR_HAS_RNG_BASE + a) != 0 && get(VR_HAS_RNG_BASE + b) != 0 {
-        let amin = get(VR_MIN_BASE + a) let amax = get(VR_MAX_BASE + a)
-        let bmin = get(VR_MIN_BASE + b) let bmax = get(VR_MAX_BASE + b)
+      if vr_read_has_rng(a) != 0 && vr_read_has_rng(b) != 0 {
+        let amin = vr_read_min(a) let amax = vr_read_max(a)
+        let bmin = vr_read_min(b) let bmax = vr_read_max(b)
         let cap = if ty == TY_I32 { 1000000000 } else { 4000000000000000000 }
         if amin >= 0 - cap && amax <= cap && bmin >= 0 - cap && bmax <= cap {
           put(base + 5, 1) // proven no overflow!
@@ -6811,9 +6811,9 @@ fn opt_refinement() -> i64 {
         }
       }
     } else if op == IR_MUL && (ty == TY_I32 || ty == TY_I64) && a >= 0 && b >= 0 {
-      if get(VR_HAS_RNG_BASE + a) != 0 && get(VR_HAS_RNG_BASE + b) != 0 {
-        let amin = get(VR_MIN_BASE + a) let amax = get(VR_MAX_BASE + a)
-        let bmin = get(VR_MIN_BASE + b) let bmax = get(VR_MAX_BASE + b)
+      if vr_read_has_rng(a) != 0 && vr_read_has_rng(b) != 0 {
+        let amin = vr_read_min(a) let amax = vr_read_max(a)
+        let bmin = vr_read_min(b) let bmax = vr_read_max(b)
         let cap = if ty == TY_I32 { 46340 } else { 3000000000 }
         if amin >= 0 && amax <= cap && bmin >= 0 && bmax <= cap {
           put(base + 5, 1) // proven no overflow!
@@ -6825,16 +6825,16 @@ fn opt_refinement() -> i64 {
         }
       }
     } else if (op == IR_DIV || op == IR_MOD) && a >= 0 && b >= 0 {
-      if get(VR_HAS_RNG_BASE + b) != 0 && get(VR_MIN_BASE + b) >= 1 {
+      if vr_read_has_rng(b) != 0 && vr_read_min(b) >= 1 {
         put(base + 5, 1) // proven non-zero divisor & != -1!
-        if dst >= 0 && get(VR_HAS_RNG_BASE + a) != 0 && get(VR_MIN_BASE + a) >= 0 && get(VR_LOOP_LIM_BASE + dst) < 0 {
+        if dst >= 0 && vr_read_has_rng(a) != 0 && vr_read_min(a) >= 0 && get(VR_LOOP_LIM_BASE + dst) < 0 {
           if op == IR_MOD {
             put(VR_MIN_BASE + dst, 0)
-            put(VR_MAX_BASE + dst, get(VR_MAX_BASE + b) - 1)
+            put(VR_MAX_BASE + dst, vr_read_max(b) - 1)
             put(VR_HAS_RNG_BASE + dst, 1)
           } else {
-            put(VR_MIN_BASE + dst, get(VR_MIN_BASE + a) / get(VR_MAX_BASE + b))
-            put(VR_MAX_BASE + dst, get(VR_MAX_BASE + a) / get(VR_MIN_BASE + b))
+            put(VR_MIN_BASE + dst, vr_read_min(a) / vr_read_max(b))
+            put(VR_MAX_BASE + dst, vr_read_max(a) / vr_read_min(b))
             put(VR_HAS_RNG_BASE + dst, 1)
           }
         }
@@ -6843,13 +6843,13 @@ fn opt_refinement() -> i64 {
       // geis(a < b) proves a < b downstream
       if a >= 0 && b >= 0 {
         put(VR_LOOP_LIM_BASE + a, b)
-        if get(VR_HAS_RNG_BASE + b) != 0 && get(VR_HAS_RNG_BASE + a) != 0 && get(VR_MIN_BASE + a) >= 0 {
-          let nm = get(VR_MAX_BASE + b) - 1
-          if nm < get(VR_MAX_BASE + a) { put(VR_MAX_BASE + a, nm) }
+        if vr_read_has_rng(b) != 0 && vr_read_has_rng(a) != 0 && vr_read_min(a) >= 0 {
+          let nm = vr_read_max(b) - 1
+          if nm < vr_read_max(a) { put(VR_MAX_BASE + a, nm) }
         }
       }
     } else if op == IR_MEM_BOUNDS && a >= 0 && b >= 0 {
-      if get(VR_HAS_RNG_BASE + a) != 0 && get(VR_MIN_BASE + a) >= 0 && get(VR_HAS_RNG_BASE + b) != 0 && get(VR_MAX_BASE + a) < get(VR_MIN_BASE + b) {
+      if vr_read_has_rng(a) != 0 && vr_read_min(a) >= 0 && vr_read_has_rng(b) != 0 && vr_read_max(a) < vr_read_min(b) {
         put(base, IR_NOP)
       }
     }
@@ -6866,7 +6866,7 @@ fn opt_refinement() -> i64 {
 // region rewriting and coalescing. Neither parse-time indices nor lexical
 // immutability alone prove a value invariant across a back edge.
 fn loop_fixed(v: i64) -> i64 {
-  return if v >= 0 && get(VR_MUT_BASE + v) == 0 && get(VR_USED_BASE + v) == 0 { 1 } else { 0 }
+  return if v >= 0 && vr_read_mut(v) == 0 && get(VR_USED_BASE + v) == 0 { 1 } else { 0 }
 }
 
 fn loop_copy(to: i64, src: i64) -> i64 {
@@ -6968,7 +6968,7 @@ fn opt_loop_preheader() -> i64 {
     let op = ir_op(i)
     let d = ir_dst(i)
     if ir_ty(i) == TY_U64 && ((op >= IR_ADD && op <= IR_MUL) || (op >= IR_AND && op <= IR_XOR)) &&
-       d >= 0 && get(VR_MUT_BASE + d) == 0 && get(VR_USED_BASE + d) == 1 &&
+       d >= 0 && vr_read_mut(d) == 0 && get(VR_USED_BASE + d) == 1 &&
        loop_fixed(ir_a(i)) != 0 && loop_fixed(ir_b(i)) != 0 {
       let a = ir_a(i)
       let r = ir_b(i)
@@ -7018,7 +7018,7 @@ fn regalloc_class(is_xmm: i64, pool_base: i64, pool_cnt: i64, call_cnt: i64) -> 
     let cls_ok = if is_xmm != 0 { ty_is_float(vt) } else { ty_is_float(vt) == 0 }
     let live = get(VR_END_BASE + v) >= 0 && get(VR_START_BASE + v) <= get(VR_END_BASE + v)
     // Skip pure integer constants from consuming precious GPR slots!
-    let skip_const = (is_xmm == 0 && get(VR_CONST_BASE + v) >= 0 && get(VR_MUT_BASE + v) == 0)
+    let skip_const = (is_xmm == 0 && vr_read_const(v) >= 0 && vr_read_mut(v) == 0)
     if cls_ok != 0 && live != 0 && skip_const == 0 {
       put(VR_ORDER_BASE + ord_n, v)
       ord_n = ord_n + 1
@@ -7202,7 +7202,7 @@ fn live_intervals() -> i64 {
           // If defined before loop and used inside/after, or live across back-edge, extend through le
           if vs < ls {
             if ve < le { put(VR_END_BASE + v, le) }
-          } else if get(VR_MUT_BASE + v) != 0 {
+          } else if vr_read_mut(v) != 0 {
             put(VR_START_BASE + v, ls)
             put(VR_END_BASE + v, le)
           }
@@ -7307,6 +7307,11 @@ fn modrm_rbp(r: i64, disp: i64) -> i64 {
   return e32(disp)
 }
 
+fn vr_read_mut(vr: i64) -> i64 { return r6_sget(u64(VR_MUT_BASE + vr)) }
+fn vr_read_const(vr: i64) -> i64 { return r6_sget(u64(VR_CONST_BASE + vr)) }
+fn vr_read_min(vr: i64) -> i64 { return r6_sget(u64(VR_MIN_BASE + vr)) }
+fn vr_read_max(vr: i64) -> i64 { return r6_sget(u64(VR_MAX_BASE + vr)) }
+fn vr_read_has_rng(vr: i64) -> i64 { return r6_sget(u64(VR_HAS_RNG_BASE + vr)) }
 fn vr_location(vr: i64) -> i64 { return r6_sget(u64(VR_REG_BASE + vr)) }
 
 // Keep each instruction's existing scratch register. Negative locations
@@ -7421,8 +7426,8 @@ fn emit_xor_xmm_ro(is_f32: i64, dst: i64, ro_off: i64) -> i64 {
 }
 
 fn load_vr_to_gpr(vr: i64, scratch: i64) -> i64 {
-  let cid = get(VR_CONST_BASE + vr)
-  if cid >= 0 && get(VR_MUT_BASE + vr) == 0 {
+  let cid = vr_read_const(vr)
+  if cid >= 0 && vr_read_mut(vr) == 0 {
     emit_mov_r64_imm(scratch, c_lo(cid), c_hi(cid))
     return scratch
   }
@@ -7432,8 +7437,8 @@ fn load_vr_to_gpr(vr: i64, scratch: i64) -> i64 {
   return scratch
 }
 fn load_vr_to_gpr_copy(vr: i64, dst: i64) -> i64 {
-  let cid = get(VR_CONST_BASE + vr)
-  if cid >= 0 && get(VR_MUT_BASE + vr) == 0 {
+  let cid = vr_read_const(vr)
+  if cid >= 0 && vr_read_mut(vr) == 0 {
     return emit_mov_r64_imm(dst, c_lo(cid), c_hi(cid))
   }
   let r = vr_location(vr)
@@ -7657,8 +7662,8 @@ fn emit_ucomi(is_f32: i64, a: i64, b: i64) -> i64 {
 fn emit_integer_compare(ty: i64, va: i64, vb: i64) -> i64 {
   let w = if ty == TY_I32 { 0 } else { 1 }
   let ra = load_vr_to_gpr(va, 0)
-  let cb = get(VR_CONST_BASE + vb)
-  if cb >= 0 && get(VR_MUT_BASE + vb) == 0 && c_is_s32(c_lo(cb), c_hi(cb)) != 0 {
+  let cb = vr_read_const(vb)
+  if cb >= 0 && vr_read_mut(vb) == 0 && c_is_s32(c_lo(cb), c_hi(cb)) != 0 {
     emit_alu_ri(w, 7, ra, c_lo(cb), c_hi(cb)) // cmp ra, imm
   } else {
     let rb = load_vr_to_gpr(vb, 1)
@@ -7681,9 +7686,9 @@ fn emit_conditional_count(i: i64, n: i64) -> i64 {
   let acc = ir_dst(i + 3)
   let one = ir_dst(i + 2)
   let cid = ir_a(i + 2)
-  if acc < 0 || acc != ir_a(i + 3) || get(VR_MUT_BASE + acc) == 0 ||
+  if acc < 0 || acc != ir_a(i + 3) || vr_read_mut(acc) == 0 ||
      vr_location(acc) < 0 || one != ir_b(i + 3) ||
-     get(VR_MUT_BASE + one) != 0 || get(VR_CONST_BASE + one) != cid ||
+     vr_read_mut(one) != 0 || vr_read_const(one) != cid ||
      c_is_one(c_lo(cid), c_hi(cid)) == 0 { return 0 }
   emit_integer_compare(ir_ty(i), ir_a(i), ir_b(i))
   // RAX is reserved scratch. The comparison has consumed both inputs.
@@ -7750,7 +7755,7 @@ fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) ->
 // Bound the search and stop at any intervening call. Both values are
 // immutable definitions; arbitrary pointer/length arguments do not qualify.
 fn has_double_tether(i: i64, ptr: i64, cap: i64) -> i64 {
-  if get(VR_MUT_BASE + ptr) != 0 || get(VR_MUT_BASE + cap) != 0 { return 0 }
+  if vr_read_mut(ptr) != 0 || vr_read_mut(cap) != 0 { return 0 }
   let mut j = i - 1
   while j >= 5 && j >= i - 64 {
     let op = ir_op(j)
@@ -7786,11 +7791,11 @@ fn emit_double_pair(i: i64, n: i64, trap: i64) -> i64 {
   let next = ir_dst(i + 3)
   let cid = ir_a(i + 2)
   if ir_b(i + 1) != idx || ir_a(i + 3) != idx || ir_b(i + 3) != one ||
-     get(VR_MUT_BASE + one) != 0 || c_is_one(c_lo(cid), c_hi(cid)) == 0 ||
+     vr_read_mut(one) != 0 || c_is_one(c_lo(cid), c_hi(cid)) == 0 ||
      ir_a(i + 4) != next || ir_b(i + 4) != cap ||
      ir_a(i + 5) != ptr || ir_b(i + 5) != next ||
      ir_a(i + 6) != ir_dst(i + 1) || ir_b(i + 6) != ir_dst(i + 5) ||
-     get(VR_MUT_BASE + next) != 0 || get(VR_END_BASE + next) != i + 5 ||
+     vr_read_mut(next) != 0 || get(VR_END_BASE + next) != i + 5 ||
      get(VR_END_BASE + ir_dst(i + 1)) != i + 6 || get(VR_END_BASE + ir_dst(i + 5)) != i + 6 ||
      has_double_tether(i, ptr, cap) == 0 { return 0 }
   // The first successful check proves idx+1 cannot wrap. No effects
@@ -8094,7 +8099,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
     } else if op == IR_TRAP3 {
       emit_trap_jmp(trap3)
     } else if op == IR_CONST_I {
-      if get(VR_MUT_BASE + dst) != 0 && vr_location(dst) != -999999 {
+      if vr_read_mut(dst) != 0 && vr_location(dst) != -999999 {
         let r = vr_location(dst)
         if r >= 0 { emit_mov_r64_imm(r, c_lo(a), c_hi(a)) }
         else { emit_mov_r64_imm(0, c_lo(a), c_hi(a)) emit_store_rbp_r64(spill_disp(r), 0) }
@@ -8127,9 +8132,9 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       let dr = vr_location(dst)
       let target = result_reg(dr, 0)
       // Fast direct in-place when dst == a (e.g. x = x ^ t, i = i + 1)!
-      let cb = get(VR_CONST_BASE + b)
-      let b_is_imm = (cb >= 0 && get(VR_MUT_BASE + b) == 0 && c_is_s32(c_lo(cb), c_hi(cb)) != 0)
-      if dr >= 0 && vr_location(a) == dr && get(VR_CONST_BASE + a) < 0 {
+      let cb = vr_read_const(b)
+      let b_is_imm = (cb >= 0 && vr_read_mut(b) == 0 && c_is_s32(c_lo(cb), c_hi(cb)) != 0)
+      if dr >= 0 && vr_location(a) == dr && vr_read_const(a) < 0 {
         // target already holds a!
         if b_is_imm != 0 {
           let ext = if op == IR_ADD { 0 } else if op == IR_OR { 1 } else if op == IR_AND { 4 } else if op == IR_SUB { 5 } else { 6 }
@@ -8139,12 +8144,12 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
           let opc = if op == IR_ADD { 0x01 } else if op == IR_OR { 0x09 } else if op == IR_AND { 0x21 } else if op == IR_SUB { 0x29 } else { 0x31 }
           emit_alu_rr(w, opc, target, rb)
         }
-      } else if dr >= 0 && (op == IR_ADD || op == IR_AND || op == IR_OR || op == IR_XOR) && vr_location(b) == dr && get(VR_CONST_BASE + b) < 0 {
+      } else if dr >= 0 && (op == IR_ADD || op == IR_AND || op == IR_OR || op == IR_XOR) && vr_location(b) == dr && vr_read_const(b) < 0 {
         let ra = load_vr_to_gpr(a, 0)
         let opc = if op == IR_ADD { 0x01 } else if op == IR_OR { 0x09 } else if op == IR_AND { 0x21 } else { 0x31 }
         emit_alu_rr(w, opc, target, ra)
       } else {
-        let rhs_alias = (dr >= 0 && vr_location(b) == dr && get(VR_CONST_BASE + b) < 0)
+        let rhs_alias = (dr >= 0 && vr_location(b) == dr && vr_read_const(b) < 0)
         let wt = if rhs_alias { 0 } else { target }
         load_vr_to_gpr_copy(a, wt)
         if b_is_imm != 0 {
@@ -8163,8 +8168,8 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
         // No control transfer, delayed argument, or later use can observe
         // this scratch assignment. Keep the frame layout unchanged.
         if dr < 0 && dr != -999999 {
-          if get(D_NOOPT) == 0 && get(G_TARGET) == 0 && wt == 0 && get(VR_MUT_BASE + dst) == 0 &&
-             get(VR_CONST_BASE + dst) < 0 && get(VR_START_BASE + dst) == i &&
+          if get(D_NOOPT) == 0 && get(G_TARGET) == 0 && wt == 0 && vr_read_mut(dst) == 0 &&
+             vr_read_const(dst) < 0 && get(VR_START_BASE + dst) == i &&
              get(VR_END_BASE + dst) == i + 1 && i + 1 < n &&
              ir_op(i + 1) >= IR_CMP_EQ && ir_op(i + 1) <= IR_CMP_GE &&
              ir_ty(i + 1) == ty && ir_a(i + 1) == dst {
@@ -8182,7 +8187,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       let w = if ty == TY_I32 { 0 } else { 1 }
       let chk_ovf = (ty == TY_I32 || ty == TY_I64) && (aux == 0)
       let dr = vr_location(dst)
-      let rhs_alias = (dr >= 0 && vr_location(b) == dr && get(VR_CONST_BASE + b) < 0)
+      let rhs_alias = (dr >= 0 && vr_location(b) == dr && vr_read_const(b) < 0)
       let target = if dr >= 0 && !rhs_alias { dr } else { 0 }
       load_vr_to_gpr_copy(a, target)
       let rb = load_vr_to_gpr(b, 1)
@@ -8234,8 +8239,8 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       let ext = if op == IR_SHL { 4 } else if ty == TY_U64 || ty == TY_HANDLE { 5 } else { 7 }
       let dr = vr_location(dst)
       let target = result_reg(dr, 0)
-      let cb = get(VR_CONST_BASE + b)
-      if cb >= 0 && get(VR_MUT_BASE + b) == 0 {
+      let cb = vr_read_const(b)
+      if cb >= 0 && vr_read_mut(b) == 0 {
         load_vr_to_gpr_copy(a, target)
         emit_shift_ri(w, ext, target, c_lo(cb))
       } else {
@@ -9783,8 +9788,8 @@ fn a64_spill_disp(reg_val: i64) -> i64 {
 }
 
 fn a64_load_gpr(vr: i64, scratch: i64) -> i64 {
-  let cid = get(VR_CONST_BASE + vr)
-  if cid >= 0 && get(VR_MUT_BASE + vr) == 0 {
+  let cid = vr_read_const(vr)
+  if cid >= 0 && vr_read_mut(vr) == 0 {
     a64_mov_imm64(scratch, c_lo(cid), c_hi(cid))
     return scratch
   }
@@ -11979,8 +11984,8 @@ fn wasm_const(t: i64, cid: i64) -> i64 {
 
 fn wasm_get(v: i64) -> i64 {
   chk(u64(v) < u64(get(F_VR_CNT)))
-  let c = get(VR_CONST_BASE + v)
-  if c >= 0 && get(VR_MUT_BASE + v) == 0 {
+  let c = vr_read_const(v)
+  if c >= 0 && vr_read_mut(v) == 0 {
     return wasm_const(get(VR_TY_BASE + v), c)
   }
   return wasm_local(32, v)
@@ -12333,8 +12338,8 @@ fn ptx_word(x: i64) -> i64 {
 
 fn ptx_src(v: i64) -> i64 {
   chk(u64(v) < u64(get(F_VR_CNT)))
-  let cid = get(VR_CONST_BASE + v)
-  if cid >= 0 && get(VR_MUT_BASE + v) == 0 {
+  let cid = vr_read_const(v)
+  if cid >= 0 && vr_read_mut(v) == 0 {
     out_b(48) out_b(120)
     ptx_word(c_hi(cid))
     return ptx_word(c_lo(cid))
@@ -12829,7 +12834,7 @@ fn spirv_fn(fid: i64) -> i64 {
     spirv_fixed(0x071f1d3b04)
     i = 0
     while i < get(F_VR_CNT) {
-      if get(VR_MUT_BASE + i) != 0 {
+      if vr_read_mut(i) != 0 {
         chk(get(VR_TY_BASE + i) == TY_I64)
         let ptr = spirv_id()
         spirv_3(59, 29, ptr, 7)
