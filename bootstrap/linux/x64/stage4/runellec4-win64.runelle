@@ -91,7 +91,7 @@ art add_fixup(code_off:Int, fn_idx:Int, argc:Int, mod_sym:Int)->Int {
 // COFF .text relocations: base 4600000, stride 4 (code_off, kind, target, 0), cnt in cell 20
 // kind: 2 = .rdata section symbol (IMAGE_REL_AMD64_REL32), 4 = extern symbol (IMAGE_REL_AMD64_REL32)
 art add_reloc(code_off:Int, kind:Int, target:Int, addend:Int)->Int {
-  chk(lt(get(20), 65535))
+  chk(lt(get(20), 131072))
   put(42, add(4600000, mul(get(20), 4)))
   put(get(42), code_off)
   put(add(get(42), 1), kind)
@@ -459,6 +459,9 @@ art next_tok()->Int {
     lex_two(124, 124, 208) // ||
     lex_two(60, 60, 209)   // <<
     lex_two(62, 62, 210)   // >>
+    lex_two(43, 37, 211)   // +%
+    lex_two(45, 37, 212)   // -%
+    lex_two(42, 37, 213)   // *%
     if eq(get(70), 0) {
       chk(land(lt(32, get(68)), lt(get(68), 127)))
       put(2, get(68))
@@ -786,30 +789,32 @@ art emit_jz_trap2()->Int { eb2(15, 132) return emit_jmp_trap(get(24)) }
 art emit_jz_trap3()->Int { eb2(15, 132) return emit_jmp_trap(get(25)) }
 art emit_js_trap2()->Int { eb2(15, 136) return emit_jmp_trap(get(24)) }
 
-// Strict Win64 MS-ABI call setup/teardown for k in 0..8 args pushed onto stack:
+// Strict Win64 MS-ABI call setup/teardown for k in 0..16 args pushed onto stack:
 //   - 16-byte aligned rsp before `call`
 //   - mandatory 32-byte shadow space at [rsp+0x00..0x1f]
 //   - register args 0..3 in ecx, edx, r8d, r9d
-//   - stack args 4..7 at [rsp+0x20], [rsp+0x28], [rsp+0x30], [rsp+0x38]
+//   - stack args 4..15 at [rsp+0x20 + (i-4)*8]
 art emit_call_prep(k:Int)->Int {
   eb3(72, 137, 227)      // mov rbx, rsp
   eb4(72, 131, 228, 240) // and rsp, -16
-  if lte(k, 4) {
-    eb4(72, 131, 236, 32) // sub rsp, 32 (32B shadow space)
+  put(78, 32)
+  if lt(4, k) {
+    put(79, sub(k, 4))
+    if band(get(79), 1) { inc(79) }
+    put(78, add(32, mul(get(79), 8)))
+  }
+  if lte(get(78), 127) {
+    eb4(72, 131, 236, get(78)) // sub rsp, imm8
   } else {
-    if lte(k, 6) {
-      eb4(72, 131, 236, 48) // sub rsp, 48 (32B shadow + 2 stack slots)
-    } else {
-      eb4(72, 131, 236, 64) // sub rsp, 64 (32B shadow + 4 stack slots)
-    }
+    eb3(72, 129, 236) e32(get(78)) // sub rsp, imm32
   }
   // Copy stack args i = 4..k-1
   put(80, 4)
   while lt(get(80), k) {
     put(81, mul(sub(sub(k, 1), get(80)), 8))    // src off in [rbx + off]
     put(82, add(32, mul(sub(get(80), 4), 8)))   // dst off in [rsp + off]
-    eb3(139, 67, get(81))                       // mov eax, [rbx + src] (zero-ext to rax)
-    eb4(72, 137, 68, 36) eb(get(82))            // mov [rsp + dst], rax
+    if lte(get(81), 127) { eb3(139, 67, get(81)) } else { eb2(139, 131) e32(get(81)) }
+    if lte(get(82), 127) { eb4(72, 137, 68, 36) eb(get(82)) } else { eb4(72, 137, 132, 36) e32(get(82)) }
     inc(80)
   }
   // Load register args i = 0..min(k, 4)-1
@@ -818,10 +823,10 @@ art emit_call_prep(k:Int)->Int {
   put(80, 0)
   while lt(get(80), get(79)) {
     put(81, mul(sub(sub(k, 1), get(80)), 8))
-    if eq(get(80), 0) { eb3(139, 75, get(81)) }     // mov ecx, [rbx + off]
-    if eq(get(80), 1) { eb3(139, 83, get(81)) }     // mov edx, [rbx + off]
-    if eq(get(80), 2) { eb4(68, 139, 67, get(81)) } // mov r8d, [rbx + off]
-    if eq(get(80), 3) { eb4(68, 139, 75, get(81)) } // mov r9d, [rbx + off]
+    if eq(get(80), 0) { if lte(get(81), 127) { eb3(139, 75, get(81)) } else { eb2(139, 139) e32(get(81)) } }
+    if eq(get(80), 1) { if lte(get(81), 127) { eb3(139, 83, get(81)) } else { eb2(139, 147) e32(get(81)) } }
+    if eq(get(80), 2) { if lte(get(81), 127) { eb4(68, 139, 67, get(81)) } else { eb3(68, 139, 131) e32(get(81)) } }
+    if eq(get(80), 3) { if lte(get(81), 127) { eb4(68, 139, 75, get(81)) } else { eb3(68, 139, 139) e32(get(81)) } }
     inc(80)
   }
   return 0
@@ -829,7 +834,12 @@ art emit_call_prep(k:Int)->Int {
 art emit_call_done(k:Int)->Int {
   eb3(72, 137, 220)      // mov rsp, rbx
   if lt(0, k) {
-    eb4(72, 131, 196, mul(k, 8)) // add rsp, k*8
+    put(78, mul(k, 8))
+    if lte(get(78), 127) {
+      eb4(72, 131, 196, get(78)) // add rsp, imm8
+    } else {
+      eb3(72, 129, 196) e32(get(78)) // add rsp, imm32
+    }
   }
   return 0
 }
@@ -869,7 +879,10 @@ art emit_binop(op:Int)->Int {
   if eq(op, 9) { eb2(211, 224) }
   if eq(op, 10) { eb2(211, 248) }
   if eq(op, 11) { eb2(211, 232) }
-  if gte(op, 12) {
+  if eq(op, 20) { eb2(1, 200) }
+  if eq(op, 21) { eb2(41, 200) }
+  if eq(op, 22) { eb3(15, 175, 193) }
+  if land(gte(op, 12), lte(op, 17)) {
     eb2(57, 200) // cmp eax, ecx
     put(83, 148)
     if eq(op, 13) { put(83, 149) }
@@ -995,8 +1008,8 @@ art binop_prec(tk:Int)->Int {
   if lor(eq(tk, 203), eq(tk, 204)) { put(83, 6) }
   if lor(lor(eq(tk, 60), eq(tk, 62)), lor(eq(tk, 205), eq(tk, 206))) { put(83, 7) }
   if lor(eq(tk, 209), eq(tk, 210)) { put(83, 8) }
-  if lor(eq(tk, 43), eq(tk, 45)) { put(83, 9) }
-  if lor(eq(tk, 42), lor(eq(tk, 47), eq(tk, 37))) { put(83, 10) }
+  if lor(eq(tk, 43), lor(eq(tk, 45), lor(eq(tk, 211), eq(tk, 212)))) { put(83, 9) }
+  if lor(eq(tk, 42), lor(eq(tk, 47), lor(eq(tk, 37), eq(tk, 213)))) { put(83, 10) }
   return get(83)
 }
 art tk_to_op(tk:Int)->Int {
@@ -1017,6 +1030,9 @@ art tk_to_op(tk:Int)->Int {
   if eq(tk, 205) { put(83, 15) }
   if eq(tk, 62) { put(83, 16) }
   if eq(tk, 206) { put(83, 17) }
+  if eq(tk, 211) { put(83, 20) }
+  if eq(tk, 212) { put(83, 21) }
+  if eq(tk, 213) { put(83, 22) }
   chk(lt(0, get(83)))
   return get(83)
 }
@@ -1624,7 +1640,7 @@ art pnode(mode:Int, a:Int, b:Int)->Int {
         pnode(0, 1, 0)
         eb(80)
         put(91, add(spop(), 1))
-        chk(lte(get(91), 8))
+        chk(lte(get(91), 16))
         spush(get(91))
         if eq(get(2), 44) { next_tok() spush(1) } else { spush(0) }
       }
@@ -1810,7 +1826,7 @@ art pnode(mode:Int, a:Int, b:Int)->Int {
       } else {
         put(34, get(add(2760005, mul(get(99), 8))))
       }
-      emit_user_call(get(99), get(96), get(22))
+      emit_user_call(get(99), get(96), if gte(get(98), 0) { get(98) } else { get(22) })
     }
   }
   return get(40)
@@ -1819,15 +1835,20 @@ art parse_block()->Int { return pnode(7, 0, 0) }
 
 // --- Top-level declarations (Win64 MS-ABI incoming params) ---
 art parse_param_store(idx:Int, disp:Int)->Int {
-  chk(land(gte(idx, 0), lt(idx, 8)))
+  chk(land(gte(idx, 0), lt(idx, 16)))
   if eq(idx, 0) { eb2(137, 141) e32(disp) }                   // mov [rbp+disp], ecx
   if eq(idx, 1) { eb2(137, 149) e32(disp) }                   // mov [rbp+disp], edx
   if eq(idx, 2) { eb3(68, 137, 133) e32(disp) }               // mov [rbp+disp], r8d
   if eq(idx, 3) { eb3(68, 137, 141) e32(disp) }               // mov [rbp+disp], r9d
-  if eq(idx, 4) { eb3(139, 69, 48) eb2(137, 133) e32(disp) }  // [rbp+0x30] (past 32B shadow)
-  if eq(idx, 5) { eb3(139, 69, 56) eb2(137, 133) e32(disp) }  // [rbp+0x38]
-  if eq(idx, 6) { eb3(139, 69, 64) eb2(137, 133) e32(disp) }  // [rbp+0x40]
-  if eq(idx, 7) { eb3(139, 69, 72) eb2(137, 133) e32(disp) }  // [rbp+0x48]
+  if gte(idx, 4) {
+    put(81, add(48, mul(sub(idx, 4), 8)))
+    if lte(get(81), 127) {
+      eb3(139, 69, get(81))                                   // mov eax, [rbp+disp8]
+    } else {
+      eb2(139, 133) e32(get(81))                              // mov eax, [rbp+disp32]
+    }
+    eb2(137, 133) e32(disp)                                   // mov [rbp+disp], eax
+  }
   return 0
 }
 
@@ -1845,7 +1866,7 @@ art parse_extern_fn()->Int {
     next_tok()
     if eq(get(2), 58) { next_tok() parse_type() }
     inc(92)
-    chk(lte(get(92), 8))
+    chk(lte(get(92), 16))
     if eq(get(2), 44) { next_tok() }
   }
   expect(41)
@@ -1873,7 +1894,7 @@ art parse_fn()->Int {
     if eq(get(2), 58) { next_tok() put(95, parse_type()) }
     add_local(spop(), get(95), 1)
     inc(94)
-    chk(lte(get(94), 8))
+    chk(lte(get(94), 16))
     if eq(get(2), 44) { next_tok() }
   }
   expect(41)
@@ -1974,7 +1995,7 @@ art parse_enum()->Int {
         next_tok()
         if eq(get(2), 58) { next_tok() parse_type() }
         inc(96)
-        chk(lte(get(96), 8))
+        chk(lte(get(96), 16))
         if eq(get(2), 44) { next_tok() }
       }
       expect(41)
@@ -2192,7 +2213,8 @@ art emit_coff()->Int {
   if get(80) {
     put(86, add(add(get(85), get(9)), pad4_len(get(9))))
   }
-  put(87, mul(get(20), 10))                               // reloc_sz
+  let rel_ovfl = if gte(get(20), 65535) { 1 } else { 0 }
+  put(87, mul(add(get(20), rel_ovfl), 10))                  // reloc_sz
   put(88, add(add(get(86), get(87)), pad4_len(get(87))))  // symtab_off
 
   // 1. COFF File Header (20 bytes)
@@ -2212,9 +2234,9 @@ art emit_coff()->Int {
   w32(get(84))  // PointerToRawData
   if lt(0, get(20)) { w32(get(86)) } else { w32(0) } // PointerToRelocations
   w32(0)        // PointerToLinenumbers
-  w16(get(20))  // NumberOfRelocations
+  w16(if rel_ovfl { 65535 } else { get(20) }) // NumberOfRelocations
   w16(0)        // NumberOfLinenumbers
-  w32(1615855648) // 0x60500020: CODE | ALIGN_16BYTES | MEM_EXECUTE | MEM_READ
+  w32(if rel_ovfl { 1632632864 } else { 1615855648 }) // +IMAGE_SCN_LNK_NRELOC_OVFL if needed
 
   // 3. Optional Section Header #2: .rdata (40 bytes)
   if get(80) {
@@ -2244,6 +2266,11 @@ art emit_coff()->Int {
 
   // 6. .text Relocations (10 bytes each) + pad4
   if lt(0, get(20)) {
+    if rel_ovfl {
+      w32(add(get(20), 1))
+      w32(0)
+      w16(0)
+    }
     put(78, 0)
     while lt(get(78), get(20)) {
       put(79, add(4600000, mul(get(78), 4)))

@@ -535,11 +535,13 @@ test('fetched registry dependency compiles & runs natively via zero-Node Stage-4
     ], { cwd: tmp, env: poisonEnv, timeout: 20000 });
     const rc4Exe = path.join(s4Dir, 'rc4_3');
 
+    const rtCliObj = path.join(seedDir, 'runtime-stage4-cli.o');
+    execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(STAGE4_DIR, 'runtime-stage4-cli.c'), '-o', rtCliObj], { cwd: seedDir, env: cleanEnv, timeout: 15000 });
     const pkgExe = path.join(tmp, 'runelle-pkg');
     const stdlibMods = ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash']
       .flatMap(m => ['--lib', path.join(STDLIB_S4_DIR, `${m}.runelle`)]);
     execFileSync('/bin/sh', [
-      STAGE4_BUILD_SH, 'build', '--rc4', rc4Exe, '--runtime-obj', rt4Obj, ...stdlibMods, PKG_SRC_PATH, '-o', pkgExe,
+      STAGE4_BUILD_SH, 'build', '--rc4', rc4Exe, '--runtime-obj', rt4Obj, '--extra-obj', rtCliObj, ...stdlibMods, PKG_SRC_PATH, '-o', pkgExe,
     ], { cwd: tmp, env: poisonEnv, timeout: 20000 });
 
     // Publish signed Stage-4 library package via registry-cli

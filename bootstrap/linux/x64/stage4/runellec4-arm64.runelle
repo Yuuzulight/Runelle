@@ -592,6 +592,9 @@ art next_tok()->Int {
     lex_two(124, 124, 208)
     lex_two(60, 60, 209)
     lex_two(62, 62, 210)
+    lex_two(43, 37, 211)
+    lex_two(45, 37, 212)
+    lex_two(42, 37, 213)
     if eq(get(70), 0) {
       chk(land(lt(32, get(68)), lt(get(68), 127)))
       put(2, get(68))
@@ -972,14 +975,40 @@ art emit_epilogue()->Int {
   return ew(0xd65f03c0) // ret
 }
 
-// Pop k pushed args (each 16B on stack) into w0..w(k-1) in AAPCS64 order!
-art emit_pop_call_args(k:Int)->Int {
-  let mut i = sub(k, 1)
-  while gte(i, 0) {
-    emit_pop_w(i)
-    i = sub(i, 1)
+// Pop k pushed args (each 16B on stack) into w0..w7 + outgoing stack area (9..16 args).
+// Returns outgoing stack bytes to release after `bl` (0 when k <= 8).
+art emit_pop_call_args(k:Int, is_ext:Int)->Int {
+  if lte(k, 8) {
+    let mut i = sub(k, 1)
+    while gte(i, 0) {
+      emit_pop_w(i)
+      i = sub(i, 1)
+    }
+    return 0
   }
-  return 0
+  let mut stride = 8
+  if land(is_ext, get(101)) { stride = 4 }
+  let out_sz = mul(shr(add(mul(sub(k, 8), stride), 15), 4), 16)
+  emit_sub_x_imm(31, 31, out_sz)
+  let mut si = 8
+  while lt(si, k) {
+    let src_off = add(out_sz, mul(sub(sub(k, 1), si), 16))
+    let dst_off = mul(sub(si, 8), stride)
+    ew(bor(0xb94003e9, shl(shr(src_off, 2), 10))) // ldr w9, [sp, #src_off]
+    if eq(stride, 8) {
+      ew(bor(0xf90003e9, shl(shr(dst_off, 3), 10))) // str x9, [sp, #dst_off]
+    } else {
+      ew(bor(0xb90003e9, shl(shr(dst_off, 2), 10))) // str w9, [sp, #dst_off]
+    }
+    si = add(si, 1)
+  }
+  let mut ri = 0
+  while lt(ri, 8) {
+    let src_off = add(out_sz, mul(sub(sub(k, 1), ri), 16))
+    ew(bor(0xb94003e0, bor(shl(shr(src_off, 2), 10), ri))) // ldr w<ri>, [sp, #src_off]
+    ri = add(ri, 1)
+  }
+  return add(out_sz, mul(k, 16))
 }
 art emit_ext_call_direct(eidx:Int)->Int {
   use_extern(eidx)
@@ -987,13 +1016,17 @@ art emit_ext_call_direct(eidx:Int)->Int {
   return add_reloc(mul(at, 4), 3, eidx, 0)
 }
 art emit_ext_call(eidx:Int, k:Int)->Int {
-  emit_pop_call_args(k)
-  return emit_ext_call_direct(eidx)
+  let clean = emit_pop_call_args(k, 1)
+  emit_ext_call_direct(eidx)
+  if lt(0, clean) { emit_add_x_imm(31, 31, clean) }
+  return 0
 }
 art emit_user_call(fn_idx:Int, k:Int, msym:Int)->Int {
-  emit_pop_call_args(k)
+  let clean = emit_pop_call_args(k, 0)
   let at = emit_bl_hole()
-  return add_fixup(at, fn_idx, k, msym)
+  add_fixup(at, fn_idx, k, msym)
+  if lt(0, clean) { emit_add_x_imm(31, 31, clean) }
+  return 0
 }
 
 // Checked binary ops: LHS on stack, RHS in w0 -> result in w0
@@ -1042,7 +1075,10 @@ art emit_binop(op:Int)->Int {
   if eq(op, 9) { ew(0x1ac12000) } // lslv w0, w0, w1
   if eq(op, 10) { ew(0x1ac12800) } // asrv w0, w0, w1
   if eq(op, 11) { ew(0x1ac12400) } // lsrv w0, w0, w1
-  if gte(op, 12) {
+  if eq(op, 20) { ew(0x0b010000) } // add w0, w0, w1
+  if eq(op, 21) { ew(0x4b010000) } // sub w0, w0, w1
+  if eq(op, 22) { ew(0x1b017c00) } // mul w0, w0, w1
+  if land(gte(op, 12), lte(op, 17)) {
     emit_cmp_w(0, 1)
     let mut cond = 0
     if eq(op, 12) { cond = 0 }  // EQ
@@ -1166,8 +1202,8 @@ art binop_prec(tk:Int)->Int {
   if lor(eq(tk, 203), eq(tk, 204)) { put(83, 6) }
   if lor(lor(eq(tk, 60), eq(tk, 62)), lor(eq(tk, 205), eq(tk, 206))) { put(83, 7) }
   if lor(eq(tk, 209), eq(tk, 210)) { put(83, 8) }
-  if lor(eq(tk, 43), eq(tk, 45)) { put(83, 9) }
-  if lor(eq(tk, 42), lor(eq(tk, 47), eq(tk, 37))) { put(83, 10) }
+  if lor(eq(tk, 43), lor(eq(tk, 45), lor(eq(tk, 211), eq(tk, 212)))) { put(83, 9) }
+  if lor(eq(tk, 42), lor(eq(tk, 47), lor(eq(tk, 37), eq(tk, 213)))) { put(83, 10) }
   return get(83)
 }
 art tk_to_op(tk:Int)->Int {
@@ -1188,6 +1224,9 @@ art tk_to_op(tk:Int)->Int {
   if eq(tk, 205) { put(83, 15) }
   if eq(tk, 62) { put(83, 16) }
   if eq(tk, 206) { put(83, 17) }
+  if eq(tk, 211) { put(83, 20) }
+  if eq(tk, 212) { put(83, 21) }
+  if eq(tk, 213) { put(83, 22) }
   chk(lt(0, get(83)))
   return get(83)
 }
@@ -1793,7 +1832,7 @@ art pnode(mode:Int, a:Int, b:Int)->Int {
         pnode(0, 1, 0)
         emit_push_w0()
         put(91, add(spop(), 1))
-        chk(lte(get(91), 8))
+        chk(lte(get(91), 16))
         spush(get(91))
         if eq(get(2), 44) { next_tok() spush(1) } else { spush(0) }
       }
@@ -1979,7 +2018,7 @@ art pnode(mode:Int, a:Int, b:Int)->Int {
       } else {
         put(34, get(add(2760005, mul(get(99), 8))))
       }
-      emit_user_call(get(99), get(96), get(22))
+      emit_user_call(get(99), get(96), if gte(get(98), 0) { get(98) } else { get(22) })
     }
   }
   return get(40)
@@ -2001,7 +2040,7 @@ art parse_extern_fn()->Int {
     next_tok()
     if eq(get(2), 58) { next_tok() parse_type() }
     inc(92)
-    chk(lte(get(92), 8))
+    chk(lte(get(92), 16))
     if eq(get(2), 44) { next_tok() }
   }
   expect(41)
@@ -2029,7 +2068,7 @@ art parse_fn()->Int {
     if eq(get(2), 58) { next_tok() put(95, parse_type()) }
     add_local(spop(), get(95), 1)
     inc(94)
-    chk(lte(get(94), 8))
+    chk(lte(get(94), 16))
     if eq(get(2), 44) { next_tok() }
   }
   expect(41)
@@ -2052,10 +2091,16 @@ art parse_fn()->Int {
   ew(0xa9bf7bfd)       // stp x29, x30, [sp, #-16]!
   ew(0x910003fd)       // add x29, sp, #0 (mov x29, sp)
   put(31, ew(0xd10003ff)) // sub sp, sp, #frame_sz (patched below)
-  // Store incoming register args w0..w(param_cnt-1) into local slots 0..param_cnt-1
+  // Store incoming register args w0..w7 & stack args 8..15 into local slots 0..param_cnt-1
   put(99, 0)
   while lt(get(99), get(30)) {
-    emit_store_loc(get(99), get(99))
+    if lt(get(99), 8) {
+      emit_store_loc(get(99), get(99))
+    } else {
+      let src_off = add(16, mul(sub(get(99), 8), 8))
+      ew(bor(0xb94003a9, shl(shr(src_off, 2), 10))) // ldr w9, [x29, #src_off]
+      emit_store_loc(9, get(99))
+    }
     inc(99)
   }
   put(32, 0)
@@ -2131,7 +2176,7 @@ art parse_enum()->Int {
         next_tok()
         if eq(get(2), 58) { next_tok() parse_type() }
         inc(96)
-        chk(lte(get(96), 8))
+        chk(lte(get(96), 16))
         if eq(get(2), 44) { next_tok() }
       }
       expect(41)

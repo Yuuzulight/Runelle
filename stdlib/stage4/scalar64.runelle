@@ -1,0 +1,102 @@
+// Runelle 1.2 Stage-4 Standard Library: First-Class f64, Wrapping u64 & f32 Helpers
+// Built on runtime-stage4-scalar.c (pure C11, zero libm, POSIX + Win32).
+// Kept separate from sys64.runelle so sys64 preserves its exact 71-extern ABI contract.
+module scalar64
+
+extern fn r4_f64_new(lo: Int, hi: Int) -> Int
+extern fn r4_f64_from_i32(v: Int) -> Int
+extern fn r4_f64_to_i32(h: Int) -> Int
+extern fn r4_f64_lo(h: Int) -> Int
+extern fn r4_f64_hi(h: Int) -> Int
+extern fn r4_f64_free(h: Int) -> Int
+extern fn r4_f64_from_f32_bits(bits: Int) -> Int
+extern fn r4_f64_to_f32_bits(h: Int) -> Int
+extern fn r4_f64_add(a: Int, b: Int) -> Int
+extern fn r4_f64_sub(a: Int, b: Int) -> Int
+extern fn r4_f64_mul(a: Int, b: Int) -> Int
+extern fn r4_f64_div(a: Int, b: Int) -> Int
+extern fn r4_f64_mod(a: Int, b: Int) -> Int
+extern fn r4_f64_neg(a: Int) -> Int
+extern fn r4_f64_abs(a: Int) -> Int
+extern fn r4_f64_floor(a: Int) -> Int
+extern fn r4_f64_ceil(a: Int) -> Int
+extern fn r4_f64_round(a: Int) -> Int
+extern fn r4_f64_sqrt(a: Int) -> Int
+extern fn r4_f64_exp(a: Int) -> Int
+extern fn r4_f64_log(a: Int) -> Int
+extern fn r4_f64_pow(a: Int, b: Int) -> Int
+extern fn r4_f64_sin(a: Int) -> Int
+extern fn r4_f64_cos(a: Int) -> Int
+extern fn r4_f64_cmp(a: Int, b: Int) -> Int
+extern fn r4_f64_eq(a: Int, b: Int) -> Int
+extern fn r4_f64_lt(a: Int, b: Int) -> Int
+extern fn r4_f64_lte(a: Int, b: Int) -> Int
+extern fn r4_f64_gt(a: Int, b: Int) -> Int
+extern fn r4_f64_gte(a: Int, b: Int) -> Int
+extern fn r4_f64_parse(str_h: Int) -> Int
+extern fn r4_f64_format(h: Int) -> Int
+extern fn r4_f64_to_fixed(h: Int, digits: Int) -> Int
+
+extern fn r4_u64_add_wrap(a: Int, b: Int) -> Int
+extern fn r4_u64_sub_wrap(a: Int, b: Int) -> Int
+extern fn r4_u64_mul_wrap(a: Int, b: Int) -> Int
+extern fn r4_u64_from_u32(v: Int) -> Int
+extern fn r4_u64_parse(str_h: Int) -> Int
+extern fn r4_u64_format(h: Int) -> Int
+
+extern fn r4_f32_parse_bits(str_h: Int) -> Int
+extern fn r4_f32_format_bits(bits: Int) -> Int
+extern fn r4_f32_neg_bits(bits: Int) -> Int
+extern fn r4_f32_abs_bits(bits: Int) -> Int
+extern fn r4_f32_floor_bits(bits: Int) -> Int
+extern fn r4_f32_ceil_bits(bits: Int) -> Int
+extern fn r4_f32_round_bits(bits: Int) -> Int
+
+export fn f64_new(lo: Int, hi: Int) -> Int { return r4_f64_new(lo, hi) }
+export fn f64_from_i32(v: Int) -> Int { return r4_f64_from_i32(v) }
+export fn f64_to_i32(h: Int) -> Int { return r4_f64_to_i32(h) }
+export fn f64_lo(h: Int) -> Int { return r4_f64_lo(h) }
+export fn f64_hi(h: Int) -> Int { return r4_f64_hi(h) }
+export fn f64_free(h: Int) -> Int { return r4_f64_free(h) }
+export fn f64_from_f32_bits(bits: Int) -> Int { return r4_f64_from_f32_bits(bits) }
+export fn f64_to_f32_bits(h: Int) -> Int { return r4_f64_to_f32_bits(h) }
+export fn f64_add(a: Int, b: Int) -> Int { return r4_f64_add(a, b) }
+export fn f64_sub(a: Int, b: Int) -> Int { return r4_f64_sub(a, b) }
+export fn f64_mul(a: Int, b: Int) -> Int { return r4_f64_mul(a, b) }
+export fn f64_div(a: Int, b: Int) -> Int { return r4_f64_div(a, b) }
+export fn f64_mod(a: Int, b: Int) -> Int { return r4_f64_mod(a, b) }
+export fn f64_neg(a: Int) -> Int { return r4_f64_neg(a) }
+export fn f64_abs(a: Int) -> Int { return r4_f64_abs(a) }
+export fn f64_floor(a: Int) -> Int { return r4_f64_floor(a) }
+export fn f64_ceil(a: Int) -> Int { return r4_f64_ceil(a) }
+export fn f64_round(a: Int) -> Int { return r4_f64_round(a) }
+export fn f64_sqrt(a: Int) -> Int { return r4_f64_sqrt(a) }
+export fn f64_exp(a: Int) -> Int { return r4_f64_exp(a) }
+export fn f64_log(a: Int) -> Int { return r4_f64_log(a) }
+export fn f64_pow(a: Int, b: Int) -> Int { return r4_f64_pow(a, b) }
+export fn f64_sin(a: Int) -> Int { return r4_f64_sin(a) }
+export fn f64_cos(a: Int) -> Int { return r4_f64_cos(a) }
+export fn f64_cmp(a: Int, b: Int) -> Int { return r4_f64_cmp(a, b) }
+export fn f64_eq(a: Int, b: Int) -> Int { return r4_f64_eq(a, b) }
+export fn f64_lt(a: Int, b: Int) -> Int { return r4_f64_lt(a, b) }
+export fn f64_lte(a: Int, b: Int) -> Int { return r4_f64_lte(a, b) }
+export fn f64_gt(a: Int, b: Int) -> Int { return r4_f64_gt(a, b) }
+export fn f64_gte(a: Int, b: Int) -> Int { return r4_f64_gte(a, b) }
+export fn f64_parse(str_h: Int) -> Int { return r4_f64_parse(str_h) }
+export fn f64_format(h: Int) -> Int { return r4_f64_format(h) }
+export fn f64_to_fixed(h: Int, digits: Int) -> Int { return r4_f64_to_fixed(h, digits) }
+
+export fn u64_add_wrap(a: Int, b: Int) -> Int { return r4_u64_add_wrap(a, b) }
+export fn u64_sub_wrap(a: Int, b: Int) -> Int { return r4_u64_sub_wrap(a, b) }
+export fn u64_mul_wrap(a: Int, b: Int) -> Int { return r4_u64_mul_wrap(a, b) }
+export fn u64_from_u32(v: Int) -> Int { return r4_u64_from_u32(v) }
+export fn u64_parse(str_h: Int) -> Int { return r4_u64_parse(str_h) }
+export fn u64_format(h: Int) -> Int { return r4_u64_format(h) }
+
+export fn f32_parse_bits(str_h: Int) -> Int { return r4_f32_parse_bits(str_h) }
+export fn f32_format_bits(bits: Int) -> Int { return r4_f32_format_bits(bits) }
+export fn f32_neg_bits(bits: Int) -> Int { return r4_f32_neg_bits(bits) }
+export fn f32_abs_bits(bits: Int) -> Int { return r4_f32_abs_bits(bits) }
+export fn f32_floor_bits(bits: Int) -> Int { return r4_f32_floor_bits(bits) }
+export fn f32_ceil_bits(bits: Int) -> Int { return r4_f32_ceil_bits(bits) }
+export fn f32_round_bits(bits: Int) -> Int { return r4_f32_round_bits(bits) }

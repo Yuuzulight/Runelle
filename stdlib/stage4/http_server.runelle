@@ -1,0 +1,29 @@
+// Runelle 1.2 Stage-4 Standard Library: Loopback HTTP/1.1 + SSE Server & Client
+// Built on runtime-stage4-ecosys.c (pure C11, POSIX sockets / Win32 Winsock2).
+module http_server
+
+extern fn r4_http_srv_listen(port: Int) -> Int
+extern fn r4_http_srv_port(srv_h: Int) -> Int
+extern fn r4_http_srv_accept(srv_h: Int, timeout_ms: Int) -> Int
+extern fn r4_http_srv_read_req(cli_h: Int, timeout_ms: Int) -> Int
+extern fn r4_http_srv_send_resp(cli_h: Int, status: Int, ctype_h: Int, body_h: Int) -> Int
+extern fn r4_http_srv_send_sse_hdr(cli_h: Int) -> Int
+extern fn r4_http_srv_send_sse_chunk(cli_h: Int, event_h: Int, data_h: Int) -> Int
+extern fn r4_http_srv_close(h: Int) -> Int
+extern fn r4_http_cli_req(method_h: Int, url_h: Int, hdrs_h: Int, body_h: Int, timeout_ms: Int) -> Int
+
+export fn http_srv_listen(port: Int) -> Int { return r4_http_srv_listen(port) }
+export fn http_srv_port(srv_h: Int) -> Int { return r4_http_srv_port(srv_h) }
+export fn http_srv_accept(srv_h: Int, timeout_ms: Int) -> Int { return r4_http_srv_accept(srv_h, timeout_ms) }
+export fn http_srv_read_req(cli_h: Int, timeout_ms: Int) -> Int { return r4_http_srv_read_req(cli_h, timeout_ms) }
+export fn http_srv_send_resp(cli_h: Int, status: Int, ctype_h: Int, body_h: Int) -> Int {
+  return r4_http_srv_send_resp(cli_h, status, ctype_h, body_h)
+}
+export fn http_srv_send_sse_hdr(cli_h: Int) -> Int { return r4_http_srv_send_sse_hdr(cli_h) }
+export fn http_srv_send_sse_chunk(cli_h: Int, event_h: Int, data_h: Int) -> Int {
+  return r4_http_srv_send_sse_chunk(cli_h, event_h, data_h)
+}
+export fn http_srv_close(h: Int) -> Int { return r4_http_srv_close(h) }
+export fn http_cli_req(method_h: Int, url_h: Int, hdrs_h: Int, body_h: Int, timeout_ms: Int) -> Int {
+  return r4_http_cli_req(method_h, url_h, hdrs_h, body_h, timeout_ms)
+}

@@ -605,6 +605,9 @@ fn next_tok() -> Int {
   else if c == 124 && c2 == 124 { tk = 208 } // ||
   else if c == 60 && c2 == 60 { tk = 209 }  // <<
   else if c == 62 && c2 == 62 { tk = 210 }  // >>
+  else if c == 43 && c2 == 37 { tk = 211 }  // +%
+  else if c == 45 && c2 == 37 { tk = 212 }  // -%
+  else if c == 42 && c2 == 37 { tk = 213 }  // *%
   if tk != 0 {
     put(2, tk)
     put(1, st + 2)
@@ -990,8 +993,8 @@ fn binop_prec(tk: Int) -> Int {
   if tk == 203 || tk == 204 { return 6 }                       // == !=
   if tk == 60 || tk == 62 || tk == 205 || tk == 206 { return 7 } // < > <= >=
   if tk == 209 || tk == 210 { return 8 }                       // << >>
-  if tk == 43 || tk == 45 { return 9 }                         // + -
-  if tk == 42 || tk == 47 || tk == 37 { return 10 }            // * / %
+  if tk == 43 || tk == 45 || tk == 211 || tk == 212 { return 9 } // + - +% -%
+  if tk == 42 || tk == 47 || tk == 37 || tk == 213 { return 10 } // * / % *%
   return 0
 }
 fn tk_to_op(tk: Int) -> Int {
@@ -1013,6 +1016,9 @@ fn tk_to_op(tk: Int) -> Int {
   if tk == 206 { return 17 }
   if tk == 207 { return 18 }
   if tk == 208 { return 19 }
+  if tk == 211 { return 20 }
+  if tk == 212 { return 21 }
+  if tk == 213 { return 22 }
   die()
   return 0
 }
@@ -1147,7 +1153,7 @@ fn parse_call_args_list() -> Int {
       let arg = parse_expr(1)
       tlist_push(arg)
       cnt = cnt + 1
-      chk(cnt <= 8)
+      chk(cnt <= 16)
       if get(2) == 44 { next_tok() } else { keep = 0 }
     }
   }
@@ -1306,7 +1312,7 @@ fn parse_named_call(msym_in: Int, nsym_in: Int) -> Int {
     rty = get(FN_BASE + fidx * 8 + 5)
   }
   let node = ast_new(NK_CALL, 0, fidx, ls, argc)
-  ast_set_ex(node, get(22))
+  ast_set_ex(node, if msym >= 0 { msym } else { get(22) })
   ast_set_ty(node, rty)
   put(34, rty)
   return node
@@ -1922,6 +1928,7 @@ fn opt_fold(n: Int) -> Int {
       else if op == 2 { safe = can_sub_i32(a, b) }
       else if op == 3 { safe = can_mul_i32(a, b) }
       else if op == 4 || op == 5 { safe = can_div_i32(a, b) }
+      else if op >= 20 { safe = 0 }
       if safe != 0 {
         return make_int(eval_const_binop(op, a, b))
       }
@@ -3472,6 +3479,13 @@ fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
     if op == 9 { return emit_shift_ri(4, 0, imm) }
     if op == 10 { return emit_shift_ri(7, 0, imm) }
     if op == 11 { return emit_shift_ri(5, 0, imm) }
+    if op == 20 { return emit_alu_ri(0, 0, imm) }
+    if op == 21 { return emit_alu_ri(5, 0, imm) }
+    if op == 22 {
+      if imm == 2 { return eb2(1, 192) }
+      if imm == -1 { return eb2(247, 216) }
+      return emit_imul_rri(0, 0, imm)
+    }
     if imm == 0 { emit_test_rr(0, 0) } else { emit_alu_ri(7, 0, imm) }
     return emit_setcc_eax(cmp_op_to_cc(op))
   }
@@ -3488,6 +3502,9 @@ fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
     if op == 9 { emit_mov_rr(1, r) return emit_shift_rc(4, 0) }
     if op == 10 { emit_mov_rr(1, r) return emit_shift_rc(7, 0) }
     if op == 11 { emit_mov_rr(1, r) return emit_shift_rc(5, 0) }
+    if op == 20 { return emit_alu_rr(0, 0, r) }
+    if op == 21 { return emit_alu_rr(5, 0, r) }
+    if op == 22 { return emit_imul_rr(0, r) }
     emit_alu_rr(7, 0, r)
     return emit_setcc_eax(cmp_op_to_cc(op))
   }
@@ -3502,6 +3519,9 @@ fn emit_eax_binop_simple(op: Int, rhs: Int) -> Int {
   if op == 9 { emit_load_rbp(1, disp) return emit_shift_rc(4, 0) }
   if op == 10 { emit_load_rbp(1, disp) return emit_shift_rc(7, 0) }
   if op == 11 { emit_load_rbp(1, disp) return emit_shift_rc(5, 0) }
+  if op == 20 { return emit_alu_rm(0, 0, disp) }
+  if op == 21 { return emit_alu_rm(5, 0, disp) }
+  if op == 22 { return emit_imul_rm(0, disp) }
   emit_alu_rm(7, 0, disp)
   return emit_setcc_eax(cmp_op_to_cc(op))
 }
@@ -3518,6 +3538,9 @@ fn emit_eax_binop_ecx(op: Int) -> Int {
   if op == 9 { return eb2(211, 224) }
   if op == 10 { return eb2(211, 248) }
   if op == 11 { return eb2(211, 232) }
+  if op == 20 { return eb2(1, 200) }
+  if op == 21 { return eb2(41, 200) }
+  if op == 22 { return eb3(15, 175, 193) }
   eb2(57, 200)
   return emit_setcc_eax(cmp_op_to_cc(op))
 }
@@ -3887,27 +3910,44 @@ fn emit_call_args_and_invoke(is_ext: Int, target: Int, ls: Int, argc: Int, msym:
     return emit_call_aligned(is_ext, target, argc, msym)
   }
 
-  // 7 or 8 args: evaluate all onto stack, pop into r11/r10 + r9..rdi, align, push stack args!
+  // 7..16 args: evaluate all onto stack, align 16B, copy stack args to [rsp+0..], load rdi..r9!
   let mut j = 0
   while j < argc {
     emit_expr(get(LIST_BASE + ls + j))
     emit_push_rax()
     j = j + 1
   }
-  if argc == 8 { emit_pop_to_reg(11) } // arg7 -> r11
-  emit_pop_to_reg(10)                  // arg6 -> r10
-  emit_pop_to_reg(9)                   // arg5 -> r9
-  emit_pop_to_reg(8)                   // arg4 -> r8
-  emit_pop_to_reg(1)                   // arg3 -> rcx
-  emit_pop_to_reg(2)                   // arg2 -> rdx
-  emit_pop_to_reg(6)                   // arg1 -> rsi
-  emit_pop_to_reg(7)                   // arg0 -> rdi
   let sdep = get(46)
   let extra = argc - 6
   let pad = if ((sdep + extra) & 1) != 0 { 8 } else { 0 }
-  if pad != 0 { emit_sub_rsp(8) }
-  if argc == 8 { emit_push_r(11) }
-  emit_push_r(10)
+  let adj = pad + extra * 8
+  emit_sub_rsp(adj)
+  // Copy stack args i = 6..argc-1 to [rsp + (i - 6) * 8]
+  let mut si = 6
+  while si < argc {
+    let src_off = adj + (argc - 1 - si) * 8
+    let dst_off = (si - 6) * 8
+    emit_rex(0, 0, 0) eb(139)
+    if src_off == 0 { eb(4) eb(36) }
+    else if src_off <= 127 { eb(68) eb(36) eb(src_off) }
+    else { eb(132) eb(36) e32(src_off) }
+    eb2(72, 137)
+    if dst_off == 0 { eb2(4, 36) }
+    else if dst_off <= 127 { eb3(68, 36, dst_off) }
+    else { eb2(132, 36) e32(dst_off) }
+    si = si + 1
+  }
+  // Load register args i = 0..5 into rdi, rsi, rdx, rcx, r8, r9
+  let mut ri = 0
+  while ri < 6 {
+    let dst = arg_hw_reg(ri)
+    let src_off = adj + (argc - 1 - ri) * 8
+    emit_rex(0, dst, 0) eb(139)
+    if src_off == 0 { eb(((dst & 7) << 3) | 4) eb(36) }
+    else if src_off <= 127 { eb(68 | ((dst & 7) << 3)) eb(36) eb(src_off) }
+    else { eb(132 | ((dst & 7) << 3)) eb(36) e32(src_off) }
+    ri = ri + 1
+  }
   peep_reset()
   if is_ext != 0 {
     use_extern(target)
@@ -3917,7 +3957,8 @@ fn emit_call_args_and_invoke(is_ext: Int, target: Int, ls: Int, argc: Int, msym:
     eb(232)
     add_fixup(e32(0), target, argc, msym)
   }
-  return emit_add_rsp(pad + extra * 8)
+  put(46, sdep - argc)
+  return emit_add_rsp(adj + argc * 8)
 }
 
 // Helper for internal 2-arg & 3-arg runtime calls (r4_get32, r4_set32, r4_alloc)
@@ -4726,7 +4767,7 @@ fn emit_param_store(idx: Int, slot: Int) -> Int {
     if r >= 0 { return emit_mov_rr(r, src) }
     return emit_store_rbp(disp, src)
   }
-  let src_disp = if idx == 6 { 16 } else { 24 }
+  let src_disp = 16 + (idx - 6) * 8
   if r >= 0 { return emit_load_rbp(r, src_disp) }
   emit_load_rbp(0, src_disp)
   return emit_store_rbp(disp, 0)
@@ -4746,7 +4787,7 @@ fn parse_extern_fn() -> Int {
     next_tok()
     if get(2) == 58 { next_tok() parse_type() }
     pcnt = pcnt + 1
-    chk(pcnt <= 8)
+    chk(pcnt <= 16)
     if get(2) == 44 { next_tok() }
   }
   expect(41)
@@ -4788,7 +4829,7 @@ fn parse_fn() -> Int {
     if get(2) == 58 { next_tok() pty = parse_type() }
     add_scoped_local(psym, pty, 1)
     pcnt = pcnt + 1
-    chk(pcnt <= 8)
+    chk(pcnt <= 16)
     if get(2) == 44 { next_tok() }
   }
   expect(41)
@@ -4973,7 +5014,7 @@ fn parse_enum() -> Int {
         next_tok()
         if get(2) == 58 { next_tok() parse_type() }
         pcnt = pcnt + 1
-        chk(pcnt <= 8)
+        chk(pcnt <= 16)
         if get(2) == 44 { next_tok() }
       }
       expect(41)

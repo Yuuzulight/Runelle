@@ -104,8 +104,20 @@ resolve_pkg_tool() {
   printf '\n' >> "$pkg_comb"
   pkg_obj="$tmp/runelle-pkg.o"
   pkg_bin="$tmp/runelle-pkg"
+  pkg_cli_o=""
+  rt_dir="$(dirname -- "$runtime_obj")"
+  if [ -r "$rt_dir/runtime-stage4-cli.o" ]; then
+    pkg_cli_o="$rt_dir/runtime-stage4-cli.o"
+  elif [ -r "$bin_dir/runtime-stage4-cli.o" ]; then
+    pkg_cli_o="$bin_dir/runtime-stage4-cli.o"
+  else
+    pkg_cli_c="$script_dir/runtime-stage4-cli.c"
+    pkg_cli_o="$tmp/runtime-stage4-cli.o"
+    [ -r "$pkg_cli_c" ] || { echo "runelle-stage4.sh: missing runtime-stage4-cli.c: $pkg_cli_c" >&2; exit 2; }
+    cc -std=c11 -O2 -c "$pkg_cli_c" -o "$pkg_cli_o"
+  fi
   run_bounded "$rc4" < "$pkg_comb" > "$pkg_obj"
-  cc "$runtime_obj" "$pkg_obj" -Wl,-z,noexecstack -o "$pkg_bin"
+  cc "$runtime_obj" "$pkg_cli_o" "$pkg_obj" -Wl,-z,noexecstack -o "$pkg_bin"
 }
 
 canonical_dir() {
@@ -161,7 +173,12 @@ compile_and_link() {
         cp "$obj" "$out_bin"
         ;;
       *)
-        cc "$runtime_obj" "$obj" -Wl,-z,noexecstack -o "$out_bin"
+        if [ -n "${extra_objs:-}" ]; then
+          # shellcheck disable=SC2086
+          cc "$runtime_obj" $extra_objs "$obj" -Wl,-z,noexecstack -o "$out_bin"
+        else
+          cc "$runtime_obj" "$obj" -Wl,-z,noexecstack -o "$out_bin"
+        fi
         ;;
     esac
   fi
@@ -258,11 +275,13 @@ case "$cmd" in
     proj_dir=""
     out_bin=""
     emit_obj=""
+    extra_objs=""
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --bin-dir|--toolchain-dir) [ "$#" -ge 2 ] || usage; bin_dir="$2"; shift 2 ;;
         --rc4)                     [ "$#" -ge 2 ] || usage; rc4="$2"; shift 2 ;;
         --runtime-obj)             [ "$#" -ge 2 ] || usage; runtime_obj="$2"; shift 2 ;;
+        --extra-obj)               [ "$#" -ge 2 ] || usage; extra_objs="${extra_objs:+$extra_objs }$2"; shift 2 ;;
         --pkg-bin)                 [ "$#" -ge 2 ] || usage; pkg_bin="$2"; pkg_bin_explicit=1; shift 2 ;;
         -o|--out)                  [ "$#" -ge 2 ] || usage; out_bin="$2"; shift 2 ;;
         --emit-obj)                [ "$#" -ge 2 ] || usage; emit_obj="$2"; shift 2 ;;

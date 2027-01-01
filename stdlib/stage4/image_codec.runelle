@@ -1,0 +1,21 @@
+// Runelle 1.2 Stage-4 Standard Library: Unified Image Codec (PNG/APNG/GIF/BMP/WebP VP8L)
+// Built on runtime-stage4-ecosys.c (pure C11, zero external image libraries).
+module image_codec
+
+extern fn r4_img_decode(bytes_h: Int) -> Int
+extern fn r4_img_width(img_h: Int) -> Int
+extern fn r4_img_height(img_h: Int) -> Int
+extern fn r4_img_frame_count(img_h: Int) -> Int
+extern fn r4_img_frame_delay_ms(img_h: Int, frame_idx: Int) -> Int
+extern fn r4_img_frame_rgba(img_h: Int, frame_idx: Int) -> Int
+extern fn r4_img_free(img_h: Int) -> Int
+extern fn r4_img_encode_png(rgba_h: Int, w: Int, h: Int) -> Int
+
+export fn img_decode(bytes_h: Int) -> Int { return r4_img_decode(bytes_h) }
+export fn img_width(img_h: Int) -> Int { return r4_img_width(img_h) }
+export fn img_height(img_h: Int) -> Int { return r4_img_height(img_h) }
+export fn img_frame_count(img_h: Int) -> Int { return r4_img_frame_count(img_h) }
+export fn img_frame_delay_ms(img_h: Int, frame_idx: Int) -> Int { return r4_img_frame_delay_ms(img_h, frame_idx) }
+export fn img_frame_rgba(img_h: Int, frame_idx: Int) -> Int { return r4_img_frame_rgba(img_h, frame_idx) }
+export fn img_free(img_h: Int) -> Int { return r4_img_free(img_h) }
+export fn img_encode_png(rgba_h: Int, w: Int, h: Int) -> Int { return r4_img_encode_png(rgba_h, w, h) }

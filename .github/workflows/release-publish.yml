@@ -141,7 +141,7 @@ jobs:
           };
 
           buildTool('runelle', 'runelle-cli.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash'], [rtCliObj]);
-          buildTool('runelle-pkg', 'runelle-pkg.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash'], []);
+          buildTool('runelle-pkg', 'runelle-pkg.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash'], [rtCliObj]);
           buildTool('runelle-lsp', 'runelle-lsp.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'json_dom'], []);
           buildTool('runelle-registry', 'runelle-registry.runelle', ['vec', 'str', 'hashmap', 'io', 'buf', 'hash', 'event_loop', 'json_dom'], [rtEvObj]);
           buildTool('runelle-bindgen', 'runelle-bindgen.runelle', [], []);

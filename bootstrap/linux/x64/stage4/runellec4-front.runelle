@@ -571,10 +571,41 @@ fn tokenize(ctx: Int) -> Int {
       if c == 48 && i + 1 < slen && (r4_get8(src, i + 1) == 120 || r4_get8(src, i + 1) == 88) {
         i = i + 2
         while i < slen && is_alnum(r4_get8(src, i)) != 0 { i = i + 1 }
+        if i - st >= 4 && r4_get8(src, i - 3) == 117 && r4_get8(src, i - 2) == 54 && r4_get8(src, i - 1) == 52 {
+          emit_tok(ctx, 6, st, i - st, line)
+        } else {
+          emit_tok(ctx, 2, st, i - st, line)
+        }
       } else {
         while i < slen && is_dig(r4_get8(src, i)) != 0 { i = i + 1 }
+        let mut is_flt = 0
+        if i + 1 < slen && r4_get8(src, i) == 46 && is_dig(r4_get8(src, i + 1)) != 0 {
+          is_flt = 1
+          i = i + 1
+          while i < slen && is_dig(r4_get8(src, i)) != 0 { i = i + 1 }
+        }
+        if i < slen && (r4_get8(src, i) == 101 || r4_get8(src, i) == 69) {
+          let mut j = i + 1
+          if j < slen && (r4_get8(src, j) == 43 || r4_get8(src, j) == 45) { j = j + 1 }
+          if j < slen && is_dig(r4_get8(src, j)) != 0 {
+            is_flt = 1
+            i = j
+            while i < slen && is_dig(r4_get8(src, i)) != 0 { i = i + 1 }
+          }
+        }
+        if i + 3 <= slen && r4_get8(src, i) == 102 && ((r4_get8(src, i + 1) == 51 && r4_get8(src, i + 2) == 50) || (r4_get8(src, i + 1) == 54 && r4_get8(src, i + 2) == 52)) {
+          is_flt = 1
+          i = i + 3
+        }
+        if is_flt == 0 && i + 3 <= slen && r4_get8(src, i) == 117 && r4_get8(src, i + 1) == 54 && r4_get8(src, i + 2) == 52 {
+          i = i + 3
+          emit_tok(ctx, 6, st, i - st, line)
+        } else if is_flt != 0 {
+          emit_tok(ctx, 5, st, i - st, line)
+        } else {
+          emit_tok(ctx, 2, st, i - st, line)
+        }
       }
-      emit_tok(ctx, 2, st, i - st, line)
     } else if c == 34 {
       let st = i
       let sline = line
@@ -628,6 +659,9 @@ fn tokenize(ctx: Int) -> Int {
       else if c == 124 && c2 == 124 { two = 208 }
       else if c == 60 && c2 == 60 { two = 209 }
       else if c == 62 && c2 == 62 { two = 210 }
+      else if c == 43 && c2 == 37 { two = 211 }
+      else if c == 45 && c2 == 37 { two = 212 }
+      else if c == 42 && c2 == 37 { two = 213 }
       if two != 0 {
         emit_tok(ctx, two, 0, 0, line)
         i = i + 2
@@ -726,7 +760,8 @@ fn peek_a(ctx: Int, delta: Int) -> Int {
 // ============================================================================
 // Type Nodes (in arena)
 //   kind: 0=UNKNOWN, 1=INT, 2=STRING, 3=BOOL, 4=PARAM(sym),
-//         5=NAMED(name_sym, args_list), 6=FN(params_list, ret_ty)
+//         5=NAMED(name_sym, args_list), 6=FN(params_list, ret_ty),
+//         7=U64, 8=F32, 9=F64
 // Node layout: [0]=kind, [1]=a, [2]=b
 // ============================================================================
 
@@ -742,6 +777,9 @@ fn ty_unknown(ctx: Int) -> Int { return cg(ctx, 126) }
 fn ty_int(ctx: Int) -> Int { return cg(ctx, 127) }
 fn ty_str(ctx: Int) -> Int { return cg(ctx, 128) }
 fn ty_bool(ctx: Int) -> Int { return cg(ctx, 129) }
+fn ty_u64(ctx: Int) -> Int { return cg(ctx, 133) }
+fn ty_f32(ctx: Int) -> Int { return cg(ctx, 134) }
+fn ty_f64(ctx: Int) -> Int { return cg(ctx, 135) }
 
 fn ty_kind(ctx: Int, t: Int) -> Int { if t == 0 { return 0 } return ag(ctx, t, 0) }
 fn ty_is_unknown(ctx: Int, t: Int) -> Int { if t == 0 || ag(ctx, t, 0) == 0 { return 1 } return 0 }
@@ -750,7 +788,7 @@ fn ty_eq(ctx: Int, a: Int, b: Int) -> Int {
   let ka = ty_kind(ctx, a)
   let kb = ty_kind(ctx, b)
   if ka != kb { return 0 }
-  if ka <= 3 { return 1 }
+  if ka <= 3 || ka >= 7 { return 1 }
   if ka == 4 {
     if ag(ctx, a, 1) == ag(ctx, b, 1) { return 1 }
     return 0
@@ -788,9 +826,9 @@ fn ty_compat(ctx: Int, expected: Int, actual: Int) -> Int {
   if ty_eq(ctx, expected, actual) != 0 { return 1 }
   // Stage-4 runtime treats Bool/String handles and Int values as 32-bit Int interoperably.
   if (ke == 1 || ke == 2 || ke == 3) && (ka == 1 || ka == 2 || ka == 3) { return 1 }
-  // Allow passing a raw Int handle only when NOT mismatched struct/enum/fn types.
-  if ke == 1 && (ka == 5 || ka == 6) { return 1 }
-  if (ke == 5 || ke == 6) && ka == 1 { return 1 }
+  // Allow passing a raw Int handle only when NOT mismatched struct/enum/fn/scalar types.
+  if ke == 1 && (ka == 5 || ka == 6 || ka >= 7) { return 1 }
+  if (ke == 5 || ke == 6 || ke >= 7) && ka == 1 { return 1 }
   return 0
 }
 
@@ -805,7 +843,7 @@ fn ty_strict_compat(ctx: Int, expected: Int, actual: Int) -> Int {
 
 fn ty_contains_param(ctx: Int, t: Int) -> Int {
   let k = ty_kind(ctx, t)
-  if k <= 3 { return 0 }
+  if k <= 3 || k >= 7 { return 0 }
   if k == 4 { return 1 }
   if k == 5 {
     let mut p = ag(ctx, t, 2)
@@ -828,7 +866,7 @@ fn ty_contains_param(ctx: Int, t: Int) -> Int {
 
 fn ty_subst(ctx: Int, t: Int, tmap: Int) -> Int {
   let k = ty_kind(ctx, t)
-  if k <= 3 { return t }
+  if k <= 3 || k >= 7 { return t }
   if k == 4 {
     let found = pmap_find(ctx, tmap, ag(ctx, t, 1))
     if found >= 0 { return found }
@@ -862,6 +900,9 @@ fn ty_mangle_into(ctx: Int, b: Int, t: Int, nested: Int) -> Int {
   let k = ty_kind(ctx, t)
   if k == 0 || k == 1 || k == 3 { return b_push(b, "Int") }
   if k == 2 { return b_push(b, "String") }
+  if k == 7 { return b_push(b, "u64") }
+  if k == 8 { return b_push(b, "f32") }
+  if k == 9 { return b_push(b, "f64") }
   if k == 4 { return b_push_sym(ctx, b, ag(ctx, t, 1)) }
   if k == 5 {
     let args = ag(ctx, t, 2)
@@ -904,7 +945,7 @@ fn ty_mangle_sym(ctx: Int, t: Int) -> Int {
 
 fn ty_stage4_sym(ctx: Int, t: Int) -> Int {
   let k = ty_kind(ctx, t)
-  if k == 0 || k == 1 || k == 3 || k == 6 { return cg(ctx, 40) } // Int
+  if k == 0 || k == 1 || k == 3 || k == 6 || k >= 7 { return cg(ctx, 40) } // Int
   if k == 2 { return cg(ctx, 41) } // String
   if k == 5 {
     if ag(ctx, t, 2) == 0 { return ag(ctx, t, 1) }
@@ -996,8 +1037,8 @@ fn parse_type(ctx: Int, tparams: Int) -> Int {
       bump(ctx)
       rt = parse_type(ctx, tparams)
     }
-    if list_len(ctx, lbuf_head(ctx, plb)) > 7 {
-      fail_msg(line, "Fn type supports at most 7 parameters")
+    if list_len(ctx, lbuf_head(ctx, plb)) > 15 {
+      fail_msg(line, "Fn type supports at most 15 parameters")
     }
     return ty_new(ctx, 6, lbuf_head(ctx, plb), rt)
   }
@@ -1018,6 +1059,9 @@ fn parse_type(ctx: Int, tparams: Int) -> Int {
   if tname == cg(ctx, 40) { return ty_int(ctx) }
   if tname == cg(ctx, 41) { return ty_str(ctx) }
   if tname == cg(ctx, 42) { return ty_bool(ctx) }
+  if tname == cg(ctx, 140) { return ty_u64(ctx) }
+  if tname == cg(ctx, 141) { return ty_f32(ctx) }
+  if tname == cg(ctx, 142) { return ty_f64(ctx) }
   return ty_new(ctx, 5, tname, 0)
 }
 
@@ -1142,8 +1186,8 @@ fn bin_prec(tk: Int) -> Int {
   if tk == 203 || tk == 204 { return 6 } // == !=
   if tk == 60 || tk == 62 || tk == 205 || tk == 206 { return 7 }
   if tk == 209 || tk == 210 { return 8 }
-  if tk == 43 || tk == 45 { return 9 }
-  if tk == 42 || tk == 47 || tk == 37 { return 10 }
+  if tk == 43 || tk == 45 || tk == 211 || tk == 212 { return 9 }
+  if tk == 42 || tk == 47 || tk == 37 || tk == 213 { return 10 }
   return 0
 }
 
@@ -1175,6 +1219,14 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
       bump(ctx)
       if cur_k(ctx) == 2 {
         let n = ex_new(ctx, 1, line)
+        a_set(ctx, n, 2, cur_a(ctx))
+        a_set(ctx, n, 3, cur_b(ctx))
+        a_set(ctx, n, 4, 1)
+        bump(ctx)
+        return n
+      }
+      if cur_k(ctx) == 5 {
+        let n = ex_new(ctx, 20, line)
         a_set(ctx, n, 2, cur_a(ctx))
         a_set(ctx, n, 3, cur_b(ctx))
         a_set(ctx, n, 4, 1)
@@ -1281,6 +1333,21 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
       a_set(ctx, n, 2, cur_a(ctx))
       a_set(ctx, n, 3, cur_b(ctx))
       a_set(ctx, n, 4, 0)
+      bump(ctx)
+      return n
+    }
+    if k == 5 {
+      let n = ex_new(ctx, 20, line)
+      a_set(ctx, n, 2, cur_a(ctx))
+      a_set(ctx, n, 3, cur_b(ctx))
+      a_set(ctx, n, 4, 0)
+      bump(ctx)
+      return n
+    }
+    if k == 6 {
+      let n = ex_new(ctx, 21, line)
+      a_set(ctx, n, 2, cur_a(ctx))
+      a_set(ctx, n, 3, cur_b(ctx))
       bump(ctx)
       return n
     }
@@ -1695,8 +1762,8 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
       }
       expect_tok(ctx, 124)
     }
-    if plist_len(ctx, lbuf_head(ctx, plb)) > 7 {
-      fail_msg(line, "closure supports at most 7 parameters")
+    if plist_len(ctx, lbuf_head(ctx, plb)) > 15 {
+      fail_msg(line, "closure supports at most 15 parameters")
     }
     let mut rt = 0
     if cur_k(ctx) == 200 {
@@ -2661,6 +2728,9 @@ fn emit_op_str(b: Int, op: Int) -> Int {
   if op == 208 { return b_push(b, "||") }
   if op == 209 { return b_push(b, "<<") }
   if op == 210 { return b_push(b, ">>") }
+  if op == 211 { return b_push(b, "+%") }
+  if op == 212 { return b_push(b, "-%") }
+  if op == 213 { return b_push(b, "*%") }
   return 0
 }
 
@@ -3028,7 +3098,7 @@ fn lower_named_fn_value(ctx: Int, fd: Int, targs_in: Int, stmt_b: Int, line: Int
     fail_msg_sym(ctx, line, "type arguments passed to non-generic fn", ag(ctx, fd, 1))
   }
   let arity = plist_len(ctx, params)
-  if arity > 7 { fail_msg_sym(ctx, line, "function value supports at most 7 parameters:", msym) }
+  if arity > 15 { fail_msg_sym(ctx, line, "function value supports at most 15 parameters:", msym) }
   let tag = register_named_fn_closure(ctx, msym, arity)
   let vb = b_new(32)
   b_push(vb, "__r4_fnv_")
@@ -3299,6 +3369,45 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
     cs(ctx, 121, ty_int(ctx))
     return b_take_str(eb)
   }
+  if k == 20 { // FLOAT_LIT (f64 default, f32 if suffixed f32 or ctx_ty==f32 without f64 suffix)
+    let src = cg(ctx, 0)
+    let off = ag(ctx, e, 2)
+    let len = ag(ctx, e, 3)
+    let neg = ag(ctx, e, 4)
+    let mut has_f32 = 0
+    let mut has_f64 = 0
+    if len >= 4 && r4_get8(src, off + len - 3) == 102 {
+      if r4_get8(src, off + len - 2) == 51 && r4_get8(src, off + len - 1) == 50 { has_f32 = 1 }
+      if r4_get8(src, off + len - 2) == 54 && r4_get8(src, off + len - 1) == 52 { has_f64 = 1 }
+    }
+    let use_f32 = if has_f32 != 0 || (has_f64 == 0 && ty_kind(ctx, ctx_ty) == 8) { 1 } else { 0 }
+    let eb = b_new(40)
+    if use_f32 != 0 {
+      cs(ctx, 137, cg(ctx, 137) | 1)
+      b_push(eb, "r4_f32_parse_bits(\"")
+      if neg != 0 { b_push(eb, "-") }
+      b_push_slice(eb, src, off, len)
+      b_push(eb, "\")")
+      cs(ctx, 121, ty_f32(ctx))
+    } else {
+      cs(ctx, 136, cg(ctx, 136) | 1)
+      b_push(eb, "r4_f64_parse(\"")
+      if neg != 0 { b_push(eb, "-") }
+      b_push_slice(eb, src, off, len)
+      b_push(eb, "\")")
+      cs(ctx, 121, ty_f64(ctx))
+    }
+    return b_take_str(eb)
+  }
+  if k == 21 { // U64_LIT
+    cs(ctx, 137, cg(ctx, 137) | 128)
+    let eb = b_new(40)
+    b_push(eb, "r4_u64_parse(\"")
+    b_push_slice(eb, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+    b_push(eb, "\")")
+    cs(ctx, 121, ty_u64(ctx))
+    return b_take_str(eb)
+  }
   if k == 2 { // STR
     let eb = b_new(32)
     b_push_slice(eb, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
@@ -3375,7 +3484,26 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
   }
   if k == 7 { // UNARY
     let op = ag(ctx, e, 2)
-    let sub_s = lower_expr(ctx, ag(ctx, e, 3), tmap, stmt_b, 0)
+    let sub_s = lower_expr(ctx, ag(ctx, e, 3), tmap, stmt_b, ctx_ty)
+    let sk = ty_kind(ctx, cg(ctx, 121))
+    if op == 45 && sk == 9 {
+      cs(ctx, 136, cg(ctx, 136) | 64)
+      let eb = b_new(32)
+      b_push(eb, "r4_f64_neg(")
+      b_push_take(eb, sub_s)
+      b_push(eb, ")")
+      cs(ctx, 121, ty_f64(ctx))
+      return b_take_str(eb)
+    }
+    if op == 45 && sk == 8 {
+      cs(ctx, 137, cg(ctx, 137) | 32)
+      let eb = b_new(32)
+      b_push(eb, "r4_f32_neg_bits(")
+      b_push_take(eb, sub_s)
+      b_push(eb, ")")
+      cs(ctx, 121, ty_f32(ctx))
+      return b_take_str(eb)
+    }
     let eb = b_new(32)
     b_push(eb, "(")
     b_push_byte(eb, op)
@@ -3420,8 +3548,86 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
       cs(ctx, 121, ty_bool(ctx))
       return sc_s
     }
-    let ls = lower_expr(ctx, ag(ctx, e, 3), tmap, stmt_b, 0)
-    let rs = lower_expr(ctx, ag(ctx, e, 4), tmap, stmt_b, 0)
+    let lctx = if ty_kind(ctx, ctx_ty) >= 8 { ctx_ty } else { 0 }
+    let ls = lower_expr(ctx, ag(ctx, e, 3), tmap, stmt_b, lctx)
+    let lt = cg(ctx, 121)
+    let lk = ty_kind(ctx, lt)
+    let rctx = if lk >= 8 { lt } else { lctx }
+    let rs = lower_expr(ctx, ag(ctx, e, 4), tmap, stmt_b, rctx)
+    let rt = cg(ctx, 121)
+    let rk = ty_kind(ctx, rt)
+    if (lk == 9 || rk == 9) && (op == 43 || op == 45 || op == 42 || op == 47 || op == 37 || (op >= 203 && op <= 206) || op == 60 || op == 62) {
+      let eb = b_new(64)
+      if op == 43 { cs(ctx, 136, cg(ctx, 136) | 2) b_push(eb, "r4_f64_add(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_f64(ctx)) return b_take_str(eb) }
+      if op == 45 { cs(ctx, 136, cg(ctx, 136) | 4) b_push(eb, "r4_f64_sub(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_f64(ctx)) return b_take_str(eb) }
+      if op == 42 { cs(ctx, 136, cg(ctx, 136) | 8) b_push(eb, "r4_f64_mul(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_f64(ctx)) return b_take_str(eb) }
+      if op == 47 { cs(ctx, 136, cg(ctx, 136) | 16) b_push(eb, "r4_f64_div(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_f64(ctx)) return b_take_str(eb) }
+      if op == 37 { cs(ctx, 136, cg(ctx, 136) | 32) b_push(eb, "r4_f64_mod(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_f64(ctx)) return b_take_str(eb) }
+      if op == 203 { cs(ctx, 136, cg(ctx, 136) | 128) b_push(eb, "(r4_f64_eq(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") != 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 204 { cs(ctx, 136, cg(ctx, 136) | 128) b_push(eb, "(r4_f64_eq(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") == 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 60 { cs(ctx, 136, cg(ctx, 136) | 256) b_push(eb, "(r4_f64_lt(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") != 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 205 { cs(ctx, 136, cg(ctx, 136) | 512) b_push(eb, "(r4_f64_lte(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") != 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 62 { cs(ctx, 136, cg(ctx, 136) | 1024) b_push(eb, "(r4_f64_gt(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") != 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 206 { cs(ctx, 136, cg(ctx, 136) | 2048) b_push(eb, "(r4_f64_gte(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") != 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      b_free(eb)
+    }
+    if (lk == 8 || rk == 8) && (op == 43 || op == 45 || op == 42 || op == 47 || (op >= 203 && op <= 206) || op == 60 || op == 62) {
+      let eb = b_new(64)
+      if op == 43 { cs(ctx, 137, cg(ctx, 137) | 2) b_push(eb, "r4_f32_add_bits(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_f32(ctx)) return b_take_str(eb) }
+      if op == 45 { cs(ctx, 137, cg(ctx, 137) | 4) b_push(eb, "r4_f32_sub_bits(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_f32(ctx)) return b_take_str(eb) }
+      if op == 42 { cs(ctx, 137, cg(ctx, 137) | 8) b_push(eb, "r4_f32_mul_bits(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_f32(ctx)) return b_take_str(eb) }
+      if op == 47 { cs(ctx, 137, cg(ctx, 137) | 16) b_push(eb, "r4_f32_div_bits(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_f32(ctx)) return b_take_str(eb) }
+      cs(ctx, 137, cg(ctx, 137) | 64)
+      if op == 203 { b_push(eb, "(r4_f32_cmp_bits(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") == 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 204 { b_push(eb, "(r4_f32_cmp_bits(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") != 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 60 { b_push(eb, "(r4_f32_cmp_bits(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") == -1)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 62 { b_push(eb, "(r4_f32_cmp_bits(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") == 1)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      // NaN-safe hoisted cmp for <= and >=
+      let tid = cg(ctx, 123)
+      cs(ctx, 123, tid + 1)
+      let fcb = b_new(24)
+      b_push(fcb, "__r4_fc_")
+      b_push_i32(fcb, tid)
+      let fc_s = b_take_str(fcb)
+      emit_ind(stmt_b, cg(ctx, 33))
+      b_push(stmt_b, "let ")
+      b_push(stmt_b, fc_s)
+      b_push(stmt_b, ": Int = r4_f32_cmp_bits(")
+      b_push_take(stmt_b, ls)
+      b_push(stmt_b, ", ")
+      b_push_take(stmt_b, rs)
+      b_push(stmt_b, ")\n")
+      b_push(eb, "(")
+      b_push(eb, fc_s)
+      if op == 205 { b_push(eb, " == -1 || ") } else { b_push(eb, " == 1 || ") }
+      b_push(eb, fc_s)
+      b_push(eb, " == 0)")
+      cs(ctx, 121, ty_bool(ctx))
+      return b_take_str(eb)
+    }
+    if (lk == 7 || rk == 7) && op != 207 && op != 208 {
+      let eb = b_new(64)
+      if op == 211 { cs(ctx, 137, cg(ctx, 137) | 256) b_push(eb, "r4_u64_add_wrap(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 212 { cs(ctx, 137, cg(ctx, 137) | 512) b_push(eb, "r4_u64_sub_wrap(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 213 { cs(ctx, 137, cg(ctx, 137) | 1024) b_push(eb, "r4_u64_mul_wrap(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 43 { cs(ctx, 137, cg(ctx, 137) | 2048) b_push(eb, "r4_i64_add(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 45 { cs(ctx, 137, cg(ctx, 137) | 4096) b_push(eb, "r4_i64_sub(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 42 { cs(ctx, 137, cg(ctx, 137) | 8192) b_push(eb, "r4_i64_mul(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 47 { cs(ctx, 137, cg(ctx, 137) | 16384) b_push(eb, "r4_i64_div(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 37 { cs(ctx, 137, cg(ctx, 137) | 32768) b_push(eb, "r4_i64_rem(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 38 { cs(ctx, 137, cg(ctx, 137) | 131072) b_push(eb, "r4_i64_and(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 124 { cs(ctx, 137, cg(ctx, 137) | 262144) b_push(eb, "r4_i64_or(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 94 { cs(ctx, 137, cg(ctx, 137) | 524288) b_push(eb, "r4_i64_xor(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 209 { cs(ctx, 137, cg(ctx, 137) | 1048576) b_push(eb, "r4_i64_shl(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 210 { cs(ctx, 137, cg(ctx, 137) | 2097152) b_push(eb, "r4_i64_shr(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ")") cs(ctx, 121, ty_u64(ctx)) return b_take_str(eb) }
+      if op == 203 { cs(ctx, 137, cg(ctx, 137) | 65536) b_push(eb, "(r4_u64_cmp(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") == 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 204 { cs(ctx, 137, cg(ctx, 137) | 65536) b_push(eb, "(r4_u64_cmp(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") != 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 60 { cs(ctx, 137, cg(ctx, 137) | 65536) b_push(eb, "(r4_u64_cmp(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") < 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 205 { cs(ctx, 137, cg(ctx, 137) | 65536) b_push(eb, "(r4_u64_cmp(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") <= 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 62 { cs(ctx, 137, cg(ctx, 137) | 65536) b_push(eb, "(r4_u64_cmp(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") > 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      if op == 206 { cs(ctx, 137, cg(ctx, 137) | 65536) b_push(eb, "(r4_u64_cmp(") b_push_take(eb, ls) b_push(eb, ", ") b_push_take(eb, rs) b_push(eb, ") >= 0)") cs(ctx, 121, ty_bool(ctx)) return b_take_str(eb) }
+      b_free(eb)
+    }
     let eb = b_new(64)
     b_push(eb, "(")
     b_push_take(eb, ls)
@@ -3977,7 +4183,7 @@ fn emit_const_expr_raw(ctx: Int, out_b: Int, e: Int) -> Int {
 // ============================================================================
 
 fn init_ctx(src: Int) -> Int {
-  let ctx = r4_alloc(140 * 4)
+  let ctx = r4_alloc(150 * 4)
   cs(ctx, 0, src)
   cs(ctx, 1, r4_len(src))
   cs(ctx, 2, b_new(16384))
@@ -4064,12 +4270,20 @@ fn init_ctx(src: Int) -> Int {
   cs(ctx, 104, intern_lit(ctx, "bxor"))
   cs(ctx, 105, intern_lit(ctx, "shl"))
   cs(ctx, 106, intern_lit(ctx, "shr"))
+  cs(ctx, 140, intern_lit(ctx, "u64"))
+  cs(ctx, 141, intern_lit(ctx, "f32"))
+  cs(ctx, 142, intern_lit(ctx, "f64"))
 
   // Pre-allocate primitive singleton TypeIds
   cs(ctx, 126, ty_new(ctx, 0, 0, 0))
   cs(ctx, 127, ty_new(ctx, 1, 0, 0))
   cs(ctx, 128, ty_new(ctx, 2, 0, 0))
   cs(ctx, 129, ty_new(ctx, 3, 0, 0))
+  cs(ctx, 133, ty_new(ctx, 7, 0, 0))
+  cs(ctx, 134, ty_new(ctx, 8, 0, 0))
+  cs(ctx, 135, ty_new(ctx, 9, 0, 0))
+  cs(ctx, 136, 0)
+  cs(ctx, 137, 0)
   return ctx
 }
 
@@ -4191,7 +4405,47 @@ fn compile_front(src: Int) -> Int {
     if find_extern_decl(ctx, cg(ctx, 52)) == 0 { b_push(out, "extern fn r4_get32(h: Int, idx: Int) -> Int\n") }
     if find_extern_decl(ctx, cg(ctx, 53)) == 0 { b_push(out, "extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int\n") }
   }
-  if cg(ctx, 16) != 0 || cg(ctx, 29) != 0 { b_push(out, "\n") }
+  let fm = cg(ctx, 136)
+  let sm = cg(ctx, 137)
+  if fm != 0 {
+    if (fm & 1) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_parse")) == 0 { b_push(out, "extern fn r4_f64_parse(s: String) -> Int\n") }
+    if (fm & 2) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_add")) == 0 { b_push(out, "extern fn r4_f64_add(a: Int, b: Int) -> Int\n") }
+    if (fm & 4) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_sub")) == 0 { b_push(out, "extern fn r4_f64_sub(a: Int, b: Int) -> Int\n") }
+    if (fm & 8) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_mul")) == 0 { b_push(out, "extern fn r4_f64_mul(a: Int, b: Int) -> Int\n") }
+    if (fm & 16) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_div")) == 0 { b_push(out, "extern fn r4_f64_div(a: Int, b: Int) -> Int\n") }
+    if (fm & 32) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_mod")) == 0 { b_push(out, "extern fn r4_f64_mod(a: Int, b: Int) -> Int\n") }
+    if (fm & 64) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_neg")) == 0 { b_push(out, "extern fn r4_f64_neg(a: Int) -> Int\n") }
+    if (fm & 128) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_eq")) == 0 { b_push(out, "extern fn r4_f64_eq(a: Int, b: Int) -> Int\n") }
+    if (fm & 256) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_lt")) == 0 { b_push(out, "extern fn r4_f64_lt(a: Int, b: Int) -> Int\n") }
+    if (fm & 512) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_lte")) == 0 { b_push(out, "extern fn r4_f64_lte(a: Int, b: Int) -> Int\n") }
+    if (fm & 1024) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_gt")) == 0 { b_push(out, "extern fn r4_f64_gt(a: Int, b: Int) -> Int\n") }
+    if (fm & 2048) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_gte")) == 0 { b_push(out, "extern fn r4_f64_gte(a: Int, b: Int) -> Int\n") }
+  }
+  if sm != 0 {
+    if (sm & 1) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_parse_bits")) == 0 { b_push(out, "extern fn r4_f32_parse_bits(s: String) -> Int\n") }
+    if (sm & 2) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_add_bits")) == 0 { b_push(out, "extern fn r4_f32_add_bits(a: Int, b: Int) -> Int\n") }
+    if (sm & 4) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_sub_bits")) == 0 { b_push(out, "extern fn r4_f32_sub_bits(a: Int, b: Int) -> Int\n") }
+    if (sm & 8) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_mul_bits")) == 0 { b_push(out, "extern fn r4_f32_mul_bits(a: Int, b: Int) -> Int\n") }
+    if (sm & 16) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_div_bits")) == 0 { b_push(out, "extern fn r4_f32_div_bits(a: Int, b: Int) -> Int\n") }
+    if (sm & 32) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_neg_bits")) == 0 { b_push(out, "extern fn r4_f32_neg_bits(a: Int) -> Int\n") }
+    if (sm & 64) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_cmp_bits")) == 0 { b_push(out, "extern fn r4_f32_cmp_bits(a: Int, b: Int) -> Int\n") }
+    if (sm & 128) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_u64_parse")) == 0 { b_push(out, "extern fn r4_u64_parse(s: String) -> Int\n") }
+    if (sm & 256) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_u64_add_wrap")) == 0 { b_push(out, "extern fn r4_u64_add_wrap(a: Int, b: Int) -> Int\n") }
+    if (sm & 512) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_u64_sub_wrap")) == 0 { b_push(out, "extern fn r4_u64_sub_wrap(a: Int, b: Int) -> Int\n") }
+    if (sm & 1024) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_u64_mul_wrap")) == 0 { b_push(out, "extern fn r4_u64_mul_wrap(a: Int, b: Int) -> Int\n") }
+    if (sm & 2048) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_add")) == 0 { b_push(out, "extern fn r4_i64_add(a: Int, b: Int) -> Int\n") }
+    if (sm & 4096) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_sub")) == 0 { b_push(out, "extern fn r4_i64_sub(a: Int, b: Int) -> Int\n") }
+    if (sm & 8192) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_mul")) == 0 { b_push(out, "extern fn r4_i64_mul(a: Int, b: Int) -> Int\n") }
+    if (sm & 16384) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_div")) == 0 { b_push(out, "extern fn r4_i64_div(a: Int, b: Int) -> Int\n") }
+    if (sm & 32768) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_rem")) == 0 { b_push(out, "extern fn r4_i64_rem(a: Int, b: Int) -> Int\n") }
+    if (sm & 65536) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_u64_cmp")) == 0 { b_push(out, "extern fn r4_u64_cmp(a: Int, b: Int) -> Int\n") }
+    if (sm & 131072) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_and")) == 0 { b_push(out, "extern fn r4_i64_and(a: Int, b: Int) -> Int\n") }
+    if (sm & 262144) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_or")) == 0 { b_push(out, "extern fn r4_i64_or(a: Int, b: Int) -> Int\n") }
+    if (sm & 524288) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_xor")) == 0 { b_push(out, "extern fn r4_i64_xor(a: Int, b: Int) -> Int\n") }
+    if (sm & 1048576) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_shl")) == 0 { b_push(out, "extern fn r4_i64_shl(a: Int, n: Int) -> Int\n") }
+    if (sm & 2097152) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_shr")) == 0 { b_push(out, "extern fn r4_i64_shr(a: Int, n: Int) -> Int\n") }
+  }
+  if cg(ctx, 16) != 0 || cg(ctx, 29) != 0 || fm != 0 || sm != 0 { b_push(out, "\n") }
 
   // Const declarations
   let mut constp = cg(ctx, 17)
@@ -4247,7 +4501,7 @@ fn compile_front(src: Int) -> Int {
   // Defunctionalized closure dispatch switches __r4_clos_call_<arity>
   let am = cg(ctx, 28)
   let mut ar = 0
-  while ar <= 7 {
+  while ar <= 15 {
     if (am & (1 << ar)) != 0 {
       b_push(out, "fn __r4_clos_call_")
       b_push_i32(out, ar)

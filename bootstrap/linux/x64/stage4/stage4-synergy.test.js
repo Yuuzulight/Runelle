@@ -110,9 +110,12 @@ test.describe('Runelle 1.2 Synergy Runtime, Stdlib, CUDA IPC, Workspace & 4-Targ
     execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', RT_AGENT_C, '-o', agentObj], { env: CLEAN_ENV, timeout: 15000 });
     execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', RT_CUDA_C, '-o', cudaObj], { env: CLEAN_ENV, timeout: 15000 });
 
+    const cliObj = path.join(tmp, 'runtime-stage4-cli.o');
+    execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(STAGE4_DIR, 'runtime-stage4-cli.c'), '-o', cliObj], { env: CLEAN_ENV, timeout: 15000 });
+
     // Rebuild runelle-pkg and runellec4-wasm natively with rc4opt_3
     const pkgLibs = ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash'].map(stdlib);
-    pkgExe = compileRunelle('runelle-pkg', pkgLibs, fs.readFileSync(PKG_SRC, 'utf8'));
+    pkgExe = compileRunelle('runelle-pkg', pkgLibs, fs.readFileSync(PKG_SRC, 'utf8'), { extraObjs: [cliObj] });
     wasmExe = compileRunelle('runellec4-wasm', [], fs.readFileSync(WASM_SRC, 'utf8'));
   });
 

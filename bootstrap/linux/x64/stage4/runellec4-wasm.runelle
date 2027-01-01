@@ -53,6 +53,9 @@ const TK_SHR: Int = 207
 const TK_ARROW: Int = 208
 const TK_FATARROW: Int = 209
 const TK_DCOLON: Int = 210
+const TK_ADDW: Int = 211
+const TK_SUBW: Int = 212
+const TK_MULW: Int = 213
 
 // Internal Wasm helper function indices (0..16), user functions start at 17
 const FN_ADD: Int = 0
@@ -81,7 +84,7 @@ const USER_FN_BASE: Int = 17
 const HANDLE_TBL_BASE: Int = 1024
 const MAX_HANDLES: Int = 4096
 const RODATA_BASE: Int = 50176
-const MAX_ARITY: Int = 8
+const MAX_ARITY: Int = 16
 
 // Context slots (64 x i32)
 const C_SRC: Int = 0
@@ -492,6 +495,9 @@ fn lex_all(ctx: Int) -> Int {
       if c == 45 && c2 == 62 { push_tok(ctx, TK_ARROW, i, 2, 0) i = i + 2 continue }
       if c == 61 && c2 == 62 { push_tok(ctx, TK_FATARROW, i, 2, 0) i = i + 2 continue }
       if c == 58 && c2 == 58 { push_tok(ctx, TK_DCOLON, i, 2, 0) i = i + 2 continue }
+      if c == 43 && c2 == 37 { push_tok(ctx, TK_ADDW, i, 2, 0) i = i + 2 continue }
+      if c == 45 && c2 == 37 { push_tok(ctx, TK_SUBW, i, 2, 0) i = i + 2 continue }
+      if c == 42 && c2 == 37 { push_tok(ctx, TK_MULW, i, 2, 0) i = i + 2 continue }
     }
     push_tok(ctx, c, i, 1, 0)
     i = i + 1
@@ -1121,7 +1127,7 @@ fn pass1_collect(ctx: Int) -> Int {
         if tk_cur(ctx) == 44 { adv(ctx) }
       }
       expect(ctx, 41)
-      if pc > MAX_ARITY { die_msg("runellec4-wasm: function exceeds 8 parameters\n") }
+      if pc > MAX_ARITY { die_msg("runellec4-wasm: function exceeds 16 parameters\n") }
       if tk_cur(ctx) == TK_ARROW { adv(ctx) skip_type(ctx) }
       let fns = tbl_ensure(ctx, C_FNS, C_FN_CNT, C_FN_CAP, 5)
       let fi = r4_get32(ctx, C_FN_CNT)
@@ -1210,8 +1216,8 @@ fn bin_prec(k: Int) -> Int {
   if k == TK_EQEQ || k == TK_NEQ { return 6 }
   if k == 60 || k == 62 || k == TK_LE || k == TK_GE { return 7 }
   if k == TK_SHL || k == TK_SHR { return 8 }
-  if k == 43 || k == 45 { return 9 }
-  if k == 42 || k == 47 || k == 37 { return 10 }
+  if k == 43 || k == 45 || k == TK_ADDW || k == TK_SUBW { return 9 }
+  if k == 42 || k == 47 || k == 37 || k == TK_MULW { return 10 }
   return -1
 }
 
@@ -1408,6 +1414,9 @@ fn emit_expr(ctx: Int, min_prec: Int) -> Int {
       else if op == 42 { op_call(b, FN_MUL) }
       else if op == 47 { op_call(b, FN_DIV) }
       else if op == 37 { op_call(b, FN_MOD) }
+      else if op == TK_ADDW { sb_b(b, 0x6a) }
+      else if op == TK_SUBW { sb_b(b, 0x6b) }
+      else if op == TK_MULW { sb_b(b, 0x6c) }
       else if op == 38 { sb_b(b, 0x71) }
       else if op == 124 { sb_b(b, 0x72) }
       else if op == 94 { sb_b(b, 0x73) }

@@ -140,7 +140,7 @@ function bootstrapToolchain(workDir) {
   const pkgObj = path.join(seedDir, 'runelle-pkg.o');
   fs.writeFileSync(pkgObj, mustRun(rc4, pkgComb));
   const pkgBin = path.join(binDir, 'runelle-pkg');
-  execFileSync('cc', [rt4Obj, pkgObj, '-Wl,-z,noexecstack', '-o', pkgBin], { env: CLEAN_ENV, timeout: 15000 });
+  execFileSync('cc', [rt4Obj, rtCliObj, pkgObj, '-Wl,-z,noexecstack', '-o', pkgBin], { env: CLEAN_ENV, timeout: 15000 });
 
   // Compile runelle-cli.runelle with BOTH rc4_3 and rc4opt_3 (links against libc.so.6 only!)
   const cliComb = buildCombinedSource(path.join(STAGE4_DIR, 'runelle-cli.runelle'));
