@@ -80,14 +80,36 @@ the debug build's machine code and survives stripping. Rebuild without
 | Apple ARM64 Mach-O | DWARF 4 in __DWARF | Retain objects and use dsymutil |
 | Win64 COFF | CodeView C13 procedures, lines and columns | Link with /DEBUG:FULL for a PDB |
 
-Use GDB's `step` and `info locals` or LLDB's `thread step-in` and
-`frame variable`. Immutable signed `i64` bindings in straight-line
-functions have allocator-derived register or frame-relative spill ranges.
-A location begins after the value is defined and ends at its last-use
-breakpoint. A removed, rematerialized or unprovable value has no location.
-The debugger can display it as optimized out even with `-O0`. Conditional
-and loop bodies, mutable homes, aggregates, parameters and platform unwind
-tables remain outside this local-variable support. Debug mode allows 200,000 source lines, 131,072 location
+Use GDB's `step`, `info args` and `info locals` or LLDB's `thread step-in`
+and `frame variable`. The compiler records signed `i64` parameters and
+mutable and immutable bindings in acyclic functions. A scalarized struct
+exposes its signed `i64` fields individually, for example `pair$left` and
+`pair$right`. The names describe separate values. There is no addressable
+struct or synthetic contiguous memory. Nested aggregate reconstruction
+and lexical block DIEs are unsupported.
+
+Parameter locations start after prologue moves. Other locations start
+after the defining instruction. Each register or frame-relative range
+ends at the last-use breakpoint. The same allocated home can hold
+different values along different branches. A declaration can appear
+unavailable outside its live range. Values with no provable home,
+including rematerialized constants, skipped instruction boundaries,
+loop-function values and intervals spanning an early epilogue, have no
+location even at `-O0`. Debuggers may describe these as optimized out.
+
+A generated cleanup points back to its registration statement. Stepping
+through a return, break, continue or closing brace may therefore move
+backwards in the source before entering the deferred function.
+
+Linux x64 and ARM64 ELF objects include DWARF `.debug_frame` records
+for the body after parameter moves and before the first register restore.
+The CFA is the frame pointer plus 16. Records describe the saved frame
+pointer, return address and saved general-purpose registers. These
+debugger records do not implement runtime exception handling. Prologues,
+later code after a first epilogue, Mach-O compact unwind and Win64 unwind
+tables remain outside this coverage.
+
+Debug mode allows 200,000 source lines, 131,072 location
 rows and 65,536 x64 trace sites per object, within the existing buffer and
 function limits. The optional local and trace tables add 3 MiB for up to 65,536
 bindings. CodeView uses a bounded pool of relocation pairs and omits a
@@ -107,7 +129,8 @@ paths. Link in a staging directory with relative object names and use
 Run `node --test tests/stage6-cli-incremental.test.js` on Linux x64.
 Set `RUNELLE_RC6` to the newly bootstrapped compiler when using a shared
 build directory. Set `RUNELLE_TEST_GDB` to an absolute GDB executable
-path for live breakpoints and stack checks. Set `RUNELLE_TEST_LLVM` to
+path for live breakpoints and stack checks. Set `RUNELLE_TEST_LLDB_BIN`
+to an absolute LLDB path for the cleanup stepping test. Set `RUNELLE_TEST_LLVM` to
 an LLVM bin directory with unversioned tool names for additional DWARF,
 dSYM, CodeView and PDB validation. Cross-link tests use an import
 descriptor on Windows and dynamic lookup on Darwin. They inspect metadata

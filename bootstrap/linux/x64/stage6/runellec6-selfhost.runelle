@@ -476,6 +476,18 @@ const D_FIRST: i64 = 1990031
 const D_LAST: i64 = 1990032
 fn dv(i: i64) -> i64 { return r6_get32(geth(D_VARS), u64(i)) }
 fn ds(i: i64, v: i64) -> i64 { return r6_set32(geth(D_VARS), u64(i), v) }
+// Until DWARF emission fields 6 and 7 identify a flattened field and
+// formal parameter. After the DIE is written they become relocation slots.
+fn debug_binding(sym: i64, ty: i64, vr: i64, field: i64, param: i64) -> i64 {
+  if get(D_DEBUG) != 0 && ty == TY_I64 {
+    let id = get(D_LAST)
+    chk(id < 524288)
+    ds(id, get(F_CUR_FN)) ds(id + 1, sym) ds(id + 2, vr) ds(id + 3, get(D_STMT))
+    ds(id + 6, field) ds(id + 7, param)
+    put(D_LAST, id + 8)
+  }
+  return 0
+}
 fn local_aliases() -> i64 {
   let mut i = get(D_FIRST)
   while i < get(D_LAST) {
@@ -484,8 +496,21 @@ fn local_aliases() -> i64 {
   }
   return 0
 }
+const D_STOP: i64 = 1990011
+fn debug_body() -> i64 {
+  put(D_STOP, 0)
+  // Fused instructions can skip IR indices. Never reuse a prior PC.
+  let mut i = 0
+  while i < get(F_IR_CNT) { put(D_TMP + i, -1) i = i + 1 }
+  return 0
+}
 fn local_ranges() -> i64 {
-  if get(F_LBL_CNT) != 0 { put(D_LAST, get(D_FIRST)) return 0 }
+  // Only acyclic body ranges. Loop liveness can extend before a definition.
+  // An early epilogue can dismantle the frame before later code in PC order.
+  let stop = get(D_STOP)
+  // CodeView and ELF use mutually exclusive output paths.
+  let f = D_CV + get(F_CUR_FN) * 4
+  if get(F_IR_CNT) > 0 { put(f, get(D_TMP)) put(f + 1, stop) put(f + 2, get(F_CS_MASK)) }
   let mut i = get(D_FIRST)
   while i < get(D_LAST) {
     let vr = dv(i + 2)
@@ -493,12 +518,15 @@ fn local_ranges() -> i64 {
     let end = get(VR_END_BASE + vr)
     let reg = get(VR_REG_BASE + vr)
     ds(i + 4, 0)
-    if start >= 0 && start < end && reg != -999999 && get(VR_CONST_BASE + vr) < 0 {
+    let valid = if start == -1 { dv(i + 7) } else {
+      start >= 0 && start < end && ir_dst(start) == vr && get(D_IR + start) >= dv(i + 3)
+    }
+    if valid != 0 && get(F_LOOP_CNT) == 0 && start < end && reg != -999999 && get(VR_CONST_BASE + vr) < 0 {
       let first = get(D_TMP + start + 1)
       let last = get(D_TMP + end)
       // The last use itself can clobber the home. Include its breakpoint
       // PC, never a subsequent instruction. x86 instructions are variable.
-      if first <= last && last < get(G_TEXT_LEN) && get(D_IR + start) >= dv(i + 3) {
+      if first >= get(FN_BASE + get(F_CUR_FN) * 16 + 10) && first <= last && last < stop {
         ds(i + 3, first)
         ds(i + 4, last + (if get(G_TARGET) >= 2 { 4 } else { 1 }))
         if reg >= 0 { ds(i + 5, reg) }
@@ -535,6 +563,11 @@ fn debug_locations(arm: i64) -> i64 {
   }
   debug_header(15, 161, start, 0)
   return 0
+}
+fn debug_binding_name(v: i64) -> i64 {
+  debug_sym(dv(v + 1))
+  if dv(v + 6) != 0 { out_b(36) debug_sym(dv(v + 6) - 1) }
+  return out_b(0)
 }
 fn debug_name(fid: i64) -> i64 {
   return debug_sym(get(FN_BASE + fid * 16))
@@ -621,6 +654,10 @@ fn debug_sections(arm: i64, size: i64) -> i64 {
   ob(6, 0x170213490803) out_16(0)
   ob(3, 0x3405) // optimized out
   ob(4, 0x13490803) out_16(0)
+  ob(3, 0x0507) // formal_parameter, with location
+  ob(6, 0x170213490803) out_16(0)
+  ob(3, 0x0508) // unavailable parameter
+  ob(4, 0x13490803) out_16(0)
   out_b(0)
   debug_header(8, 68, ab, 0)
   let ln = get(G_OUT_LEN)
@@ -666,8 +703,8 @@ fn debug_sections(arm: i64, size: i64) -> i64 {
       put(D_DIE + i, get(G_OUT_LEN) - cu)
       out_64u(if get(G_TARGET) == 3 { get(fb + 10) } else { 0 }) out_64u(get(fb + 11))
       while v < get(D_LAST) && dv(v) == i {
-        out_b(if dv(v + 4) == 0 { 5 } else { 4 })
-        debug_sym(dv(v + 1)) out_b(0) out_32(itype)
+        out_b(4 + 3 * dv(v + 7) + (dv(v + 4) == 0))
+        debug_binding_name(v) out_32(itype)
         if dv(v + 4) != 0 { ds(v + 7, get(G_OUT_LEN) - cu) out_32(0) }
         v = v + 8
       }
@@ -730,6 +767,45 @@ fn debug_sections(arm: i64, size: i64) -> i64 {
     i = i + 1
   }
   debug_header(14, 148, links, 13)
+
+  // ELF .debug_frame v3. CFA = frame pointer + 16. Describe only
+  // the post-prologue body up to the first restore, even with early exits.
+  let frames = get(G_OUT_LEN)
+  out_32(20) out_32(-1) ob(4, 0x78010003)
+  if arm != 0 { ob(8, 0x019e029d101d0c1e) }
+  else { ob(8, 0x0190028610060c10) }
+  out_32(0)
+  i = 0
+  while i < get(G_FN_CNT) {
+    let f = D_CV + i * 4
+    if get(f + 1) > get(f) {
+      let start = get(G_OUT_LEN)
+      put(f + 3, start - frames)
+      out_32(44) out_32(0) out_64u(0) out_64u(get(f + 1) - get(f))
+      let mut k = 0
+      while k < 9 {
+        if (get(f + 2) & shl(1, k)) != 0 {
+          out_b(128 + (if arm != 0 { 19 + k } else if k == 0 { 3 } else { 11 + k }))
+          out_b(k + 3)
+        }
+        k = k + 1
+      }
+      out_zeros(start + 48 - get(G_OUT_LEN))
+    }
+    i = i + 1
+  }
+  debug_header(16, 177, frames, 0)
+  let fr = get(G_OUT_LEN)
+  i = 0
+  while i < get(G_FN_CNT) {
+    let f = D_CV + i * 4
+    if get(f + 1) > get(f) {
+      debug_rela(get(f + 3) + 4, sec, 6, 0)
+      debug_rela(get(f + 3) + 8, addr, 1, get(f))
+    }
+    i = i + 1
+  }
+  debug_header(17, 172, fr, 16)
   return 0
 }
 
@@ -2368,9 +2444,12 @@ fn find_src_lparen_before() -> i64 {
 // One lexical ordering for direct cleanup calls, pins and service overrides.
 // Branch exits emit a copy of the suffix. Only leaving the lexical scope
 // pops it at compile time, so sibling branches see the same registrations.
+// Parallel registration origins for all 768 cleanup entries.
+const D_CLEAN: i64 = 1939000
 fn push_cleanup(fid: i64, arg: i64, ty: i64) -> i64 {
   let n = get(F_CLEAN_SP)
   chk(n < 768)
+  put(D_CLEAN + n, get(D_STMT))
   let b = CLEAN_BASE + n * 3
   put(b, fid) put(b + 1, arg) put(b + 2, ty)
   put(F_CLEAN_SP, n + 1)
@@ -2378,9 +2457,11 @@ fn push_cleanup(fid: i64, arg: i64, ty: i64) -> i64 {
 }
 
 fn emit_cleanup(mark: i64) -> i64 {
+  let origin = get(D_STMT)
   let mut n = get(F_CLEAN_SP)
   while n > mark {
     n = n - 1
+    put(D_STMT, get(D_CLEAN + n))
     let b = CLEAN_BASE + n * 3
     let fid = get(b)
     let arg = get(b + 1)
@@ -2396,6 +2477,7 @@ fn emit_cleanup(mark: i64) -> i64 {
       ir_emit(IR_CALL, TY_I64, vr_new(TY_I64, 0), fid, arity, 0)
     }
   }
+  put(D_STMT, origin)
   return 0
 }
 
@@ -5436,6 +5518,7 @@ fn parse_one_stmt() -> i64 {
         let dvr = get(LOC_BASE + (dst_l + 1 + fi) * 8 + 3)
         let svr = get(LOC_BASE + (src_l + 1 + fi) * 8 + 3)
         ir_move(fty, dvr, svr)
+        debug_binding(sym, fty, dvr, struct_field_sym(sid, fi) + 1, 0)
         fi = fi + 1
       }
       return 0
@@ -5445,12 +5528,7 @@ fn parse_one_stmt() -> i64 {
     let vr = vr_new(final_ty, is_mut)
     ir_move(final_ty, vr, src_v)
     loc_add_scalar(sym, final_ty, is_mut, vr)
-    if get(D_DEBUG) != 0 && is_mut == 0 && final_ty == TY_I64 {
-      let id = get(D_LAST)
-      chk(id < 524288)
-      ds(id, get(F_CUR_FN)) ds(id + 1, sym) ds(id + 2, vr) ds(id + 3, get(D_STMT))
-      put(D_LAST, id + 8)
-    }
+    debug_binding(sym, final_ty, vr, 0, 0)
     return 0
   }
   if is_kw(KW_GEIS) != 0 {
@@ -7327,6 +7405,7 @@ fn emit_sse_rr(fmt: i64, op2: i64, dst: i64, src: i64) -> i64 {
   return modrm_rr(dst, src)
 }
 fn emit_epilogue_regs(cs_mask: i64) -> i64 {
+  if get(D_DEBUG) != 0 && get(D_STOP) == 0 { put(D_STOP, get(G_TEXT_LEN)) }
   if (cs_mask & 1) != 0 { emit_load_r64_rbp(3, -8) }
   if (cs_mask & 2) != 0 { emit_load_r64_rbp(12, -16) }
   if (cs_mask & 4) != 0 { emit_load_r64_rbp(13, -24) }
@@ -7532,7 +7611,7 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
   let fb = FN_BASE + fid * 16
   let code_off = get(G_TEXT_LEN)
   put(fb + 10, code_off)
-  if get(D_DEBUG) != 0 { debug_row(fid, get(FN_BODY_OFF_BASE + fid)) }
+  if get(D_DEBUG) != 0 { debug_body() debug_row(fid, get(FN_BODY_OFF_BASE + fid)) }
 
   // Compute callee-saved registers used + frame layout (16-byte aligned!)
   let cs_mask = get(F_CS_MASK)
@@ -9000,6 +9079,7 @@ fn bind_parameter(pname: i64, pty: i64, first: i64) -> i64 {
     while fi < nf {
       let fty = struct_field_ty(sid, fi)
       let fvr = get(LOC_BASE + (lbase + 1 + fi) * 8 + 3)
+      debug_binding(pname, fty, fvr, struct_field_sym(sid, fi) + 1, 1)
       put(PAR_VR_BASE + p_idx, fvr)
       put(PAR_TY_BASE + p_idx, fty)
       p_idx = p_idx + 1
@@ -9008,6 +9088,7 @@ fn bind_parameter(pname: i64, pty: i64, first: i64) -> i64 {
   } else {
     let vr = vr_new(pty, 0)
     loc_add_scalar(pname, pty, 0, vr)
+    debug_binding(pname, pty, vr, 0, 1)
     put(PAR_VR_BASE + p_idx, vr)
     put(PAR_TY_BASE + p_idx, pty)
     p_idx = p_idx + 1
@@ -9440,6 +9521,7 @@ fn a64_cmp_cond(op: i64, ty: i64, va: i64, vb: i64) -> i64 {
 }
 
 fn a64_epilogue_regs(cs_mask: i64) -> i64 {
+  if get(D_DEBUG) != 0 && get(D_STOP) == 0 { put(D_STOP, get(G_TEXT_LEN)) }
   let mut k = 0
   while k < 9 {
     if (cs_mask & shl(1, k)) != 0 {
@@ -9497,7 +9579,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
   let fb = FN_BASE + fid * 16
   let code_off = get(G_TEXT_LEN)
   put(fb + 10, code_off)
-  if get(D_DEBUG) != 0 { debug_row(fid, get(FN_BODY_OFF_BASE + fid)) }
+  if get(D_DEBUG) != 0 { debug_body() debug_row(fid, get(FN_BODY_OFF_BASE + fid)) }
   let cs_mask = get(F_CS_MASK)
   let spills = get(F_SPILL_CNT)
   let max_cargs = get(F_MAX_CALL_ARGS)
@@ -10214,8 +10296,8 @@ fn codeview(header: i64) -> i64 {
       let live = dv(v + 4) > 0 && length > 0 && length < 65536 && rel + 2 * (get(G_FN_CNT) - fid) < MAX_FN * 2
       let rec = get(G_OUT_LEN)
       out_16(0) out_16(0x113E) out_32(0x76) // S_LOCAL, T_INT8
-      out_16(if live { 0 } else { 256 }) // OptimizedOut
-      debug_sym(dv(v + 1)) out_b(0) out_pad4(get(G_OUT_LEN))
+      out_16(dv(v + 7) + (if live { 0 } else { 256 })) // OptimizedOut
+      debug_binding_name(v) out_pad4(get(G_OUT_LEN))
       let finish = get(G_OUT_LEN)
       chk(finish - rec < 65536)
       put(G_OUT_LEN, rec) out_16(finish - rec - 2) put(G_OUT_LEN, finish)
@@ -10697,7 +10779,7 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
   st_b(110) st_b(116) st_b(114) st_b(121) st_b(0)
 
   let debug = get(D_DEBUG)
-  let locals = 3 + debug * 3
+  let locals = 3 + debug * 4
   let has_entry = (get(G_LIB_MODE) == 0 && get(G_MAIN_FN) >= 0)
   let mut g_cnt = 0
   // Global defined symbols: optional runelle_stage6_entry + all exported functions
@@ -10727,7 +10809,7 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
     i = i + 1
   }
 
-  let shnum = if debug != 0 { 16 } else if get(G_RELOC_CNT) > 0 { 8 } else { 7 }
+  let shnum = if debug != 0 { 18 } else if get(G_RELOC_CNT) > 0 { 8 } else { 7 }
   let text_off = 64 + shnum * 64
   let tlen = get(G_TEXT_LEN)
   let rlen = get(G_RODATA_LEN)
@@ -10738,7 +10820,7 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
   let strtab_off = symtab_off + symtab_sz
   let stlen = get(G_STRTAB_LEN)
   let shstrtab_off = align8(strtab_off + stlen)
-  let shstrtab_sz = 68 + debug * 104
+  let shstrtab_sz = 68 + debug * 122
   let rela_off = align8(shstrtab_off + shstrtab_sz)
 
   // Elf64_Ehdr
@@ -10782,7 +10864,7 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
   emit_sym(0, 0, 0, 0, 0)
   emit_sym(0, 3, 1, 0, 0)
   emit_sym(0, 3, 2, 0, 0)
-  if debug != 0 { emit_sym(0, 3, 8, 0, 0) emit_sym(0, 3, 9, 0, 0) emit_sym(0, 3, 15, 0, 0) }
+  if debug != 0 { emit_sym(0, 3, 8, 0, 0) emit_sym(0, 3, 9, 0, 0) emit_sym(0, 3, 15, 0, 0) emit_sym(0, 3, 16, 0, 0) }
   if has_entry != 0 {
     emit_sym(entry_off, 18, 1, 0, if is_arm64 != 0 { 20 } else { 32 })
   }
@@ -10819,6 +10901,7 @@ fn build_elf64_obj(is_arm64: i64, c_abi: i64) -> i64 {
     ob(8, 0x73657469733672) // r6sites
     ob(8, 0x733672616c65722e) ob(5, 0x73657469) // .relar6sites
     ob(8, 0x6c5f67756265642e) ob(3, 0x636f) // .debug_loc
+    ob(8, 0x65642e616c65722e) ob(8, 0x6d6172665f677562) out_16(101) // .rela.debug_frame
     chk(get(G_OUT_LEN) == shstrtab_off + shstrtab_sz) }
   out_pad8(shstrtab_sz)
 
