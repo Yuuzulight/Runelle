@@ -374,6 +374,43 @@ fn main()->i64{return fib(10)}`;
       }
     });
 
+    await t.test('Typed GPU calls and squared row norm match the tensor fixture', () => {
+      const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
+      const source=path.join(kit,'tensor.runelle');
+      assert.deepEqual(mustRunRc6(rc6,['--target','ptx',source]).stdout,
+        fs.readFileSync(path.join(kit,'tensor.ptx')));
+      execFileSync(process.execPath,[path.join(kit,'prepare-tensor.js'),rc6],
+        {cwd:fs.mkdtempSync(path.join(tmp,'tensor-')),env:CLEAN_ENV});
+      const b=mustRunRc6(rc6,['--target','spirv',source]).stdout;
+      assert.equal(require('node:crypto').createHash('sha256').update(b).digest('hex'),
+        '2d37b0412c9ffcb117ca5a7400ecb4e962d11192af9b2277a6cdbd9ac6bfbb4e');
+      const kernel='export fn f(x:i64,y:i64)->i64 { return h(x,y) }';
+      const wrap=expr=>'fn h(x:i64,y:i64)->i64 { return '+expr+' } '+kernel;
+      for (const target of ['ptx','spirv']) {
+        for (const opt of [[],['-O0']]) {
+          const run=(input,ok)=>{
+            const r=spawnSync(rc6,[...opt,'--target',target],{input,env:CLEAN_ENV,timeout:5000});
+            assert.equal(r.status,ok?0:2,target+' '+input);
+            assert.equal(r.stdout.length>0,ok);
+            return r.stdout;
+          };
+          run(wrap('x'+'+y'.repeat(8)),true);
+          run(wrap('x'+'+y'.repeat(9)),false);
+          run(wrap('h(y,x)'),false);
+          run(wrap('ptr_get64(0u64,x,y)'),false);
+          run(wrap('x+y').replace('h(x,y)','h(x,0u64)'),false);
+          run(wrap('x+y').replace('return x+y','geis y>0 return x+y'),false);
+          run('fn g(x:i64,y:i64)->i64 { return y-x } '+wrap('g(y,x)*y'),true);
+          for (const t of ['f32','f64','i64']) {
+            const args='(a:'+t+',b:'+t+',c:'+t+')->'+t;
+            const helper='fn mac'+args+' { return a+b*c } ';
+            const entry='export fn k'+args+' { return ';
+            assert.deepEqual(run(helper+entry+'mac(a,b,c) }',true),run(entry+'a+b*c }',true));
+          }
+        }
+      }
+    });
+
     await t.test('GPU private leaves, bounded row loads and terminal returns', () => {
       const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
       const source=path.join(kit,'gather.runelle');
@@ -388,7 +425,7 @@ fn main()->i64{return fib(10)}`;
       const call='export fn f(x:i64)->i64 { return h(x,x) }';
       for (const target of ['ptx','spirv']) {
         mustRunRc6(rc6,['-O0','--target',target,source]);
-        for (const input of [leaf,call+leaf,leaf.replace('a+b','a+b+b')+call,
+        for (const input of [leaf,call+leaf,leaf.replace('a+b','a+b+1')+call,
           ...['ptr_get64(8u64,x,1)','ptr_get64(0u64,0u64,1)','ptr_get64(u64(x),x,1)',
             'ptr_get8(0u64,x,1)','ptr_set64(0u64,x,1,x)'].map(expr =>
               'export fn f(x:i64)->i64 { '+expr+' return x }')]) {

@@ -1,0 +1,120 @@
+.version 8.7
+.target sm_120
+.address_size 64
+.visible .entry runelle_map(.param .u64 inputs, .param .u64 outputs, .param .u32 rows)
+{
+.reg .b64 %v<19>;
+.reg .b64 %a,%b,%r,%t,%u,%src,%dst,%row,%status;
+.reg .u32 %block,%width,%lane,%count,%shift;
+.reg .pred %p,%q;
+mov.u32 %block, %ctaid.x;
+mov.u32 %width, %ntid.x;
+mov.u32 %lane, %tid.x;
+ld.param.u32 %count, [rows];
+mul.wide.u32 %row, %block, %width;
+cvt.u64.u32 %t, %lane;
+add.u64 %row, %row, %t;
+cvt.u64.u32 %t, %count;
+setp.ge.u64 %p, %row, %t;
+@%p bra DONE;
+ld.param.u64 %src, [inputs];
+ld.param.u64 %dst, [outputs];
+mul.lo.u64 %t, %row, 32;
+add.u64 %src, %src, %t;
+shl.b64 %t, %row, 4;
+add.u64 %dst, %dst, %t;
+mov.u64 %status, 0;
+ld.global.b64 %v0, [%src+0];
+ld.global.b64 %v1, [%src+8];
+ld.global.b64 %v2, [%src+16];
+ld.global.b64 %v3, [%src+24];
+mov.b64 %v4, 0x0000000000000000;
+mov.b64 %a, %v3;
+mov.b64 %b, 0x0000000000000000;
+setp.ge.s64 %p, %a, %b;
+selp.b64 %r, 1, 0, %p;
+mov.b64 %v5, %r;
+setp.ne.s64 %p, %v5, 0;
+@%p bra L0;
+bra FAULT2;
+L0:
+mov.b64 %v6, 0x0000000000000003;
+mov.b64 %a, %v3;
+mov.b64 %b, 0x0000000000000003;
+setp.le.s64 %p, %a, %b;
+selp.b64 %r, 1, 0, %p;
+mov.b64 %v7, %r;
+setp.ne.s64 %p, %v7, 0;
+@%p bra L1;
+bra FAULT2;
+L1:
+mov.b64 %v8, 0x0000000000000000;
+mov.b64 %a, 0x0000000000000000;
+mov.b64 %r, %a;
+mov.b64 %v9, %r;
+mov.b64 %v10, 0x0000000000000000;
+mov.b64 %a, 0x0000000000000000;
+mov.b64 %r, %a;
+mov.b64 %v11, %r;
+L2:
+mov.b64 %a, %v9;
+mov.b64 %b, %v3;
+setp.lt.s64 %p, %a, %b;
+selp.b64 %r, 1, 0, %p;
+mov.b64 %v12, %r;
+setp.ne.s64 %p, %v12, 0;
+@!%p bra L3;
+mov.b64 %a, %v9;
+mov.b64 %b, %v3;
+setp.ge.u64 %p,%a,%b;
+setp.gt.or.u64 %p,%b,4,%p;
+@%p bra FAULT2;
+mad.lo.u64 %t,%a,8,%src;
+ld.global.b64 %r,[%t];
+mov.b64 %v13, %r;
+mov.b64 %a, %v13;
+mov.b64 %b, %v13;
+mul.lo.s64 %r, %a, %b;
+mul.hi.s64 %t, %a, %b;
+shr.s64 %u, %r, 63;
+setp.ne.s64 %p, %u, %t;
+@%p bra FAULT3;
+mov.b64 %v15, %r;
+mov.b64 %a, %v11;
+mov.b64 %b, %v15;
+add.s64 %r, %a, %b;
+xor.b64 %t, %r, %b;
+xor.b64 %u, %r, %a;
+and.b64 %t, %t, %u;
+setp.lt.s64 %p, %t, 0;
+@%p bra FAULT3;
+mov.b64 %v11, %r;
+mov.b64 %v17, 0x0000000000000001;
+mov.b64 %a, %v9;
+mov.b64 %b, 0x0000000000000001;
+add.s64 %r, %a, %b;
+xor.b64 %t, %r, %b;
+xor.b64 %u, %r, %a;
+and.b64 %t, %t, %u;
+setp.lt.s64 %p, %t, 0;
+@%p bra FAULT3;
+mov.b64 %v9, %r;
+bra L2;
+L3:
+mov.b64 %r, %v11;
+bra STORE;
+mov.u64 %r, 0;
+bra STORE;
+FAULT2:
+mov.u64 %status, 2;
+mov.u64 %r, 0;
+bra STORE;
+FAULT3:
+mov.u64 %status, 3;
+mov.u64 %r, 0;
+STORE:
+st.global.b64 [%dst], %r;
+st.global.b64 [%dst+8], %status;
+DONE:
+ret;
+}

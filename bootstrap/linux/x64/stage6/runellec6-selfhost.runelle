@@ -3650,6 +3650,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
     } else {
       if acnt >= fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
       let wt = get(FN_FPARAM_BASE + fp_start + acnt)
+      if get(G_TARGET) >= 5 { chk(et == wt) }
       put(EV_VR_BASE + save_base + acnt, coerce_vr(expr_vr(), et, wt))
       acnt = acnt + 1
     }
@@ -3657,6 +3658,25 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
   }
   expect_ch(41)
   if acnt != fp_cnt { diagnostic(get(D_STMT), -7) abort(2) }
+  if get(G_TARGET) >= 5 {
+    // The current 32-slot argument frame is already in evaluation order.
+    // Append at most eight private results, then discard the entire frame.
+    let n = get(FN_LEAF_BASE + fid)
+    chk(n > 0)
+    chk(has_recv == 0)
+    let args = EV_VR_BASE + save_base
+    let mut i = 0
+    while i < n {
+      let word = get(GPU_BODY + fid * 8 + i)
+      let v = vr_new(rty, 0)
+      ir_emit(word & 255, rty, v, get(args + (shr(word, 8) & 255)), get(args + shr(word, 16)), 0)
+      put(args + acnt + i, v)
+      i = i + 1
+    }
+    put(37, save_base)
+    put(F_GUARD_ARITH, 1)
+    return scalar_result(rty, get(args + acnt + n - 1))
+  }
   let sbytes = fn_sret_bytes(rty)
   let mut sptr = -1
   let mut off = 0
@@ -9255,6 +9275,52 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
   return fid
 }
 
+// GPU-only straight-line templates, 8192 * 8 slots before D_CV.
+// The ordinary call checker validates parameter types and arity. Only
+// publish a template after proving dense SSA numbering and all operands.
+// FN_LEAF_BASE holds the length on GPU and a single opcode on native.
+const GPU_BODY: i64 = 1830000
+fn gpu_template(fid:i64) -> i64 {
+  let fb = fn_entry(fid)
+  let t = get(F_RET_TY)
+  let p = get(F_PARAM_CNT)
+  let n = get(F_IR_CNT) - 1
+  chk(u64(n - 1) < 8u64)
+  chk(u64(p - 1) < 16u64)
+  chk((get(fb + 2) | get(fb + 4) | get(FN_INST_BASE + fid * 8)) == 0)
+  chk(get(fb + 7) == p)
+  chk(get(fb + 5) == t)
+  chk(get(F_VR_CNT) == p + n)
+  chk((t == TY_I64) | ty_is_scalar_float(t))
+  let mut i = 0
+  while i < p {
+    chk(get(NOMINAL_PARAM + get(fb + 6) + i) == 0)
+    chk(get(PAR_TY_BASE + i) == t)
+    chk(get(PAR_VR_BASE + i) == i)
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    let op = ir_op(i)
+    if t == TY_I64 {
+      chk((u64(op - IR_ADD) <= 4u64) | (u64(op - IR_AND) <= 2u64))
+    } else { chk(u64(op - IR_FADD) <= 2u64) }
+    chk(ir_ty(i) == t)
+    chk(ir_aux(i) == 0)
+    chk(ir_dst(i) == p + i)
+    let a = ir_a(i)
+    let b = ir_b(i)
+    chk(u64(a) < u64(p + i))
+    chk(u64(b) < u64(p + i))
+    put(GPU_BODY + fid * 8 + i, op + a * 256 + b * 65536)
+    i = i + 1
+  }
+  chk(ir_op(n) == IR_RET)
+  chk(ir_ty(n) == t)
+  chk(ir_a(n) == p + n - 1)
+  return put(FN_LEAF_BASE + fid, n)
+}
+
 // Record only a checked, local definition whose complete body is one binary
 // i64 instruction followed by its return. Capture before any dead-code or
 // copy elimination. A source-order forward call has no summary and stays put.
@@ -9280,8 +9346,7 @@ fn record_binary_leaf(fid: i64) -> i64 {
 // are already evaluated. No memory, branch, argument effect or trap moves.
 // Keep the call's result and instruction index, then allocate registers anew.
 fn opt_loop_leaf_calls() -> i64 {
-  let gpu = get(G_TARGET) >= 5
-  if (get(F_LOOP_CNT) == 0 && !gpu) || get(F_HAS_CALL) == 0 { return 0 }
+  if get(F_LOOP_CNT) == 0 || get(F_HAS_CALL) == 0 { return 0 }
   let n = get(F_IR_CNT)
   let mut depth = 0
   let mut i = 0
@@ -9289,7 +9354,7 @@ fn opt_loop_leaf_calls() -> i64 {
     let op = ir_op(i)
     if op == IR_LOOP_BEGIN { depth = depth + 1 }
     if op == IR_LOOP_END { depth = depth - 1 }
-    if (gpu || depth > 0) && op == IR_CALL && i >= 2 && ir_ty(i) == TY_I64 &&
+    if depth > 0 && op == IR_CALL && i >= 2 && ir_ty(i) == TY_I64 &&
        ir_b(i) == 2 && ir_aux(i) == 0 && ir_a(i) >= 0 && ir_a(i) < get(G_FN_CNT) {
       let leaf = get(FN_LEAF_BASE + ir_a(i))
       if leaf != 0 && ir_op(i - 2) == IR_CALL_ARG && ir_op(i - 1) == IR_CALL_ARG &&
@@ -9493,7 +9558,9 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
     }
   }
   let bpc = verify_cfg_ssa()
-  record_binary_leaf(fid)
+  if get(G_TARGET) >= 5 {
+    if get(fn_entry(fid) + 3) == 0 { return gpu_template(fid) }
+  } else { record_binary_leaf(fid) }
   opt_lower_block_params(bpc)
   if get(D_NOOPT) == 0 {
     opt_copy_prop_and_fold()
@@ -9508,12 +9575,6 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
   }
   // Dispatch before native-only loop rewrites, also for unoptimized output.
   if get(G_TARGET) == 4 { return wasm_fn(fid) }
-  if get(G_TARGET) >= 5 {
-    // Reuse only the verified two-argument leaf summary. Inline after
-    // DCE so unused checked arithmetic and argument faults stay observable.
-    if get(FN_LEAF_BASE + fid) != 0 { return 0 }
-    opt_loop_leaf_calls()
-  }
   if get(G_TARGET) == 5 { return ptx_fn(fid) }
   if get(G_TARGET) == 6 { return spirv_fn(fid) }
   if get(D_NOOPT) == 0 {
@@ -11810,9 +11871,11 @@ fn main() -> i64 {
 // local. Labels split the instruction stream into fallthrough regions.
 // A branch sets the resume index and restarts the outer dispatcher loop.
 fn wasm_guard() -> i64 { return eb4(4, 64, 0, 11) }
+// As in PTX, unsigned offsets select contiguous opcode ranges. Only
+// combine pure comparisons with bitwise OR, never guarded memory reads.
 fn wasm_type(t: i64) -> i64 {
-  if t == TY_I32 || t == TY_BOOL { return 127 }
-  if t == TY_I64 || t == TY_U64 { return 126 }
+  if (t == TY_I32) | (t == TY_BOOL) { return 127 }
+  if u64(t - TY_I64) <= 1u64 { return 126 }
   if t == TY_F32 { return 125 }
   chk(t == TY_F64)
   return 124
@@ -11836,7 +11899,7 @@ fn wasm_local(op: i64, v: i64) -> i64 {
 }
 
 fn wasm_const(t: i64, cid: i64) -> i64 {
-  if t == TY_F32 || t == TY_F64 {
+  if ty_is_scalar_float(t) {
     eb(if t == TY_F32 { 67 } else { 68 })
     e32(c_lo(cid))
     if t == TY_F64 { e32(c_hi(cid)) }
@@ -11849,7 +11912,7 @@ fn wasm_const(t: i64, cid: i64) -> i64 {
 }
 
 fn wasm_get(v: i64) -> i64 {
-  chk(v >= 0 && v < get(F_VR_CNT))
+  chk(u64(v) < u64(get(F_VR_CNT)))
   let c = get(VR_CONST_BASE + v)
   if c >= 0 && get(VR_MUT_BASE + v) == 0 {
     return wasm_const(get(VR_TY_BASE + v), c)
@@ -11899,16 +11962,16 @@ fn wasm_checked(op: i64, t: i64, a: i64, b: i64) -> i64 {
 }
 
 fn wasm_expr(op: i64, t: i64, a: i64, b: i64, aux: i64) -> i64 {
-  let wide = t == TY_I64 || t == TY_U64
+  let wide = u64(t - TY_I64) <= 1u64
   let plus = 18 * wide
   let uns = t == TY_U64
-  if op >= IR_ADD && op <= IR_LNOT {
-    chk(t == TY_I32 || wide || t == TY_BOOL)
+  if u64(op - IR_ADD) <= u64(IR_LNOT - IR_ADD) {
+    chk((t == TY_I32) | wide | (t == TY_BOOL))
   }
   chk(op != IR_F2I)
-  if op == IR_CONST_I || op == IR_CONST_F { return wasm_const(t, a) }
-  if op == IR_NEG || op == IR_ADD || op == IR_SUB || op == IR_MUL {
-    if t == TY_I64 || t == TY_I32 { return wasm_checked(op, t, a, b) }
+  if u64(op - IR_CONST_I) <= 1u64 { return wasm_const(t, a) }
+  if (op == IR_NEG) | (u64(op - IR_ADD) <= 2u64) {
+    if (t == TY_I64) | (t == TY_I32) { return wasm_checked(op, t, a, b) }
     if op == IR_NEG { eb2(65 + wide, 0) wasm_get(a) return eb(107 + plus) }
     wasm_pair(a, b)
     return eb(106 + plus + op - IR_ADD)
@@ -11935,17 +11998,17 @@ fn wasm_expr(op: i64, t: i64, a: i64, b: i64, aux: i64) -> i64 {
     return eb(178 + 5 * (t == TY_F64) + 2 * (aux == TY_I64))
   }
   wasm_get(b)
-  if op == IR_DIV || op == IR_MOD { return eb(109 + plus + uns + 2 * (op == IR_MOD)) }
-  if op >= IR_AND && op <= IR_XOR { return eb(113 + plus + op - IR_AND) }
-  if op == IR_SHL || op == IR_SHR {
+  if u64(op - IR_DIV) <= 1u64 { return eb(109 + plus + uns + 2 * (op == IR_MOD)) }
+  if u64(op - IR_AND) <= u64(IR_XOR - IR_AND) { return eb(113 + plus + op - IR_AND) }
+  if u64(op - IR_SHL) <= 1u64 {
     if wide == 0 { eb(167) }
     return eb(116 + plus + (op == IR_SHR) * (1 + uns))
   }
-  if op >= IR_FADD && op <= IR_FDIV { return eb(146 + 14 * (t == TY_F64) + op - IR_FADD) }
-  chk(op >= IR_CMP_EQ && op <= IR_CMP_GE)
+  if u64(op - IR_FADD) <= u64(IR_FDIV - IR_FADD) { return eb(146 + 14 * (t == TY_F64) + op - IR_FADD) }
+  chk(u64(op - IR_CMP_EQ) <= u64(IR_CMP_GE - IR_CMP_EQ))
   let k = op - IR_CMP_EQ
   let j = if k == 3 { 4 } else if k == 4 { 3 } else { k }
-  if t == TY_F32 || t == TY_F64 { return eb(91 + j + 6 * (t == TY_F64)) }
+  if ty_is_scalar_float(t) { return eb(91 + j + 6 * (t == TY_F64)) }
   return eb(70 + 11 * wide + (if j < 2 { j } else { j * 2 - 2 + uns }))
 }
 
@@ -11958,7 +12021,7 @@ fn wasm_patch(h: i64, at: i64, end: i64) -> i64 {
     n = shr(n, 7)
     i = i + 1
   }
-  chk(n >= 0 && n < 16)
+  chk(u64(n) < 16u64)
   return buf_put_at(h, at + 4, n)
 }
 
@@ -12006,10 +12069,10 @@ fn wasm_fn(fid: i64) -> i64 {
     if op == IR_LABEL || i == 0 {
       wasm_local(32, pc) eb(65) wasm_int(i + 1) eb3(77, 4, 64)
     }
-    if op == IR_LABEL || op == IR_NOP || op == IR_LOOP_BEGIN || op == IR_LOOP_END {
+    if (op == IR_LABEL) | (op == IR_NOP) | (u64(op - IR_LOOP_BEGIN) <= 1u64) {
       i = i + 1 continue
     }
-    if op == IR_JMP || op == IR_BR_IF || op == IR_BR_IF_NOT {
+    if u64(op - IR_JMP) <= 2u64 {
       let cond = op != IR_JMP
       if cond {
         wasm_get(a)
@@ -12022,14 +12085,14 @@ fn wasm_fn(fid: i64) -> i64 {
       eb(65) wasm_int(get(LBL_OFF_BASE + (if cond { b } else { a })))
       wasm_local(33, pc) eb2(12, 1 + cond)
       if cond { eb(11) }
-    } else if op == IR_TRAP2 || op == IR_TRAP3 {
+    } else if u64(op - IR_TRAP2) <= 1u64 {
       eb(0)
     } else if op == IR_MEM_BOUNDS {
       wasm_pair(a, b) eb(90) // i64.ge_u
       wasm_guard()
     } else if op == IR_MEM_VAL {
       valvr = a
-    } else if op == IR_MEM_LOAD || op == IR_MEM_STORE {
+    } else if u64(op - IR_MEM_LOAD) <= 1u64 {
       put(G_WASM_MEMORY, 1)
       wasm_pair(a, b) eb2(132, 66) wasm_int(65535) eb(86)
       wasm_guard()
@@ -12527,6 +12590,7 @@ fn spirv_2(op: i64, a: i64, b: i64) -> i64 {
 fn spirv_3(op: i64, a: i64, b: i64, c: i64) -> i64 {
   spirv_h(4, op) return spirv_words(a, b, c)
 }
+fn spirv_test(op: i64, a: i64, b: i64) -> i64 { return spirv_bin(op, 2, a, b) }
 fn spirv_bin(op: i64, ty: i64, a: i64, b: i64) -> i64 {
   let id = spirv_id()
   spirv_h(5, op) out_32(ty) spirv_words(id, a, b)
@@ -12728,13 +12792,16 @@ fn spirv_fn(fid: i64) -> i64 {
       // Only terminal selection-arm exits may replace an outgoing edge.
       // The parser allocates enclosing loop labels before arm labels and
       // the synthetic jump over an else targets the next label number.
-      let returning = top > bottom && (op == IR_RET ||
-        (op == IR_JMP && get(top + 2) == 0 && ir_a(i) < ir_a(get(top))))
+      let mut returning = 0
+      if top > bottom {
+        returning = op == IR_RET
+        if op == IR_JMP { returning = (get(top + 2) == 0) & (ir_a(i) < ir_a(get(top))) }
+      }
       if returning {
         if op == IR_RET {
-          chk(get(top + 2) == 0 && ir_ty(i) == TY_I64)
+          chk(get(top + 2) == 0) chk(ir_ty(i) == TY_I64)
           spirv_store(x, fault, spirv_value(ir_a(i), t), status)
-          spirv_h(1, 253)
+          out_32(0x100fd)
         } else {
           // Preserve the first fault across the continue or merge edge.
           spirv_save(fault, status)
@@ -12750,7 +12817,7 @@ fn spirv_fn(fid: i64) -> i64 {
         if op == IR_BR_IF_NOT {
           let cond = spirv_condition(i)
           let end = get(LBL_IDX_BASE + ir_b(i))
-          chk(end > i && end < get(F_IR_CNT))
+          chk(end > i) chk(end < get(F_IR_CNT))
           let body = spirv_id()
           let merge = spirv_id()
           top = top + 5
@@ -12759,16 +12826,16 @@ fn spirv_fn(fid: i64) -> i64 {
           put(top + 2, header)
           put(top + 4, 0)
           if header != 0 {
-            chk(end + 1 < get(F_IR_CNT) && ir_op(end + 1) == IR_LOOP_END)
+            chk(end + 1 < get(F_IR_CNT)) chk(ir_op(end + 1) == IR_LOOP_END)
             let cont = spirv_id()
             put(top + 3, cont)
             put(top + 4, back)
             let fuel = spirv_un(61, 4, 31)
-            let empty = spirv_bin(170, 2, fuel, 17)
-            let limit = spirv_bin(167, 2, cond, empty)
-            let stop = spirv_bin(166, 2, fault, limit)
+            let empty = spirv_test(170, fuel, 17)
+            let limit = spirv_test(167, cond, empty)
+            let stop = spirv_test(166, fault, limit)
             let ready = spirv_un(168, 2, stop)
-            let go = spirv_bin(167, 2, cond, ready)
+            let go = spirv_test(167, cond, ready)
             spirv_2(62, 30, spirv_select(fault, status, spirv_select(limit, exhausted, 17)))
             spirv_3(246, merge, cont, 0)
             spirv_3(250, go, body, merge)
@@ -12791,7 +12858,7 @@ fn spirv_fn(fid: i64) -> i64 {
           if !returning { spirv_save(fault, status) }
           if op == IR_LOOP_BEGIN {
             i = i + 1
-            chk(i < get(F_IR_CNT) && ir_op(i) == IR_LABEL)
+            chk(i < get(F_IR_CNT)) chk(ir_op(i) == IR_LABEL)
             back = ir_a(i)
             header = spirv_id()
             spirv_jump(header)
@@ -12800,20 +12867,20 @@ fn spirv_fn(fid: i64) -> i64 {
             chk(top > bottom)
             let merge = get(top + 1)
             if op == IR_LABEL {
-              chk(get(top) == i && get(top + 2) == 0)
+              chk(get(top) == i) chk(get(top + 2) == 0)
               if !returning { spirv_jump(merge) }
               spirv_label(merge)
               // Only a terminal top-level if with two explicit returns has
               // a merge with no inbound path. Terminate it with OpUnreachable.
               if (i + 1 == get(F_IR_CNT)) & (top == bottom + 5) & returning & get(top + 4) {
-                spirv_h(1, 255)
+                out_32(0x100ff)
                 return spirv_finish_body()
               }
               top = top - 5
             } else {
               let target = get(LBL_IDX_BASE + ir_a(i))
               i = i + 1
-              chk(get(top) == i && ir_op(i) == IR_LABEL)
+              chk(get(top) == i) chk(ir_op(i) == IR_LABEL)
               let other = get(top + 3)
               if get(top + 2) != 0 {
                 chk(ir_a(i - 1) == get(top + 4))
@@ -12824,7 +12891,7 @@ fn spirv_fn(fid: i64) -> i64 {
                 top = top - 5
                 i = i + 1
               } else {
-                chk(target > i && target < get(F_IR_CNT) && spirv_else(i))
+                chk(target > i) chk(target < get(F_IR_CNT)) chk(spirv_else(i))
                 if !returning { spirv_jump(merge) }
                 spirv_label(other)
                 put(top + 4, returning)
@@ -12834,7 +12901,7 @@ fn spirv_fn(fid: i64) -> i64 {
           }
         }
         let prev_status = spirv_un(61, 4, 30)
-        fault = spirv_bin(171, 2, prev_status, 17)
+        fault = spirv_test(171, prev_status, 17)
         status = spirv_select(fault, prev_status, 19)
         i = i + 1
         continue
@@ -12842,12 +12909,12 @@ fn spirv_fn(fid: i64) -> i64 {
       // geis is a comparison followed by a conditional skip. Arithmetic after
       // failure is totalized and may never overwrite an earlier status.
       if op == IR_BR_IF {
-        chk(i + 2 < get(F_IR_CNT) && ir_op(i + 1) == IR_TRAP2 &&
-            ir_op(i + 2) == IR_LABEL && ir_a(i + 2) == ir_b(i))
+        chk(i + 2 < get(F_IR_CNT)) chk(ir_op(i + 1) == IR_TRAP2)
+        chk(ir_op(i + 2) == IR_LABEL) chk(ir_a(i + 2) == ir_b(i))
         let cond = spirv_condition(i)
-        status = spirv_select(spirv_bin(166, 2, fault, cond), status, 28)
+        status = spirv_select(spirv_test(166, fault, cond), status, 28)
         let failed = spirv_un(168, 2, cond)
-        fault = spirv_bin(166, 2, fault, failed)
+        fault = spirv_test(166, fault, failed)
         i = i + 3
         continue
       }
@@ -12859,11 +12926,11 @@ fn spirv_fn(fid: i64) -> i64 {
       } else if op == IR_RET {
         result = spirv_value(ir_a(i), t)
       } else {
-        chk(dst >= 0 && dst < get(F_VR_CNT))
+        chk(dst >= 0) chk(dst < get(F_VR_CNT))
         let a = spirv_value(ir_a(i), if op == IR_F32_TO_F64 { TY_F32 } else { ty })
         let mut r = a
         if op == IR_F32_TO_F64 { r = spirv_un(115, 29, a) } else if op == IR_NEG {
-          fault = spirv_bin(166, 2, fault, spirv_bin(170, 2, a, 20))
+          fault = spirv_test(166, fault, spirv_test(170, a, 20))
           r = spirv_bin(130, 4, 17, a)
         } else if op == IR_BNOT {
           r = spirv_bin(198, 4, a, 21)
@@ -12871,37 +12938,37 @@ fn spirv_fn(fid: i64) -> i64 {
           let b = spirv_value(ir_b(i), ty)
           if fp {
             r = 50 + i
-            spirv_h(5, 129 + 2 * (op - IR_FADD)) out_32(spirv_ft(ty)) spirv_words(r, a, b)
+            out_32(0x50081 + 2 * (op - IR_FADD)) out_32(spirv_ft(ty)) spirv_words(r, a, b)
           } else if op == IR_GPU_ROW {
             // Compare both full-width operands as unsigned. Select a
             // valid lane before narrowing even on a faulted invocation.
             let cap64 = spirv_un(114, 4, 32 + n)
-            let bad = spirv_bin(166, 2, spirv_bin(174, 2, a, b), spirv_bin(172, 2, b, cap64))
-            status = spirv_select(spirv_bin(166, 2, fault, spirv_un(168, 2, bad)), status, 28)
-            fault = spirv_bin(166, 2, fault, bad)
+            let bad = spirv_test(166, spirv_test(174, a, b), spirv_test(172, b, cap64))
+            status = spirv_select(spirv_test(166, fault, spirv_un(168, 2, bad)), status, 28)
+            fault = spirv_test(166, fault, bad)
             let lane = spirv_un(113, 3, spirv_select(bad, 17, a))
             r = spirv_un(61, 4, spirv_ptr(14, spirv_bin(128, 3, base, lane)))
           } else if op >= IR_CMP_EQ && op <= IR_CMP_GE {
             // EQ, NE, LT, LE, GT, GE in IR order (low byte first).
             let cmp = shr(0xafadb3b1abaa, 8 * (op - IR_CMP_EQ)) & 255
-            r = spirv_bin(cmp, 2, a, b)
+            r = spirv_test(cmp, a, b)
           } else if op == IR_ADD || op == IR_SUB {
             // Overflow if both operands differ in sign from sum, or
             // minuend differs from both subtrahend and difference.
             r = spirv_bin(if op == IR_ADD { 128 } else { 130 }, 4, a, b)
             let d = spirv_bin(198, 4, a, r)
             let e = spirv_bin(198, 4, b, if op == IR_ADD { r } else { a })
-            fault = spirv_bin(166, 2, fault, spirv_bin(177, 2, spirv_bin(199, 4, d, e), 17))
+            fault = spirv_test(166, fault, spirv_test(177, spirv_bin(199, 4, d, e), 17))
           } else if op == IR_MUL {
             let pair = spirv_bin(152, 12, a, b)
             r = spirv_bin(81, 4, pair, 0)
             let hi = spirv_bin(81, 4, pair, 1)
-            fault = spirv_bin(166, 2, fault, spirv_bin(171, 2, hi, spirv_bin(195, 4, r, 23)))
+            fault = spirv_test(166, fault, spirv_test(171, hi, spirv_bin(195, 4, r, 23)))
           } else if op == IR_DIV || op == IR_MOD {
             // Do not execute an undefined divide even on a failed lane.
-            let ov = spirv_bin(167, 2, spirv_bin(170, 2, a, 20), spirv_bin(170, 2, b, 21))
-            let bad = spirv_bin(166, 2, ov, spirv_bin(170, 2, b, 17))
-            fault = spirv_bin(166, 2, fault, bad)
+            let ov = spirv_test(167, spirv_test(170, a, 20), spirv_test(170, b, 21))
+            let bad = spirv_test(166, ov, spirv_test(170, b, 17))
+            fault = spirv_test(166, fault, bad)
             r = spirv_bin(135, 4, a, spirv_select(bad, 18, b))
             if op == IR_MOD { r = spirv_bin(130, 4, a, spirv_bin(132, 4, r, b)) }
           } else if op >= IR_AND && op <= IR_XOR {
@@ -12918,7 +12985,7 @@ fn spirv_fn(fid: i64) -> i64 {
     }
     i = i + 1
   }
-  chk(result != 0 && top == bottom && header == 0)
+  chk(result != 0) chk(top == bottom) chk(header == 0)
   if t == TY_F32 { result = spirv_bin(80, 30, spirv_un(124, 3, result), 32) }
   if fp { result = spirv_un(124, 4, result) }
   spirv_store(x, fault, result, status)
@@ -12927,7 +12994,7 @@ fn spirv_fn(fid: i64) -> i64 {
 }
 fn spirv_finish_body() -> i64 {
   spirv_label(27)
-  spirv_h(1, 253) spirv_h(1, 56)
+  out_32(0x100fd) out_32(0x10038) // Return, FunctionEnd
   return r6_set32(geth(H_OUT), 3, get(F_FRAME_SZ))
 }
 fn spirv_finish() -> i64 { return chk(get(G_OUT_LEN) > 0) }

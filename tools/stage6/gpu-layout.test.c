@@ -50,6 +50,22 @@ int main(void) {
     REQUIRE(r6_gpu_slice(view, 1, 1, 32, 8, &view));
     REQUIRE(view.offset_bytes == 72 && view.binding_bytes == 32);
     REQUIRE(!r6_gpu_layout_ok(in, view, 1, 4));
+    R6GpuTensor t = {3, 4, in, out};
+    REQUIRE(r6_gpu_tensor_ok(t, R6_VULKAN, 4, 4));
+    REQUIRE(r6_gpu_tensor_ok(t, R6_PTX, 4, 3));
+    REQUIRE(!r6_gpu_tensor_ok(t, 0, 4, 4));
+    REQUIRE(!r6_gpu_tensor_ok(t, R6_PTX, 3, 3));
+    REQUIRE(!r6_gpu_tensor_ok(t, R6_PTX, 4, 2));
+    REQUIRE(!r6_gpu_tensor_ok(t, R6_PTX, 4, UINT64_MAX));
+    t.rows = 2;
+    REQUIRE(!r6_gpu_tensor_ok(t, R6_VULKAN, 4, 3));
+    REQUIRE(r6_gpu_tensor_ok(t, R6_PTX, 4, 3));
+    t.output = in;
+    REQUIRE(!r6_gpu_tensor_ok(t, R6_PTX, 4, 3));
+    t.rows = count; t.columns = 16; t.input = wide_in; t.output = wide_out;
+    REQUIRE(!r6_gpu_tensor_ok(t, R6_VULKAN, 16, count));
+    t.columns = UINT64_MAX;
+    REQUIRE(!r6_gpu_tensor_ok(t, R6_PTX, UINT64_MAX, count));
     puts("GPU layout tests passed");
     return 0;
 }

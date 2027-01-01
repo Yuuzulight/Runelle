@@ -42,7 +42,7 @@ operations. Unused declarations or folded expressions may disappear.
 | Target | Accepted computation | Limits |
 | --- | --- | --- |
 | wasm32 | Scalar i32, i64, u64, Bool, f32, f64, direct calls, recursion, branches, loops, mutable locals, checked integer operations, geis and bounded ptr_* memory | Import-free by default. Optional read-only input and guest arena. No host allocator, general I/O, SIMD, indirect calls, multi-value aggregate ABI, float-to-integer or u64-to-float conversion |
-| ptx | One exported function with 1–16 arguments. i64 arithmetic, comparisons, bits, shifts, geis, branches and loops. Straight-line floating arithmetic with explicit f32 and f64 casts | PTX 8.7 sm_120, up to 4096 virtual registers. Only inline binary leaves as described below. No general runtime |
+| ptx | One exported function with 1–16 arguments. i64 arithmetic, comparisons, bits, shifts, geis, branches and loops. Straight-line floating arithmetic with explicit f32 and f64 casts | PTX 8.7 sm_120, up to 4096 virtual registers. Typed private calls as described below. No general runtime |
 | spirv | One export with 1–16 inputs. Straight-line f32 or f64 add/subtract/multiply and explicit widening. For i64, signed arithmetic, bitwise AND/OR/XOR/complement, negation, comparison-based geis, structured if/else and while | Vulkan 1.0 SPIR-V, shaderInt64 required. Final return or terminal top-level if/else with explicit returns in both arms. An i64 if arm can end in return or a loop exit. No bare break or continue, short-circuit conditions, shifts, floating division, float control flow or general calls |
 
 Wasm exports main when defined and explicitly exported functions. It has
@@ -76,19 +76,45 @@ Only `--target wasm32 --wasm-input` permits the exact declaration
 import, `runelle.input_at`. The embedding host decides whether to supply
 it. The pinned prefixSums adapter uses this grant and a reusable arena
 block for up to 4,096 checked prefix results. It commits only on success.
-See the Wasm kit for snapshot ownership and trap handling. The runelle2
+The separate withHeap adapter owns a pinned arena instance and supplies
+only a frozen subrange to a second pinned weighted-sum module via input_at.
+It revokes range tokens on release and closes the heap at synchronous scope
+exit. See the Wasm kit for ownership and trap handling. The runelle2
 wrapper rejects runtime objects, link objects and RMI for compute builds.
 On compiler exit 2 it prints a profile reminder for the selected target.
 The reminder does not identify a particular failing token.
 
 ## GPU dispatch contract
 
-Both GPU targets inline previously defined private i64 leaves of the form
-`fn pair(a:i64,b:i64)->i64 { return a + b }`. The allowed operators are
-`+`, `-`, `*`, `&`, `|` and `^` with exactly these operands in order.
-The compiler reuses its checked leaf summary after dead code elimination,
-including at -O0. Checked results still fault when discarded. This gives
-no general device call stack, recursion, forward calls or helper effects.
+Both GPU targets specialize direct, typed calls to earlier private functions
+inside the entry, including i64 branches and loops. Each helper takes 1–16
+parameters and returns a single value, all the same type. Arguments must
+match exactly. The body must lower to 1–8 sequential binary operations
+followed by a return of the last result. Operations may reuse parameters
+and previous results, including earlier helpers expanded into that budget.
+
+| Type | Allowed helper operations |
+| --- | --- |
+| i64 | checked add, subtract, multiply, divide, remainder, bitwise AND, OR and XOR |
+| f32 or f64 | add, subtract and multiply with separate rounding |
+
+The compiler validates dense operand numbering before saving a template.
+It evaluates arguments once, then expands the template before optimization,
+including at -O0. Checked arithmetic stays observable even for discarded
+results. No runtime device call stack is required. Recursive and forward
+calls, literal constants, branches, memory access and effects inside helpers
+are outside this profile. The entry still has its target-specific limits.
+
+For a complete reduction, compile `tools/stage6/ptx-kit/tensor.runelle`.
+Rows hold three signed coordinates and a logical count. A checked loop
+computes the squared norm of the first 0–3 coordinates. The reusable
+`R6GpuTensor` in gpu-layout.h describes dense storage dimensions and live
+bindings. Check the entry width, launch capacity, allocation identity and
+extents with `r6_gpu_tensor_ok` before launch. The Vulkan adapter checks
+descriptor and workgroup limits and requires an exact input row extent.
+PTX accepts a shorter active prefix and checks the loaded function's
+thread limit and device grid size. The trusted host supplies entry metadata
+for each pinned fixture. There is no arbitrary shader loader in the kit.
 
 In an i64 kernel, `ptr_get64(0u64,index,count)` reads an immutable input
 word from this invocation's row. The base must be a literal u64 zero.
