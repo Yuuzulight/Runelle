@@ -51,6 +51,13 @@ int main() {
     CUfunction fn;
     CHECK(cuModuleGetFunction(&fn, module, "runelle_map"));
     constexpr unsigned threads = 128, blocks = 3;
+    int threadLimit, gridLimit;
+    CHECK(cuFuncGetAttribute(&threadLimit, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, fn));
+    CHECK(cuDeviceGetAttribute(&gridLimit, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X, device));
+    if (threadLimit < int(threads) || gridLimit < int(blocks)) {
+        std::fprintf(stderr, "Entry exceeds launch limits\n");
+        return 2;
+    }
     static_assert(sizeof inputs == 257 * 32 && sizeof expected == 257 * 16, "fixture ABI");
     uint64_t results[blocks * threads * 2];
     CUdeviceptr in, out;
@@ -72,10 +79,9 @@ int main() {
         // one valid backing row and require the whole output unchanged.
         const unsigned first = n == 257 ? 0 : 7;
         R6GpuBinding x, y;
-        if (n > blocks * threads ||
-            !r6_gpu_slice(src, first, n ? n : 1, 32, 8, &x) ||
+        if (!r6_gpu_slice(src, first, n ? n : 1, 32, 8, &x) ||
             !r6_gpu_slice(dst, first, n ? n : 1, 16, 8, &y) ||
-            !r6_gpu_layout_ok(x, y, n, 4) ||
+            !r6_gpu_tensor_ok({n, 4, x, y}, R6_PTX, 4, blocks * threads) ||
             in > UINT64_MAX - x.offset_bytes || out > UINT64_MAX - y.offset_bytes) {
             std::fprintf(stderr, "Invalid CUDA row layout\n");
             return 2;
