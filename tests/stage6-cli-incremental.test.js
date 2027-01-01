@@ -49,6 +49,7 @@ function checkCompactFrames(obj, count) {
   return frames;
 }
 
+const checkWinFrames = require('../tools/ci/stage6-win-frames');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const STAGE4_DIR = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage4');
 const STAGE6_DIR = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage6');
@@ -231,6 +232,18 @@ test('Stage-6 native CLI (runelle2) & .rmi content-hash incremental DAG build gr
           assert.ok(bytes.equals(build(copy)), target);
           assert.ok(!bytes.includes(tmp) && !bytes.includes('private-folder'));
           assert.ok(bytes.includes('divide.runelle'));
+          if (target === 'win64-coff') {
+            assert.equal(checkWinFrames(bytes).length, 3);
+            // Mutations are only passed to the structural checker.
+            const header = 20 + (bytes.readUInt16LE(2) - 3) * 40;
+            const x = bytes.readUInt32LE(header + 20);
+            const rel = bytes.readUInt32LE(header + 40 + 24);
+            for (const bad of [x, x + 1, x + 2, x + 4, rel + 8]) {
+              const damaged = Buffer.from(bytes);
+              damaged[bad] ^= 1;
+              assert.throws(() => checkWinFrames(damaged));
+            }
+          }
           if (target === 'arm64-macho') checkCompactFrames(bytes, 3);
           if (target.endsWith('-elf')) {
             const lines = execFileSync('readelf', ['--debug-dump=decodedline', obj], { encoding: 'utf8', env: CLEAN_ENV });
@@ -442,6 +455,22 @@ fn main() -> i64 {
               tool('lld-link', '/entry:runelle_stage6_entry', '/nodefaultlib', '/subsystem:console', '/debug:full',
                 '/pdb:l.pdb', '/out:l.exe', '/pdbaltpath:l.pdb', '/pdbsourcepath:C:\\src', file, 'rt.lib');
               assert.match(tool('llvm-pdbutil', 'dump', '--symbols', 'l.pdb'), /state\$box\$q\$b[\s\S]*S_DEFRANGE_REGISTER/);
+              const mixed = path.join(__dirname, 'fixtures', 'stage6-debug-windows.runelle');
+              const win = runCli(['build', mixed, '-g', ...mode, '--target', target, '-o', path.join(tmp, 'mixed.obj')]);
+              assert.equal(win.status, 0, win.stderr);
+              const frames = checkWinFrames(fs.readFileSync(path.join(tmp, 'mixed.obj')));
+              assert.deepEqual(frames.map(f => f.exits.length), [1, 2, 1]);
+              tool('lld-link', '/entry:runelle_stage6_entry', '/nodefaultlib', '/subsystem:console',
+                '/out:mixed.exe', 'mixed.obj', 'rt.lib');
+              const unwind = tool('llvm-readobj', '--unwind', 'mixed.exe');
+              const linked = [...unwind.matchAll(/StartAddress: .*?\(0x([\da-f]+)\)\s+EndAddress: .*?\(0x([\da-f]+)\)/gi)]
+                .map(m => [parseInt(m[1], 16), parseInt(m[2], 16)]);
+              const code = tool('llvm-objdump', '-d', 'mixed.exe');
+              const origin = parseInt(code.match(/^\s*([\da-f]+):/im)[1], 16);
+              assert.deepEqual(linked, frames.map(f => [origin + f.start, origin + f.end]));
+              const ret = [...code.matchAll(/^\s*([\da-f]+):.*\bretq?\s*$/gim)].map(m => parseInt(m[1], 16) - origin);
+              assert.deepEqual(ret.slice(1), frames.flatMap(f => f.exits));
+              assert.match(unwind, /SAVE_XMM128 reg=XMM15[\s\S]*SAVE_NONVOL reg=RBX/);
               continue;
             }
             tool('llvm-dwarfdump', '--verify', file);
