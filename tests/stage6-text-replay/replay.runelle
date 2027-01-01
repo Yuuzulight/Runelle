@@ -1,0 +1,83 @@
+program
+import replay_field
+import replay_io
+import s6_canvas2d
+
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_print_u64(value: u64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+
+// Verify the logical field independently of clipping and fallback glyphs.
+// Fold size, insertion index and the live scalar sequence as unsigned words.
+fn snapshot(buf: Handle, f: Field, seed: u64) -> u64 {
+  let mut acc: u64 = (seed ^ u64(f.size)) * 1099511628211u64
+  acc = (acc ^ u64(f.caret)) * 1099511628211u64
+  tether buf as p,n {
+    let mut i: u64 = 0u64
+    while i < u64(f.size) {
+      acc = (acc ^ u64(ptr_get64(p,i,n/8u64))) * 1099511628211u64
+      i = i + 1u64
+    }
+  }
+  return acc
+}
+
+struct Receipt { rgb: u64, logical: u64 }
+
+// Validate the entire bounded trace before opening a backend.
+fn trace(buf: Handle, live: Bool) -> Receipt {
+  let bad: Receipt = Receipt { rgb: 0u64, logical: 0u64 }
+  let mut logical: u64 = 14695981039346656037u64
+  let mut f: Field = Field { size: 0, caret: 0 }
+  let mut acc: u64 = 14695981039346656037u64
+  let mut i: i64 = 0
+  while i < r6_argc() {
+    if i > 0 {
+      let arg: Handle = r6_argv(i)
+      let key: i64 = action(arg)
+      if live && deliver(arg,key) != 0 {
+        r6_free(arg)
+        return bad
+      }
+      f = edit(buf,f,arg,key)
+      r6_free(arg)
+      if f.size < 0 { return bad }
+    }
+    if live {
+      logical = snapshot(buf,f,logical)
+      let c: Handle = render(buf,f)
+      acc = observe(c,acc)
+      canvas_free(c)
+      if acc == 0u64 { return bad }
+    }
+    i = i + 1
+  }
+  return Receipt { rgb: acc, logical: logical }
+}
+
+fn run() -> i64 {
+  if r6_argc() < 2 || r6_argc() > 9 { return 2 }
+  let check: Handle = r6_alloc(128u64)
+  let ok: Receipt = trace(check,false)
+  r6_free(check)
+  if ok.rgb == 0u64 { return 2 }
+  if begin_replay() != 0 { return 3 }
+  let buf: Handle = r6_alloc(128u64)
+  let result: Receipt = trace(buf,true)
+  r6_free(buf)
+  if end_replay() != 0 { return 5 }
+  if result.rgb == 0u64 { return 4 }
+  geis r6_vheap_live_handles() == 0u64
+  r6_print_u64(result.rgb)
+  r6_print_u64(result.logical)
+  return 0
+}
+
+fn main() -> i64 {
+  let status: i64 = run()
+  geis r6_vheap_live_handles() == 0u64
+  return status
+}
