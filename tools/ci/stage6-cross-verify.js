@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 'use strict';
 
-// Cross-OS verification runner for Runelle Stage-6b Full Foundation:
-//   - runtime-stage6-vheap.c       (portable C11 across Linux x64/ARM64, macOS ARM64, Win64 MSVC)
+// Cross-OS verification runner for Runelle Stage-6d Full Foundation + MT Runtime:
+//   - runtime-stage6-vheap.c       (portable 64-shard MT C11 across Linux x64/ARM64, macOS ARM64, Win64 MSVC)
 //   - runellec6-ssa.runelle        (Stage-6a/b compiler, < 200 KiB)
 //   - runellec6-selfhost.runelle   (pure Stage-6c 3-stage self-hosted rc6_2.o === rc6_3.o, < 384 KiB)
 //
-// Emits and natively executes 3 workloads across all 4 targets:
+// Emits and natively executes 5 workloads across all 4 targets:
 //   - s6_smoke: i32/i64/u64/f32/f64 (incl. unary -x), const/rune, SROA Vec2,
 //               block-param nested if-expr, 10-arg call (tests SysV >6, Win64 >4, ARM64 >8),
 //               v2f64/v4f32 SIMD (SSE2/NEON), lexical service/provide LIFO restore,
 //               64-bit generational vheap & region frame lifecycle.
+//   - s6c_lang: enums/match/?, strings, tether/ptr_*, generics/traits/grant, closures, sret, escape/refinement.
+//   - s6d_mt:   4 OS threads via r6_thread_spawn, concurrent 64-shard vheap alloc/free,
+//               Atomic64 add/cas, Mutex, bounded MPMC Chan64, TLS service/provide & regions,
+//               cross-shard r6_copy, r6_sleep_ms, 0 vheap leaks.
 //   - s6_trap2: unhandled service dispatch -> deterministic exit 2.
 //   - s6_trap3: checked i64 overflow -> deterministic exit 3.
 //
@@ -39,7 +43,7 @@ const RC6_SSA_MAX_BYTES = 204800; // < 200 KiB
 const RC6_SH_MAX_BYTES = 393216;  // < 384 KiB
 
 const VALID_TARGETS = ['linux-x64', 'win64-coff', 'arm64-elf', 'arm64-macho'];
-const WORKLOADS = ['s6_smoke', 's6c_lang', 's6_trap2', 's6_trap3'];
+const WORKLOADS = ['s6_smoke', 's6c_lang', 's6d_mt', 's6_trap2', 's6_trap3'];
 
 const sha256 = buf => createHash('sha256').update(buf).digest('hex');
 
@@ -361,14 +365,238 @@ const EXPECTED_S6C_STDOUT_LINES = [
   '1', // aff (make_affine) holds 1 live 2-capture closure env handle
 ];
 
+const S6D_MT_SRC = `program
+service WorkerSvc {
+  fn scale(x: i64) -> i64
+}
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_region_enter() -> u64
+extern fn r6_region_alloc_u64(bytes: u64) -> u64
+extern fn r6_region_exit(mark: u64) -> i64
+extern fn r6_root_set(h: Handle) -> i64
+extern fn r6_root_get() -> Handle
+extern fn r6_thread_spawn(fn_ptr: u64, arg: i64) -> Handle
+extern fn r6_thread_join(th: Handle) -> i64
+extern fn r6_thread_id() -> u64
+extern fn r6_sleep_ms(ms: i64) -> i64
+extern fn r6_yield() -> i64
+extern fn r6_atomic_new(init: i64) -> Handle
+extern fn r6_atomic_add(h: Handle, delta: i64) -> i64
+extern fn r6_atomic_cas(h: Handle, expected: i64, desired: i64) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_mutex_new() -> Handle
+extern fn r6_mutex_lock(h: Handle) -> i64
+extern fn r6_mutex_unlock(h: Handle) -> i64
+extern fn r6_mutex_free(h: Handle) -> i64
+extern fn r6_chan_new(cap: i64) -> Handle
+extern fn r6_chan_send(h: Handle, val: i64) -> i64
+extern fn r6_chan_recv_ok(h: Handle, out_h: Handle) -> i64
+extern fn r6_chan_close(h: Handle) -> i64
+extern fn r6_chan_free(h: Handle) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_vheap_live_bytes() -> u64
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_print_u64(v: u64) -> i64
+
+fn scale_2(x: i64) -> i64 { return x * 2i64 }
+fn scale_3(x: i64) -> i64 { return x * 3i64 }
+fn scale_5(x: i64) -> i64 { return x * 5i64 }
+fn scale_7(x: i64) -> i64 { return x * 7i64 }
+
+fn run_worker_body(expected_mult: i64) -> i64 {
+  let st: Handle = r6_root_get()
+  let at_sum: Handle = Handle(u64(r6_get64(st, 0u64)))
+  let at_cas: Handle = Handle(u64(r6_get64(st, 1u64)))
+  let mtx: Handle = Handle(u64(r6_get64(st, 2u64)))
+  let mbuf: Handle = Handle(u64(r6_get64(st, 3u64)))
+  let src: Handle = Handle(u64(r6_get64(st, 5u64)))
+
+  let mut acc: i64 = 0i64
+  let mut i: i64 = 1i64
+  while i <= 100i64 {
+    let h: Handle = r6_alloc(32u64)
+    r6_copy(h, 0u64, src, 0u64, 16u64)
+    geis r6_get64(h, 0u64) == 1000i64 && r6_get64(h, 1u64) == 77i64
+    let m: u64 = r6_region_enter()
+    let p: u64 = r6_region_alloc_u64(32u64)
+    let sv: i64 = WorkerSvc::scale(i)
+    geis sv == i * expected_mult
+    ptr_set64(p, 0u64, 4u64, sv)
+    let got: i64 = ptr_get64(p, 0u64, 4u64)
+    r6_region_exit(m)
+    r6_free(h)
+    acc = acc + got
+    i = i + 1i64
+  }
+  r6_atomic_add(at_sum, acc)
+
+  let mut k: i64 = 0i64
+  while k < 50i64 {
+    let mut swapped: i64 = 0i64
+    while swapped == 0i64 {
+      let cur: i64 = r6_atomic_load(at_cas)
+      swapped = r6_atomic_cas(at_cas, cur, cur + 1i64)
+    }
+    r6_mutex_lock(mtx)
+    r6_set64(mbuf, 0u64, r6_get64(mbuf, 0u64) + 1i64)
+    r6_mutex_unlock(mtx)
+    k = k + 1i64
+  }
+  r6_sleep_ms(1i64)
+  r6_yield()
+  return acc
+}
+
+fn worker_mt(id: i64) -> i64 {
+  geis r6_thread_id() > 1u64
+  if id == 0i64 { provide WorkerSvc { scale: scale_2 } { return run_worker_body(2i64) } }
+  if id == 1i64 { provide WorkerSvc { scale: scale_3 } { return run_worker_body(3i64) } }
+  if id == 2i64 { provide WorkerSvc { scale: scale_5 } { return run_worker_body(5i64) } }
+  provide WorkerSvc { scale: scale_7 } { return run_worker_body(7i64) }
+  return 0i64
+}
+
+fn chan_prod(pid: i64) -> i64 {
+  let st: Handle = r6_root_get()
+  let ch: Handle = Handle(u64(r6_get64(st, 4u64)))
+  let mut i: i64 = 1i64
+  while i <= 25i64 {
+    let ok: i64 = r6_chan_send(ch, i)
+    geis ok == 1i64
+    i = i + 1i64
+  }
+  return pid
+}
+
+fn chan_cons(cid: i64) -> i64 {
+  let st: Handle = r6_root_get()
+  let ch: Handle = Handle(u64(r6_get64(st, 4u64)))
+  let ch_cnt: Handle = Handle(u64(r6_get64(st, 6u64)))
+  let ch_sum: Handle = Handle(u64(r6_get64(st, 7u64)))
+  let out_h: Handle = r6_alloc(8u64)
+  let mut lc: i64 = 0i64
+  let mut ls: i64 = 0i64
+  while r6_chan_recv_ok(ch, out_h) == 1i64 {
+    lc = lc + 1i64
+    ls = ls + r6_get64(out_h, 0u64)
+  }
+  r6_free(out_h)
+  r6_atomic_add(ch_cnt, lc)
+  r6_atomic_add(ch_sum, ls)
+  return cid
+}
+
+fn main() -> i64 {
+  geis r6_thread_id() == 1u64
+  let st: Handle = r6_alloc(64u64)
+  let at_sum: Handle = r6_atomic_new(0i64)
+  let at_cas: Handle = r6_atomic_new(0i64)
+  let mtx: Handle = r6_mutex_new()
+  let mbuf: Handle = r6_alloc(8u64)
+  let ch: Handle = r6_chan_new(4i64)
+  let src: Handle = r6_alloc(16u64)
+  r6_set64(src, 0u64, 1000i64)
+  r6_set64(src, 1u64, 77i64)
+  let ch_cnt: Handle = r6_atomic_new(0i64)
+  let ch_sum: Handle = r6_atomic_new(0i64)
+
+  r6_set64(st, 0u64, i64(u64(at_sum)))
+  r6_set64(st, 1u64, i64(u64(at_cas)))
+  r6_set64(st, 2u64, i64(u64(mtx)))
+  r6_set64(st, 3u64, i64(u64(mbuf)))
+  r6_set64(st, 4u64, i64(u64(ch)))
+  r6_set64(st, 5u64, i64(u64(src)))
+  r6_set64(st, 6u64, i64(u64(ch_cnt)))
+  r6_set64(st, 7u64, i64(u64(ch_sum)))
+  r6_root_set(st)
+
+  let t4: Handle = r6_alloc(32u64)
+  let mut i: i64 = 0i64
+  while i < 4i64 {
+    r6_set64(t4, u64(i), i64(u64(r6_thread_spawn(u64(worker_mt), i))))
+    i = i + 1i64
+  }
+  i = 0i64
+  while i < 4i64 {
+    r6_thread_join(Handle(u64(r6_get64(t4, u64(i)))))
+    i = i + 1i64
+  }
+  r6_free(t4)
+
+  let p2: Handle = r6_alloc(16u64)
+  let c2: Handle = r6_alloc(16u64)
+  i = 0i64
+  while i < 2i64 {
+    r6_set64(c2, u64(i), i64(u64(r6_thread_spawn(u64(chan_cons), i))))
+    r6_set64(p2, u64(i), i64(u64(r6_thread_spawn(u64(chan_prod), i))))
+    i = i + 1i64
+  }
+  i = 0i64
+  while i < 2i64 {
+    r6_thread_join(Handle(u64(r6_get64(p2, u64(i)))))
+    i = i + 1i64
+  }
+  r6_chan_close(ch)
+  let post_close: i64 = r6_chan_send(ch, 1i64)
+  i = 0i64
+  while i < 2i64 {
+    r6_thread_join(Handle(u64(r6_get64(c2, u64(i)))))
+    i = i + 1i64
+  }
+  r6_free(c2)
+  r6_free(p2)
+
+  geis r6_atomic_cas(at_sum, 85850i64, 90000i64) == 1i64
+  r6_print_i64(r6_atomic_load(at_sum))
+  r6_print_i64(r6_atomic_load(at_cas))
+  r6_print_i64(r6_get64(mbuf, 0u64))
+  r6_print_i64(r6_atomic_load(ch_cnt))
+  r6_print_i64(r6_atomic_load(ch_sum))
+  r6_print_i64(post_close)
+
+  r6_atomic_free(ch_sum)
+  r6_atomic_free(ch_cnt)
+  r6_free(src)
+  r6_chan_free(ch)
+  r6_free(mbuf)
+  r6_mutex_free(mtx)
+  r6_atomic_free(at_cas)
+  r6_atomic_free(at_sum)
+  r6_free(st)
+
+  r6_print_u64(r6_vheap_live_handles())
+  r6_print_u64(r6_vheap_live_bytes())
+  return 0i64
+}
+`;
+
+const EXPECTED_S6D_MT_STDOUT_LINES = [
+  '90000',
+  '200',
+  '200',
+  '50',
+  '650',
+  '0',
+  '0',
+  '0',
+];
+
 const EXPECTED_STDOUT_BY_WORKLOAD = {
   s6_smoke: EXPECTED_STDOUT_LINES,
   s6c_lang: EXPECTED_S6C_STDOUT_LINES,
+  s6d_mt: EXPECTED_S6D_MT_STDOUT_LINES,
 };
 
 const WORKLOAD_SOURCES = {
   s6_smoke: S6_SMOKE_SRC,
   s6c_lang: S6C_LANG_SRC,
+  s6d_mt: S6D_MT_SRC,
   s6_trap2: S6_TRAP2_SRC,
   s6_trap3: S6_TRAP3_SRC,
 };
@@ -513,11 +741,17 @@ function validateTargetObj(target, objBuf, workload) {
     if (workload === 's6_smoke') {
       assert(objBuf.includes(Buffer.from('_r6_print_i64')), 'missing _r6_print_i64 in Mach-O');
       assert(objBuf.includes(Buffer.from('_r6_abort')), 'missing _r6_abort in Mach-O');
+    } else if (workload === 's6d_mt') {
+      assert(objBuf.includes(Buffer.from('_r6_thread_spawn')), 'missing _r6_thread_spawn in Mach-O');
+      assert(objBuf.includes(Buffer.from('_r6_chan_recv_ok')), 'missing _r6_chan_recv_ok in Mach-O');
     }
   } else if (target === 'win64-coff') {
     validateStage6Coff(objBuf);
     if (workload === 's6_smoke') {
       assert(objBuf.includes(Buffer.from('r6_abort')), 'missing r6_abort in COFF');
+    } else if (workload === 's6d_mt') {
+      assert(objBuf.includes(Buffer.from('r6_thread_spawn')), 'missing r6_thread_spawn in COFF');
+      assert(objBuf.includes(Buffer.from('r6_chan_recv_ok')), 'missing r6_chan_recv_ok in COFF');
     }
   }
 }
@@ -585,7 +819,7 @@ function emitTargets(targets, tmp, outDir) {
     rc6FixedPointSha256,
     expectedStdoutLines: EXPECTED_STDOUT_LINES,
     expectedStdoutByWorkload: EXPECTED_STDOUT_BY_WORKLOAD,
-    expectedExitCodes: { s6_smoke: 0, s6c_lang: 0, s6_trap2: 2, s6_trap3: 3 },
+    expectedExitCodes: { s6_smoke: 0, s6c_lang: 0, s6d_mt: 0, s6_trap2: 2, s6_trap3: 3 },
     targets: {},
   };
   if (outDir) {
@@ -626,6 +860,11 @@ function emitTargets(targets, tmp, outDir) {
     const mTextC = extractTextSection('arm64-macho', emitted['arm64-macho'].s6c_lang.objBuf);
     assert.ok(eTextC.equals(mTextC), `arm64-elf vs arm64-macho s6c_lang .text mismatch (${eTextC.length}B vs ${mTextC.length}B)`);
     manifest.arm64SharedS6cTextBytes = eTextC.length;
+
+    const eTextD = extractTextSection('arm64-elf', emitted['arm64-elf'].s6d_mt.objBuf);
+    const mTextD = extractTextSection('arm64-macho', emitted['arm64-macho'].s6d_mt.objBuf);
+    assert.ok(eTextD.equals(mTextD), `arm64-elf vs arm64-macho s6d_mt .text mismatch (${eTextD.length}B vs ${mTextD.length}B)`);
+    manifest.arm64SharedS6dTextBytes = eTextD.length;
   }
 
   if (outDir) {
@@ -735,7 +974,7 @@ function main() {
     const objects = {};
     for (const w of WORKLOADS) objects[w] = emitted[opts.target][w].objPath;
     if (opts.target === 'linux-x64' && !opts.compileOnly) {
-      linkAndExecAll(opts.target, RT6_C, objects, tmp, EXPECTED_STDOUT_BY_WORKLOAD, { s6_smoke: 0, s6c_lang: 0, s6_trap2: 2, s6_trap3: 3 });
+      linkAndExecAll(opts.target, RT6_C, objects, tmp, EXPECTED_STDOUT_BY_WORKLOAD, { s6_smoke: 0, s6c_lang: 0, s6d_mt: 0, s6_trap2: 2, s6_trap3: 3 });
     }
     const result = { target: opts.target, ok: true, mode: opts.compileOnly ? 'compile-only' : 'native-exec' };
     if (opts.jsonOnly) console.log(JSON.stringify(result, null, 2));

@@ -1,0 +1,174 @@
+// Runelle Stage-6d Standard Library: Native 64-Bit Scalar, Vector & SIMD Math
+module s6_math
+
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_getf32(h: Handle, idx: u64) -> f32
+
+export struct Vec2 { x: f64, y: f64 }
+export struct Vec3 { x: f64, y: f64, z: f64 }
+export struct Vec4 { x: f64, y: f64, z: f64, w: f64 }
+
+// ============================================================================
+// Integer (i64) Helpers
+// ============================================================================
+
+export fn abs_i64(x: i64) -> i64 {
+  if x < 0i64 {
+    return -x
+  }
+  return x
+}
+
+export fn min_i64(a: i64, b: i64) -> i64 {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+export fn max_i64(a: i64, b: i64) -> i64 {
+  if a > b {
+    return a
+  }
+  return b
+}
+
+export fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 {
+  geis lo <= hi
+  if x < lo {
+    return lo
+  }
+  if x > hi {
+    return hi
+  }
+  return x
+}
+
+// ============================================================================
+// IEEE-754 Float (f64) Helpers
+// ============================================================================
+
+export fn abs_f64(x: f64) -> f64 {
+  if x < 0.0 {
+    return -x
+  }
+  if x == 0.0 {
+    return 0.0
+  }
+  return x
+}
+
+export fn min_f64(a: f64, b: f64) -> f64 {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+export fn max_f64(a: f64, b: f64) -> f64 {
+  if a > b {
+    return a
+  }
+  return b
+}
+
+export fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+  geis lo <= hi
+  if x < lo {
+    return lo
+  }
+  if x > hi {
+    return hi
+  }
+  return x
+}
+
+export fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+  return a + (b - a) * t
+}
+
+// ============================================================================
+// Vec2 / Vec3 / Vec4 Operations (sret ABI + 128-bit v2f64 SIMD)
+// ============================================================================
+
+export fn vec2_make(x: f64, y: f64) -> Vec2 {
+  return Vec2 { x: x, y: y }
+}
+
+export fn vec2_dot(a: Vec2, b: Vec2) -> f64 {
+  let va: v2f64 = v2f64_make(a.x, a.y)
+  let vb: v2f64 = v2f64_make(b.x, b.y)
+  return v2f64_hsum(va * vb)
+}
+
+export fn vec3_make(x: f64, y: f64, z: f64) -> Vec3 {
+  return Vec3 { x: x, y: y, z: z }
+}
+
+export fn vec3_dot(a: Vec3, b: Vec3) -> f64 {
+  let va: v2f64 = v2f64_make(a.x, a.y)
+  let vb: v2f64 = v2f64_make(b.x, b.y)
+  return v2f64_hsum(va * vb) + a.z * b.z
+}
+
+export fn vec3_cross(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  }
+}
+
+export fn vec4_make(x: f64, y: f64, z: f64, w: f64) -> Vec4 {
+  return Vec4 { x: x, y: y, z: z, w: w }
+}
+
+export fn vec4_add(a: Vec4, b: Vec4) -> Vec4 {
+  let lo: v2f64 = v2f64_make(a.x, a.y) + v2f64_make(b.x, b.y)
+  let hi: v2f64 = v2f64_make(a.z, a.w) + v2f64_make(b.z, b.w)
+  return Vec4 {
+    x: v2f64_lo(lo),
+    y: v2f64_hi(lo),
+    z: v2f64_lo(hi),
+    w: v2f64_hi(hi),
+  }
+}
+
+export fn vec4_dot(a: Vec4, b: Vec4) -> f64 {
+  let p0: v2f64 = v2f64_make(a.x, a.y) * v2f64_make(b.x, b.y)
+  let p1: v2f64 = v2f64_make(a.z, a.w) * v2f64_make(b.z, b.w)
+  return v2f64_hsum(p0 + p1)
+}
+
+// ============================================================================
+// 128-Bit v4f32 SIMD Dot Product & Fast 64-Bit PRNG
+// ============================================================================
+
+export fn dot_f32_simd(a: Handle, b: Handle, n: u64) -> f32 {
+  geis n <= 4611686018427387903u64
+  let need_bytes: u64 = n * 4u64
+  geis r6_len(a) >= need_bytes && r6_len(b) >= need_bytes
+  let mut acc: v4f32 = v4f32_splat(0.0f32)
+  let mut i: u64 = 0u64
+  while i + 3u64 < n {
+    let va: v4f32 = v4f32_make(r6_getf32(a, i), r6_getf32(a, i + 1u64), r6_getf32(a, i + 2u64), r6_getf32(a, i + 3u64))
+    let vb: v4f32 = v4f32_make(r6_getf32(b, i), r6_getf32(b, i + 1u64), r6_getf32(b, i + 2u64), r6_getf32(b, i + 3u64))
+    acc = acc + va * vb
+    i = i + 4u64
+  }
+  let mut sum: f32 = v4f32_hsum(acc)
+  while i < n {
+    sum = sum + r6_getf32(a, i) * r6_getf32(b, i)
+    i = i + 1u64
+  }
+  return sum
+}
+
+// Marsaglia xorshift64 PRNG step (maps 0 to golden-ratio seed to avoid fixed point).
+export fn xorshift64(state: u64) -> u64 {
+  let mut x: u64 = if state == 0u64 { 0x9E3779B97F4A7C15u64 } else { state }
+  x = x ^ (x << 13u64)
+  x = x ^ (x >> 7u64)
+  x = x ^ (x << 17u64)
+  return x
+}

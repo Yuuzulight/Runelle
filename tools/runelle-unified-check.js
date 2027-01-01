@@ -603,6 +603,13 @@ function main() {
       args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage6c-lang-parity.test.js'],
       timeoutMs: 180000,
     },
+    {
+      id: 'stage6d-mt-stdlib',
+      label: 'tests/stage6d-mt-stdlib.test.js (Stage-6d 64-shard MT vheap, TLS regions/services, threads/atomics/mutex/chan, 14-module stdlib/stage6)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage6d-mt-stdlib.test.js'],
+      timeoutMs: 240000,
+    },
   ];
 
   if (includeQualify) {

@@ -1,0 +1,292 @@
+// Runelle Stage-6d Standard Library: POSIX Path Utilities
+// Pure Stage-6c Runelle (pinned tether scanning, zero-leak ownership)
+module s6_path
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+fn s6p_single(ch: i64) -> String {
+  let out: Handle = r6_alloc(1u64)
+  tether out as p, n {
+    ptr_set8(p, 0u64, n, ch)
+  }
+  return out
+}
+
+fn s6p_slice(s: str, start: u64, end: u64) -> String {
+  let len: u64 = end - start
+  let out: Handle = r6_alloc(len)
+  if len > 0u64 {
+    tether s as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < len {
+          ptr_set8(dp, i, dn, ptr_get8(sp, start + i, sn))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn s6p_is_dotdot(sp: u64, sn: u64, start: u64, seg_len: u64) -> i64 {
+  if seg_len == 2u64 && ptr_get8(sp, start, sn) == 46i64 && ptr_get8(sp, start + 1u64, sn) == 46i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+// Returns 1 if `p` starts with `/`, else 0.
+export fn path_is_abs(p: str) -> i64 {
+  if r6_len(p) == 0u64 {
+    return 0i64
+  }
+  tether p as sp, sn {
+    if ptr_get8(sp, 0u64, sn) == 47i64 {
+      return 1i64
+    }
+  }
+  return 0i64
+}
+
+// Normalizes lexical `.` / `..` segments and redundant `/` separators.
+export fn path_normalize(p: str) -> String {
+  let plen: u64 = r6_len(p)
+  if plen == 0u64 {
+    return s6p_single(46i64)
+  }
+  let is_abs: i64 = path_is_abs(p)
+  let mut cap: u64 = 16u64
+  let mut starts: Handle = r6_alloc(cap * 8u64)
+  let mut lens: Handle = r6_alloc(cap * 8u64)
+  let mut cnt: u64 = 0u64
+
+  tether p as sp, sn {
+    let mut i: u64 = 0u64
+    while i < sn {
+      while i < sn && ptr_get8(sp, i, sn) == 47i64 {
+        i = i + 1u64
+      }
+      if i >= sn {
+        break
+      }
+      let seg_start: u64 = i
+      while i < sn && ptr_get8(sp, i, sn) != 47i64 {
+        i = i + 1u64
+      }
+      let seg_len: u64 = i - seg_start
+      if seg_len == 1u64 && ptr_get8(sp, seg_start, sn) == 46i64 {
+        continue
+      }
+      if s6p_is_dotdot(sp, sn, seg_start, seg_len) != 0i64 {
+        if cnt > 0u64 && s6p_is_dotdot(sp, sn, u64(r6_get64(starts, cnt - 1u64)), u64(r6_get64(lens, cnt - 1u64))) == 0i64 {
+          cnt = cnt - 1u64
+        } else if is_abs == 0i64 {
+          if cnt >= cap {
+            cap = cap * 2u64
+            starts = r6_realloc(starts, cap * 8u64)
+            lens = r6_realloc(lens, cap * 8u64)
+          }
+          r6_set64(starts, cnt, i64(seg_start))
+          r6_set64(lens, cnt, i64(seg_len))
+          cnt = cnt + 1u64
+        }
+      } else {
+        if cnt >= cap {
+          cap = cap * 2u64
+          starts = r6_realloc(starts, cap * 8u64)
+          lens = r6_realloc(lens, cap * 8u64)
+        }
+        r6_set64(starts, cnt, i64(seg_start))
+        r6_set64(lens, cnt, i64(seg_len))
+        cnt = cnt + 1u64
+      }
+    }
+  }
+
+  if cnt == 0u64 {
+    r6_free(starts)
+    r6_free(lens)
+    if is_abs != 0i64 {
+      return s6p_single(47i64)
+    }
+    return s6p_single(46i64)
+  }
+
+  let mut total: u64 = u64(is_abs) + (cnt - 1u64)
+  let mut k: u64 = 0u64
+  while k < cnt {
+    total = total + u64(r6_get64(lens, k))
+    k = k + 1u64
+  }
+
+  let out: Handle = r6_alloc(total)
+  tether p as sp, sn {
+    tether out as dp, dn {
+      let mut pos: u64 = 0u64
+      if is_abs != 0i64 {
+        ptr_set8(dp, 0u64, dn, 47i64)
+        pos = 1u64
+      }
+      k = 0u64
+      while k < cnt {
+        if k > 0u64 {
+          ptr_set8(dp, pos, dn, 47i64)
+          pos = pos + 1u64
+        }
+        let s_off: u64 = u64(r6_get64(starts, k))
+        let s_len: u64 = u64(r6_get64(lens, k))
+        let mut ci: u64 = 0u64
+        while ci < s_len {
+          ptr_set8(dp, pos + ci, dn, ptr_get8(sp, s_off + ci, sn))
+          ci = ci + 1u64
+        }
+        pos = pos + s_len
+        k = k + 1u64
+      }
+    }
+  }
+
+  r6_free(starts)
+  r6_free(lens)
+  return out
+}
+
+// Joins two POSIX paths and normalizes separators / `.` / `..`.
+// If `b` is absolute, returns normalized `b`.
+export fn path_join(a: str, b: str) -> String {
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  if lb == 0u64 {
+    return path_normalize(a)
+  }
+  if path_is_abs(b) != 0i64 || la == 0u64 {
+    return path_normalize(b)
+  }
+  let raw: Handle = r6_alloc(la + 1u64 + lb)
+  tether raw as dp, dn {
+    tether a as ap, an {
+      let mut i: u64 = 0u64
+      while i < an {
+        ptr_set8(dp, i, dn, ptr_get8(ap, i, an))
+        i = i + 1u64
+      }
+    }
+    ptr_set8(dp, la, dn, 47i64)
+    tether b as bp, bn {
+      let mut j: u64 = 0u64
+      while j < bn {
+        ptr_set8(dp, la + 1u64 + j, dn, ptr_get8(bp, j, bn))
+        j = j + 1u64
+      }
+    }
+  }
+  let norm: String = path_normalize(raw)
+  r6_free(raw)
+  return norm
+}
+
+// Returns the directory component of POSIX path `p` (`.` if no slash, `/` for root).
+export fn path_dirname(p: str) -> String {
+  let plen: u64 = r6_len(p)
+  if plen == 0u64 {
+    return s6p_single(46i64)
+  }
+  let mut cut: i64 = -1i64
+  let mut is_root: i64 = 0i64
+  tether p as sp, sn {
+    let mut end: u64 = sn
+    while end > 1u64 && ptr_get8(sp, end - 1u64, sn) == 47i64 {
+      end = end - 1u64
+    }
+    if end == 1u64 && ptr_get8(sp, 0u64, sn) == 47i64 {
+      is_root = 1i64
+    } else {
+      let mut i: i64 = i64(end) - 1i64
+      while i >= 0i64 && ptr_get8(sp, u64(i), sn) != 47i64 {
+        i = i - 1i64
+      }
+      if i >= 0i64 {
+        while i > 0i64 && ptr_get8(sp, u64(i), sn) == 47i64 {
+          i = i - 1i64
+        }
+        cut = i + 1i64
+      }
+    }
+  }
+  if is_root != 0i64 {
+    return s6p_single(47i64)
+  }
+  if cut < 0i64 {
+    return s6p_single(46i64)
+  }
+  return s6p_slice(p, 0u64, u64(cut))
+}
+
+// Returns the final path component of POSIX path `p`.
+export fn path_basename(p: str) -> String {
+  let plen: u64 = r6_len(p)
+  if plen == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let mut is_root: i64 = 0i64
+  let mut bstart: u64 = 0u64
+  let mut bend: u64 = 0u64
+  tether p as sp, sn {
+    let mut end: u64 = sn
+    while end > 1u64 && ptr_get8(sp, end - 1u64, sn) == 47i64 {
+      end = end - 1u64
+    }
+    if end == 1u64 && ptr_get8(sp, 0u64, sn) == 47i64 {
+      is_root = 1i64
+    } else {
+      let mut i: i64 = i64(end) - 1i64
+      while i >= 0i64 && ptr_get8(sp, u64(i), sn) != 47i64 {
+        i = i - 1i64
+      }
+      bstart = u64(i + 1i64)
+      bend = end
+    }
+  }
+  if is_root != 0i64 {
+    return s6p_single(47i64)
+  }
+  return s6p_slice(p, bstart, bend)
+}
+
+// Returns the file extension (including leading `.`) of `p`, or empty String if none.
+export fn path_ext(p: str) -> String {
+  let base: String = path_basename(p)
+  let bn: u64 = r6_len(base)
+  if bn <= 1u64 {
+    r6_free(base)
+    return r6_alloc(0u64)
+  }
+  let mut dot_pos: i64 = -1i64
+  tether base as bp, b_len {
+    if b_len == 2u64 && ptr_get8(bp, 0u64, b_len) == 46i64 && ptr_get8(bp, 1u64, b_len) == 46i64 {
+      dot_pos = -1i64
+    } else {
+      let mut i: i64 = i64(b_len) - 1i64
+      while i >= 1i64 {
+        if ptr_get8(bp, u64(i), b_len) == 46i64 {
+          dot_pos = i
+          break
+        }
+        i = i - 1i64
+      }
+    }
+  }
+  if dot_pos < 0i64 {
+    r6_free(base)
+    return r6_alloc(0u64)
+  }
+  let ext: String = s6p_slice(base, u64(dot_pos), bn)
+  r6_free(base)
+  return ext
+}

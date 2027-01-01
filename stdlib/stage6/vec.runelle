@@ -1,0 +1,186 @@
+// Runelle Stage-6d Standard Library: Growable 64-Bit Dynamic Vectors (Vec64 & VecF64)
+// Header layout (24 bytes = 3 x 64-bit words): [0]=len, [1]=cap, [2]=data_handle
+module s6_vec
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_realloc(h: Handle, new_bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_getf64(h: Handle, idx: u64) -> f64
+extern fn r6_setf64(h: Handle, idx: u64, v: f64) -> i64
+
+// ============================================================================
+// Vec64: Dynamic Growable i64 Vector
+// ============================================================================
+
+export fn vec64_with_cap(init_cap: i64) -> Handle {
+  geis init_cap >= 0i64
+  let cap: i64 = if init_cap < 8i64 { 8i64 } else { init_cap }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(u64(cap) * 8u64)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, cap)
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return hdr
+}
+
+export fn vec64_new() -> Handle {
+  return vec64_with_cap(8i64)
+}
+
+export fn vec64_free(v: Handle) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(v, 2u64)))
+  r6_free(data)
+  return r6_free(v)
+}
+
+export fn vec64_len(v: Handle) -> i64 {
+  return r6_get64(v, 0u64)
+}
+
+export fn vec64_cap(v: Handle) -> i64 {
+  return r6_get64(v, 1u64)
+}
+
+export fn vec64_push(v: Handle, val: i64) -> i64 {
+  let n: i64 = r6_get64(v, 0u64)
+  let mut cap: i64 = r6_get64(v, 1u64)
+  let mut data: Handle = Handle(u64(r6_get64(v, 2u64)))
+  if n >= cap {
+    cap = cap * 2i64
+    data = r6_realloc(data, u64(cap) * 8u64)
+    r6_set64(v, 1u64, cap)
+    r6_set64(v, 2u64, i64(u64(data)))
+  }
+  r6_set64(data, u64(n), val)
+  r6_set64(v, 0u64, n + 1i64)
+  return n + 1i64
+}
+
+export fn vec64_pop(v: Handle) -> i64 {
+  let n: i64 = r6_get64(v, 0u64)
+  geis n > 0i64
+  let next_n: i64 = n - 1i64
+  let data: Handle = Handle(u64(r6_get64(v, 2u64)))
+  let val: i64 = r6_get64(data, u64(next_n))
+  r6_set64(v, 0u64, next_n)
+  return val
+}
+
+export fn vec64_get(v: Handle, idx: i64) -> i64 {
+  let n: i64 = r6_get64(v, 0u64)
+  geis idx >= 0i64 && idx < n
+  let data: Handle = Handle(u64(r6_get64(v, 2u64)))
+  return r6_get64(data, u64(idx))
+}
+
+export fn vec64_set(v: Handle, idx: i64, val: i64) -> i64 {
+  let n: i64 = r6_get64(v, 0u64)
+  geis idx >= 0i64 && idx < n
+  let data: Handle = Handle(u64(r6_get64(v, 2u64)))
+  return r6_set64(data, u64(idx), val)
+}
+
+export fn vec64_clear(v: Handle) -> i64 {
+  return r6_set64(v, 0u64, 0i64)
+}
+
+// ============================================================================
+// VecF64: Dynamic Growable f64 Vector with v2f64 SIMD Dot Product
+// ============================================================================
+
+export fn vecf64_with_cap(init_cap: i64) -> Handle {
+  geis init_cap >= 0i64
+  let cap: i64 = if init_cap < 8i64 { 8i64 } else { init_cap }
+  let hdr: Handle = r6_alloc(24u64)
+  let data: Handle = r6_alloc(u64(cap) * 8u64)
+  r6_set64(hdr, 0u64, 0i64)
+  r6_set64(hdr, 1u64, cap)
+  r6_set64(hdr, 2u64, i64(u64(data)))
+  return hdr
+}
+
+export fn vecf64_new() -> Handle {
+  return vecf64_with_cap(8i64)
+}
+
+export fn vecf64_free(v: Handle) -> i64 {
+  let data: Handle = Handle(u64(r6_get64(v, 2u64)))
+  r6_free(data)
+  return r6_free(v)
+}
+
+export fn vecf64_len(v: Handle) -> i64 {
+  return r6_get64(v, 0u64)
+}
+
+export fn vecf64_cap(v: Handle) -> i64 {
+  return r6_get64(v, 1u64)
+}
+
+export fn vecf64_push(v: Handle, val: f64) -> i64 {
+  let n: i64 = r6_get64(v, 0u64)
+  let mut cap: i64 = r6_get64(v, 1u64)
+  let mut data: Handle = Handle(u64(r6_get64(v, 2u64)))
+  if n >= cap {
+    cap = cap * 2i64
+    data = r6_realloc(data, u64(cap) * 8u64)
+    r6_set64(v, 1u64, cap)
+    r6_set64(v, 2u64, i64(u64(data)))
+  }
+  r6_setf64(data, u64(n), val)
+  r6_set64(v, 0u64, n + 1i64)
+  return n + 1i64
+}
+
+export fn vecf64_get(v: Handle, idx: i64) -> f64 {
+  let n: i64 = r6_get64(v, 0u64)
+  geis idx >= 0i64 && idx < n
+  let data: Handle = Handle(u64(r6_get64(v, 2u64)))
+  return r6_getf64(data, u64(idx))
+}
+
+export fn vecf64_set(v: Handle, idx: i64, val: f64) -> i64 {
+  let n: i64 = r6_get64(v, 0u64)
+  geis idx >= 0i64 && idx < n
+  let data: Handle = Handle(u64(r6_get64(v, 2u64)))
+  return r6_setf64(data, u64(idx), val)
+}
+
+export fn vecf64_clear(v: Handle) -> i64 {
+  return r6_set64(v, 0u64, 0i64)
+}
+
+// Compute dot product of two equal-length VecF64 handles using 128-bit v2f64 SIMD.
+export fn vecf64_dot(a: Handle, b: Handle) -> f64 {
+  let na: i64 = r6_get64(a, 0u64)
+  let nb: i64 = r6_get64(b, 0u64)
+  geis na == nb
+  if na == 0i64 {
+    return 0.0
+  }
+  let ba: Handle = Handle(u64(r6_get64(a, 2u64)))
+  let bb: Handle = Handle(u64(r6_get64(b, 2u64)))
+  let n: u64 = u64(na)
+  let mut sum: f64 = 0.0
+  tether ba as pa, bytes_a {
+    tether bb as pb, bytes_b {
+      let cap_a: u64 = bytes_a / 8u64
+      let cap_b: u64 = bytes_b / 8u64
+      let mut acc: v2f64 = v2f64_splat(0.0)
+      let mut i: u64 = 0u64
+      while i + 1u64 < n {
+        let va: v2f64 = v2f64_make(ptr_getf64(pa, i, cap_a), ptr_getf64(pa, i + 1u64, cap_a))
+        let vb: v2f64 = v2f64_make(ptr_getf64(pb, i, cap_b), ptr_getf64(pb, i + 1u64, cap_b))
+        acc = acc + va * vb
+        i = i + 2u64
+      }
+      sum = v2f64_hsum(acc)
+      if i < n {
+        sum = sum + ptr_getf64(pa, i, cap_a) * ptr_getf64(pb, i, cap_b)
+      }
+    }
+  }
+  return sum
+}
