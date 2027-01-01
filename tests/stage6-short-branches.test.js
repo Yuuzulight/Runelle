@@ -13,6 +13,9 @@ const env = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
 // Coalesced adds cost four bytes for imm8 or seven for imm32. Exercise
 // the last positive rel8 displacement and the first unrepresentable one.
 const spans = [[40, 10, 0], [127, 30, 1], [128, 32, 0]];
+// The unordered floating comparison requires its fixed near JE. That
+// keeps the loop prefix stable while we test the signed rel8 lower bound.
+const backs = [[128, 24, 2], [129, 26, 1]];
 // Force one live value per argument across an effectful call.
 const params = Array.from({length: 12}, (_, i) => 'a' + i);
 const source = `module jump
@@ -22,6 +25,16 @@ export fn j${size}(n:u64)->u64 {
   let mut x = n
   if n != 0u64 { ${'x = x + 1u64 '.repeat(a)} ${'x = x + 1024u64 '.repeat(b)} }
   return touch(x)
+}`).join('\n')}
+${backs.map(([size, a, b]) => `
+export fn back${size}(x:f64,y:f64,n:u64)->u64 {
+  let mut z = x
+  let mut v = n
+  while z != y {
+    ${'v = v + 1u64 '.repeat(a)} ${'v = v + 1024u64 '.repeat(b)}
+    z = y
+  }
+  return v
 }`).join('\n')}
 export fn repeat_n(n:u64)->u64 {
   let mut i = 0u64
@@ -50,6 +63,7 @@ const driver = `
 #include <assert.h>
 #include <math.h>
 extern uint64_t j40(uint64_t), j127(uint64_t), j128(uint64_t), repeat_n(uint64_t);
+extern uint64_t back128(double,double,uint64_t), back129(double,double,uint64_t);
 extern int64_t r6_argc(void), checked(int64_t,int64_t), unordered(double,double);
 extern uint64_t pressure(${params.map(() => 'uint64_t').join(',')});
 static int calls;
@@ -61,6 +75,8 @@ int64_t runelle_stage6_entry(void) {
     return 1;
   }
   ${spans.map(([size, a, b]) => `assert(j${size}(0) == 255 && j${size}(7) == ((7 + ${a+b*1024}) ^ 255));`).join('\n  ')}
+  assert(back128(2,2,7) == 7 && back128(1,2,7) == 7+24+2048);
+  assert(back129(2,2,7) == 7 && back129(1,2,7) == 7+26+1024);
   assert(pressure(0,1,2,3,4,5,6,7,8,9,10,11) == 66 && calls == 6);
   assert(pressure(1,1,2,3,4,5,6,7,8,9,10,11) == 67 && calls == 7);
   assert(repeat_n(0) == 1 && repeat_n(63) == (UINT64_C(1)<<63) && repeat_n(64) == 0);
@@ -92,6 +108,9 @@ test('Stage 6 x64 branch ranges preserve calls, unordered comparisons and traps'
       if (!mode.length) {
         assert.equal((listing('checked').match(/70 [0-9a-f]{2}\s+jo\b/g) || []).length, 16);
         assert.match(listing('j40'), /74 28\s+je\b/);
+        assert.match(listing('back128'), /eb 80\s+jmp\b/);
+        // Shortening this JMP would give -129, so the near delta is -132.
+        assert.match(listing('back129'), /e9 7c ff ff ff\s+jmp\b/);
         assert.match(listing('j127'), /74 7f\s+je\b/);
         assert.match(listing('j128'), /0f 84 80 00 00 00\s+je\b/);
         assert.match(listing('repeat_n'), /eb [89a-f][0-9a-f]\s+jmp\b/);
