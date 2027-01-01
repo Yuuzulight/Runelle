@@ -301,10 +301,10 @@ const F_FRAME_SZ: i64 = 57
 const F_MAX_CALL_ARGS: i64 = 58
 const F_CALL_AREA_OFF: i64 = 59
 const F_PARAM_SAVE_OFF: i64 = 60
-const F_SVC_SP: i64 = 61
+const F_CLEAN_SP: i64 = 61
 const F_HAS_VEC: i64 = 62
 const F_XMM_CS_MASK: i64 = 63
-const F_TETH_SP: i64 = 64
+const F_HAS_DEFER: i64 = 64
 const F_SRET_BYTES: i64 = 65
 const F_SRET_VR: i64 = 66
 const F_HAS_SRET: i64 = 67
@@ -382,7 +382,7 @@ const SVC_BASE: i64 = 1390000           // 64 * 4 (sym, mstart, mcnt, exported)
 const SVCM_BASE: i64 = 1391000          // 256 * 8 (svc_id, msym, slot_id, ret_ty, pstart, pcnt, 0, 0)
 const SVCM_PARAM_BASE: i64 = 1394000    // 2048 param types
 const SVC_SLOT_USED_BASE: i64 = 1397000 // 256 slot used flags
-const SVC_STK_BASE: i64 = 1398000       // 256 active lexical provide slots
+const CLEAN_LOOP_BASE: i64 = 1398000    // 256 cleanup watermarks
 const BB_PARAM_BASE: i64 = 1399000      // 4096 * 4 (bb_id, pidx, vr, ty)
 const COFF_LONG_BASE: i64 = 1416000     // 4096 COFF string table offsets
 const LEA_FIXUP_BASE: i64 = 1421000     // 4096 * 2 (patch_off, fid) for lea rsi,[rip+fn]
@@ -390,7 +390,7 @@ const LEA_FIXUP_BASE: i64 = 1421000     // 4096 * 2 (patch_off, fid) for lea rsi
 // Stage-6c tables (non-overlapping, fits cleanly inside 3,000,000 i64 slots)
 const ENUM_BASE: i64 = 1440000          // 256 * 8 (sym, struct_sid, vstart, vcnt, payload_ty, exported, 0, 0)
 const EVAR_BASE: i64 = 1444000          // 2048 * 4 (enum_id, vsym, tag, payload_ty)
-const TETH_STK_BASE: i64 = 1455000      // 256 active lexical tether handle vregs
+const CLEAN_BASE: i64 = 2000000         // 768 x (fid or -1, argument vreg or service slot, type)
 const GFN_BASE: i64 = 1456000           // 256 * 16 (sym, tp_cnt, tp0..3, header_pos, is_exp, tb0..3, fn_sym_off, ...)
 const GSTRUCT_BASE: i64 = 1461000       // 256 * 12 (sym, tp_cnt, tp0..3, lbrace_pos, is_exp, ...)
 const FN_INST_BASE: i64 = 1465000       // 8192 * 8 (kind:0=norm,1=gfn,2=clos, id, tp_cnt, ty0..3, self_ty)
@@ -1970,26 +1970,78 @@ fn find_src_lparen_before() -> i64 {
   return p - 1
 }
 
-fn emit_unwind_all() -> i64 {
-  // LIFO exit active lexical tethers, then LIFO pop active service overrides
-  let tsp = get(F_TETH_SP)
-  let mut tk = tsp - 1
-  while tk >= 0 {
-    let hvr = get(TETH_STK_BASE + tk)
-    let te_fid = get(G_TETH_EXIT_FID)
-    mark_ext_used(te_fid)
-    if get(F_MAX_CALL_ARGS) < 1 { put(F_MAX_CALL_ARGS, 1) }
-    ir_emit(IR_CALL_ARG, TY_HANDLE, -1, hvr, 0, 0)
-    ir_emit(IR_CALL, TY_I64, vr_new(TY_I64, 0), te_fid, 1, 0)
-    tk = tk - 1
-  }
-  let svcsp = get(F_SVC_SP)
-  let mut k = svcsp - 1
-  while k >= 0 {
-    ir_emit(IR_SVC_POP, 0, -1, get(SVC_STK_BASE + k), 0, 0)
-    k = k - 1
+// One lexical ordering for direct cleanup calls, pins and service overrides.
+// Branch exits emit a copy of the suffix. Only leaving the lexical scope
+// pops it at compile time, so sibling branches see the same registrations.
+fn push_cleanup(fid: i64, arg: i64, ty: i64) -> i64 {
+  let n = get(F_CLEAN_SP)
+  chk(n < 768)
+  let b = CLEAN_BASE + n * 3
+  put(b, fid) put(b + 1, arg) put(b + 2, ty)
+  put(F_CLEAN_SP, n + 1)
+  return 0
+}
+
+fn emit_cleanup(mark: i64) -> i64 {
+  let mut n = get(F_CLEAN_SP)
+  while n > mark {
+    n = n - 1
+    let b = CLEAN_BASE + n * 3
+    let fid = get(b)
+    let arg = get(b + 1)
+    if fid < 0 {
+      ir_emit(IR_SVC_POP, 0, -1, arg, 0, 0)
+    } else {
+      mark_ext_used(fid)
+      if get(F_MAX_CALL_ARGS) < 1 { put(F_MAX_CALL_ARGS, 1) }
+      ir_emit(IR_CALL_ARG, get(b + 2), -1, arg, 0, 0)
+      ir_emit(IR_CALL, TY_I64, vr_new(TY_I64, 0), fid, 1, 0)
+    }
   }
   return 0
+}
+
+fn end_scope(mark: i64) -> i64 {
+  emit_cleanup(mark)
+  put(F_CLEAN_SP, mark)
+  return 0
+}
+
+fn emit_unwind_all() -> i64 { return emit_cleanup(0) }
+
+// Contextual only. Existing defer(x), defer = ... and defer.field remain legal.
+fn starts_defer() -> i64 {
+  if get(G_TOK) != TK_IDENT { return 0 }
+  if sym_eq_5(get(G_TOK_VAL), 100, 101, 102, 101, 114) == 0 { return 0 }
+  let p = get(G_POS)
+  skip_ws_comments()
+  let c = src_at(get(G_POS))
+  put(G_POS, p)
+  return is_alpha(c)
+}
+
+fn parse_defer() -> i64 {
+  next_tok()
+  let name = expect_ident()
+  chk(loc_find(name) < 0)
+  let fid = find_fn(name)
+  chk(fid >= 0)
+  let fb = FN_BASE + fid * 16
+  // RMI only carries flattened parameters. Require a source signature.
+  chk(get(fb + 4) == 0 && get(fb + 5) == TY_I64)
+  chk(get(fb + 7) == 1 && get(fb + 9) == 1)
+  let ty = get(FN_SPARAM_BASE + get(fb + 8))
+  chk(ty_is_int_like(ty) != 0 && ty == get(FN_FPARAM_BASE + get(fb + 6)))
+  expect_ch(40)
+  parse_expr()
+  chk(get(E_TY) == ty)
+  expect_ch(41)
+  // Snapshot the value now, before later mutations. An error during
+  // argument evaluation unwinds only the earlier registrations.
+  let snap = vr_new(ty, 0)
+  ir_emit(IR_MOV, ty, snap, get(E_VR0), 0, 0)
+  put(F_HAS_DEFER, 1)
+  return push_cleanup(fid, snap, ty)
 }
 
 fn emit_ptr_bounds_scale(fty: i64) -> i64 {
@@ -2410,10 +2462,10 @@ fn fn_arena_reset() -> i64 {
   put(F_CS_MASK, 0)
   put(F_MAX_CALL_ARGS, 0)
   put(F_IN_RET, 0)
-  put(F_SVC_SP, 0)
+  put(F_CLEAN_SP, 0)
   put(F_HAS_VEC, 0)
   put(F_XMM_CS_MASK, 0)
-  put(F_TETH_SP, 0)
+  put(F_HAS_DEFER, 0)
   put(F_SRET_BYTES, 0)
   put(F_SRET_VR, -1)
   put(F_HAS_SRET, 0)
@@ -3698,12 +3750,13 @@ fn parse_intrinsic_or_call(sym: i64) -> i64 {
 }
 
 fn parse_expr_block() -> i64 {
+  let cleanup = get(F_CLEAN_SP)
   let saved_loc = get(F_LOC_CNT)
   expect_ch(123)
   let mut has_val = 0
   while get(G_TOK) != 125 {
     chk(get(G_TOK) != TK_EOF)
-    if is_kw(KW_LET) != 0 || is_kw(KW_WHILE) != 0 || is_kw(KW_GEIS) != 0 || is_kw(KW_RETURN) != 0 || is_kw(KW_BREAK) != 0 || is_kw(KW_CONTINUE) != 0 || is_kw(KW_PROVIDE) != 0 || is_kw(KW_TETHER) != 0 {
+    if starts_defer() != 0 || is_kw(KW_LET) != 0 || is_kw(KW_WHILE) != 0 || is_kw(KW_GEIS) != 0 || is_kw(KW_RETURN) != 0 || is_kw(KW_BREAK) != 0 || is_kw(KW_CONTINUE) != 0 || is_kw(KW_PROVIDE) != 0 || is_kw(KW_TETHER) != 0 {
       parse_stmt()
       has_val = 0
     } else {
@@ -3718,6 +3771,7 @@ fn parse_expr_block() -> i64 {
     if get(G_TOK) == 59 { next_tok() }
   }
   expect_ch(125)
+  end_scope(cleanup)
   chk(has_val != 0)
   let cur_loc = get(F_LOC_CNT)
   let mut lk = saved_loc
@@ -4270,6 +4324,7 @@ fn parse_expr() -> i64 {
 }
 
 fn parse_block() -> i64 {
+  let cleanup = get(F_CLEAN_SP)
   let saved_loc = get(F_LOC_CNT)
   expect_ch(123)
   while get(G_TOK) != 125 {
@@ -4278,11 +4333,13 @@ fn parse_block() -> i64 {
     if get(G_TOK) == 59 { next_tok() }
   }
   expect_ch(125)
+  end_scope(cleanup)
   put(F_LOC_CNT, saved_loc)
   return 0
 }
 
 fn parse_stmt() -> i64 {
+  if starts_defer() != 0 { return parse_defer() }
   if is_kw(KW_LET) != 0 {
     next_tok()
     let mut is_mut = 0
@@ -4355,6 +4412,7 @@ fn parse_stmt() -> i64 {
     chk(lp_id < 256)
     put(F_LOOP_CNT, lp_id + 1)
     let sp = get(F_LOOP_SP)
+    put(CLEAN_LOOP_BASE + sp, get(F_CLEAN_SP))
     put(LOOP_STACK_BASE + sp, lp_id)
     put(F_LOOP_SP, sp + 1)
     put(BRK_STACK_BASE + sp, l_end)
@@ -4377,6 +4435,7 @@ fn parse_stmt() -> i64 {
     next_tok()
     let sp = get(F_LOOP_SP)
     chk(sp > 0)
+    emit_cleanup(get(CLEAN_LOOP_BASE + sp - 1))
     ir_emit(IR_JMP, 0, -1, get(BRK_STACK_BASE + sp - 1), 0, 0)
     return 0
   }
@@ -4384,6 +4443,7 @@ fn parse_stmt() -> i64 {
     next_tok()
     let sp = get(F_LOOP_SP)
     chk(sp > 0)
+    emit_cleanup(get(CLEAN_LOOP_BASE + sp - 1))
     ir_emit(IR_JMP, 0, -1, get(CONT_STACK_BASE + sp - 1), 0, 0)
     return 0
   }
@@ -4409,15 +4469,10 @@ fn parse_stmt() -> i64 {
     ir_emit(IR_CALL, TY_U64, nvr, lnf, 1, 0)
     loc_add_scalar(psym, TY_U64, 0, pvr)
     loc_add_scalar(nsym, TY_U64, 0, nvr)
-    let tsp = get(F_TETH_SP)
-    chk(tsp < 256)
-    put(TETH_STK_BASE + tsp, hvr)
-    put(F_TETH_SP, tsp + 1)
+    let mark = get(F_CLEAN_SP)
+    push_cleanup(get(G_TETH_EXIT_FID), hvr, TY_HANDLE)
     parse_block()
-    let tef = get(G_TETH_EXIT_FID) mark_ext_used(tef)
-    ir_emit(IR_CALL_ARG, TY_HANDLE, -1, hvr, 0, 0)
-    ir_emit(IR_CALL, TY_I64, vr_new(TY_I64, 0), tef, 1, 0)
-    put(F_TETH_SP, tsp)
+    end_scope(mark)
     put(F_LOC_CNT, saved_loc)
     return 0
   }
@@ -4427,8 +4482,7 @@ fn parse_stmt() -> i64 {
     let svc_id = find_svc(svc_sym)
     chk(svc_id >= 0)
     expect_ch(123) // '{'
-    let saved_sp = get(F_SVC_SP)
-    let mut pushed = 0
+    let saved_sp = get(F_CLEAN_SP)
     while get(G_TOK) != 125 {
       let msym = expect_ident()
       let mid = find_svcm(svc_id, msym)
@@ -4440,25 +4494,15 @@ fn parse_stmt() -> i64 {
       let mb = SVCM_BASE + mid * 8
       let slot_id = get(mb + 2)
       chk(get(FN_BASE + impl_fid * 16 + 7) == get(mb + 5)) // arity matches
-      let sp = get(F_SVC_SP)
-      chk(sp < 256)
-      put(SVC_STK_BASE + sp, slot_id)
-      put(F_SVC_SP, sp + 1)
+      push_cleanup(-1, slot_id, 0)
       put(F_HAS_CALL, 1)
       put(G_ANY_SVC, 1)
       ir_emit(IR_SVC_PUSH, 0, -1, slot_id, impl_fid, 0)
-      pushed = pushed + 1
       if get(G_TOK) == 44 || get(G_TOK) == 59 { next_tok() }
     }
     expect_ch(125)
     parse_block()
-    // LIFO restore on normal block exit
-    let mut k = pushed - 1
-    while k >= 0 {
-      ir_emit(IR_SVC_POP, 0, -1, get(SVC_STK_BASE + saved_sp + k), 0, 0)
-      k = k - 1
-    }
-    put(F_SVC_SP, saved_sp)
+    end_scope(saved_sp)
     return 0
   }
   if is_kw(KW_RETURN) != 0 {
@@ -7188,10 +7232,15 @@ fn parse_fn_decl(is_exp: i64) -> i64 {
   put(FN_BODY_OFF_BASE + fid, lpar)
   let fp_start = get(38)
   let mut fp_cnt = 0
+  let mut sp_cnt = 0
+  let sp_start = get(37)
   expect_ch(40)
   while get(G_TOK) != 41 {
     expect_ident() expect_ch(58)
     let pty = parse_type_expr()
+    chk(sp_start + sp_cnt < 65536)
+    put(FN_SPARAM_BASE + sp_start + sp_cnt, pty)
+    sp_cnt = sp_cnt + 1
     if ty_is_struct(pty) != 0 {
       let sid = pty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -7205,6 +7254,8 @@ fn parse_fn_decl(is_exp: i64) -> i64 {
   let mut rty = TY_VOID
   if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
   let fb = FN_BASE + fid * 16
+  put(37, sp_start + sp_cnt)
+  put(fb + 8, sp_start) put(fb + 9, sp_cnt)
   put(fb + 1, 1) put(fb + 5, rty) put(fb + 6, fp_start) put(fb + 7, fp_cnt)
   if is_exp != 0 {
     put(fb + 3, 1)
@@ -7310,6 +7361,7 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
     let _pname = expect_ident()
     expect_ch(58)
     let pty = parse_type_expr()
+    chk(sp_start + sp_cnt < 65536)
     put(FN_SPARAM_BASE + sp_start + sp_cnt, pty)
     sp_cnt = sp_cnt + 1
     if ty_is_struct(pty) != 0 {
@@ -7551,7 +7603,8 @@ fn compile_fn_body(fid: i64) -> i64 {
   opt_lower_block_params(bpc)
   opt_copy_prop_and_fold()
   opt_local_cse()
-  opt_escape_to_region()
+  // Explicit frees and region marks must keep their source lifetime.
+  if get(F_HAS_DEFER) == 0 { opt_escape_to_region() }
   opt_refinement()
   opt_dce()
   opt_coalesce_dst()
