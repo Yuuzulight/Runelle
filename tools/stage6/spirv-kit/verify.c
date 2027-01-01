@@ -13,7 +13,17 @@
 #define CHECK(call) do { VkResult rc=(call); if (rc!=VK_SUCCESS) { \
   fprintf(stderr,"%s failed (%d)\n",#call,rc); exit(1); } } while (0)
 
-#ifdef LOOP_CASE
+#ifdef EARLY_CASE
+static const int64_t input[][4]={
+  {7,0,0,0},{5,10,3,0},{-7,4,5,2},{5,-1,0,0},
+  {INT64_MAX,2,2,1},{INT64_MAX,2,1,0},{1,4097,4096,0},
+  {1,4097,4097,1},{2,1,0,0},{INT64_MIN,1,2,-1}
+};
+static const int64_t expected[][2]={
+  {7,0},{15,0},{-14,0},{0,2},{0,3},{INT64_MAX,0},{4096,0},
+  {0,4},{0,3},{0,3}
+};
+#elif defined(LOOP_CASE)
 static const int64_t input[][4]={
   {10,3,2,4},{-8,3,1,3},{INT64_MAX,1,0,1},{INT64_MIN,1,-1,1},
   {INT64_MAX,2,0,1},{INT64_MIN,1,0,1},{INT64_MAX,1,1,1},

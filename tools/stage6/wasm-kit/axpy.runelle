@@ -1,0 +1,15 @@
+// Three disjoint 2730-element binary64 regions in a single Wasm page.
+export fn axpy(n:u64, alpha:f64)->u64 {
+  geis n > 0u64 && n <= 2730u64
+  let mut i = 0u64
+  while i < n {
+    let x = ptr_getf64(0u64, i, n)
+    let y = ptr_getf64(21840u64, i, n)
+    let value = alpha * x + y
+    // For either infinity or NaN the difference is NaN.
+    geis value - value == 0.0
+    ptr_setf64(43680u64, i, n, value)
+    i = i + 1u64
+  }
+  return i
+}

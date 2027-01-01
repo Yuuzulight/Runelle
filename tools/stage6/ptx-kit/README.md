@@ -85,3 +85,16 @@ division by zero is nontrapping. The result word follows IEEE arithmetic
 and the status word stays zero. Checks include signed zero, subnormals,
 tie rounding, overflow, division by negative zero and a case that detects
 contraction of the product and sum. No NaN payload comparison is assumed.
+
+## Explicit mixed precision
+
+Repeat the same workflow in a fresh directory with mixed.runelle and
+mixed.ptx. Run `node prepare-mixed.js` to verify the pins and generate
+fixture.h. The first two inputs are f32, the others and the result f64.
+The product rounds before widening. Compare 257 exact rows with the same
+launch sizes and guards. An optional absolute compiler path after the
+script name checks all rows against V8 before writing the header.
+
+The verifier calls cuModuleLoadData on embedded PTX. The driver JIT compiles
+that PTX. Assembling the same file with ptxas independently checks syntax
+and architecture support. The verifier never loads the resulting cubin.
