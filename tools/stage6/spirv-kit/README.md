@@ -87,3 +87,9 @@ The host requires separate dedicated allocations. It checks the descriptor
 ranges and memory allocation identities before copying input or dispatching.
 Run the negative layout controls from tools/stage6 with
 `cc -std=c11 gpu-layout.test.c -o layout && ./layout`.
+
+Use `--gather` to check 257 indexed input rows, private checked addition,
+both-arm returns, first failure and the guard region. The BigInt oracle
+is shared with the PTX kit. Wasm parity covers lengths within the row.
+Run `node check-flow.js "$RC"` to validate all six inline helper operations
+in loops, reject forward calls and check arity 1, 16 and 17.

@@ -1,0 +1,16 @@
+// Append to arena.runelle in the same translation unit. The caller owns
+// the block and releases it after copying results, including on a trap.
+extern fn input_at(index:i64) -> i64
+
+export fn prefix_block(h:u64, start:i64, carry:i64)->i64 {
+  let n = arena_length(h)
+  geis start >= 0 && start <= 4096 - i64(n)
+  let mut total = carry
+  let mut i = 0u64
+  while i < n {
+    total = total + input_at(start + i64(i))
+    arena_store(h, i, u64(total))
+    i = i + 1u64
+  }
+  return total
+}

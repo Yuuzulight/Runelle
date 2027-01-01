@@ -86,6 +86,53 @@ environment is allocated or returned. The compiler rejects assignment,
 aliasing, recapture, field access and collisions with the generated
 closure function name. Use ordinary scalar closures for other captures.
 
+## Returning an owned scalar closure
+
+[Calibration example](../examples/stage6/ergonomics/owned_factory.runelle)
+uses the Spell dialect and two scoped buffers. The same factory in
+standard syntax looks like this.
+
+```runelle
+fn calibrate(scale:i64, bias:i64)->owned Fn(i64)->i64 {
+  return |reading:i64| -> i64 { reading * scale + bias }
+}
+
+fn main()->i64 {
+  using score = calibrate(2, 5) {
+    geis score(3) == 11
+  }
+  return 0
+}
+```
+
+The environment outlives the factory call. The compiler evaluates the
+two arguments once from left to right, then returns both immutable
+`i64` snapshots in declaration order, including unused parameters.
+Each invocation evaluates the input once and passes the two snapshots
+and the input to the same private direct target. No code address, heap
+allocation or borrowed reference crosses the return boundary. Destruction
+is trivial. The two scalar lanes die at the end of the caller's `using`
+scope, including exits through `return`, `?`, `break` and `continue`.
+There is no environment handle to free and no promise of memory erasure.
+Other owners in the scope keep their ordinary cleanup order.
+
+This first profile accepts a private, non-generic factory declared before
+its caller, exactly two distinct `i64` parameters, and a single return of a
+literal with one distinct `i64` input and an `i64` result. The body uses
+ordinary checked expression semantics. Define the factory outside
+methods and use a fresh name that does not collide with a type or
+contextual initializer. The compiler rejects unqualified or indirect
+acquisition, ordinary assignment, forwarding, aliasing, recapture and
+access to the hidden lanes. Only direct calls on the scoped binding
+are available. You can pass a checked byte value as an argument, but
+the buffer itself cannot be captured.
+
+The private return uses the same native two-integer register convention
+as the object pair above. It has no external or device ABI. Ordinary
+`Fn` values retain their existing explicit environment management.
+General heap-backed owned captures would require a typed destructor
+and proof of a single owner through joins, forwarding and aliases.
+
 ## Closure limits
 
 Ordinary closure literals accept up to seven distinct scalar parameter names and capture up to eight distinct enclosing scalar locals by value. A parameter hides an outer name. Repeated reads, including [interpolation holes](STAGE6_SCOPES.md), use one capture per distinct name. An excess capture, vector capture, aggregate capture or duplicate parameter causes a compile-time refusal (exit 2). Capture discovery scans names in the body and can conservatively count a reused local name inside a nested block. Use distinct local names in nested scopes. Handles are copied as values with the same lifetime obligations as the original handle. A multi-capture or floating-point closure still requires releasing its environment once after the final use, as in [showcase 03](../examples/stage6/03_generics_traits_closures.runelle).
@@ -96,6 +143,7 @@ With the self-hosted Linux x64 compiler and its Stage 6 runtime object, run
 
 ```sh
 node tests/stage6-dispatch.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
+node tests/stage6-owned-factory.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
 node tests/stage6-receiver-scope.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
 node tests/stage6-object-targets.js /path/to/rc6
 node tests/stage6-object-calls.js /path/to/rc6 /path/to/runtime-stage6-vheap.o

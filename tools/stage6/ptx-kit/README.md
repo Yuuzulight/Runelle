@@ -111,3 +111,13 @@ All fixtures now use checked offset views on partial launches. They start
 at row 7 for counts 0, 1, 127, 128 and 129. The full 257-row launch
 starts at zero. Both the prefix and unused suffix must remain untouched.
 A zero-count dispatch still supplies a single valid backing row.
+
+## Checked gather
+
+Repeat with gather.runelle, gather.ptx and `node prepare-gather.js`.
+The kernel adds the indexed word to the second input using a private
+helper. Both arms return explicitly. Even when the selected arm ignores
+the read, a bad index must fault before addition. A BigInt oracle covers
+257 rows including out-of-range lengths and values wider than 32 bits.
+Pass an absolute compiler path to also check Wasm on lengths 0–4.
+Larger or negative lengths test the GPU-specific row contract.

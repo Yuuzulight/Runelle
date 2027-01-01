@@ -43,3 +43,12 @@ test('reject nonportable or ambiguous schemas before rendering', () => {
     ]),
   ]) assert.throws(() => adapt(bad,header),/record adapter/);
 });
+
+test('Windows DLL definitions and prototypes share linkage before the first declaration', () => {
+  const {header: h, source: c} = adapt(spec,header);
+  const signature = 'RNT6_RECORDS_API int32_t rnt6_probe_call(rnt6_probe_input in, rnt6_probe_output *out)';
+  assert.ok(c.startsWith('#define RNT6_RECORDS_BUILD 1\n#include "rn6_records.h"\n'));
+  assert.match(h,/#ifdef _WIN32\n#ifdef RNT6_RECORDS_BUILD\n#define RNT6_RECORDS_API __declspec\(dllexport\)\n#else\n#define RNT6_RECORDS_API __declspec\(dllimport\)\n#endif/);
+  assert.ok(h.indexOf(signature+';') > h.indexOf('__declspec(dllimport)'));
+  assert.ok(c.includes(signature+' {'));
+});

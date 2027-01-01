@@ -102,7 +102,20 @@ test('Stage 6 event counters retain 64-bit comparisons, wrap, effects and traps'
       'filter.o', 'rt6.o', '-Wl,-z,noexecstack', '-o', 'check'], opts);
     execFileSync('./check', [], opts);
     assert.equal(spawnSync('./check', ['overflow'], opts).status, 3);
-    const listing = fn => execFileSync('objdump', ['-d', '--disassemble=' + fn, 'filter.o'], opts);
+    // Binutils 2.42 can count the unnamed .text prefix against the first
+    // symbol's size with --disassemble=name. Use its exact ELF range instead.
+    const symbols = execFileSync('nm', ['-S', '--defined-only', 'filter.o'], opts);
+    const listing = fn => {
+      const match = symbols.match(new RegExp('^([0-9a-f]+) +([0-9a-f]+) T ' + fn + '$', 'm'));
+      assert.ok(match, 'missing text symbol ' + fn);
+      const start = parseInt(match[1], 16);
+      const end = start + parseInt(match[2], 16);
+      const code = execFileSync('objdump', ['-d', '-j', '.text', '--start-address=' + start,
+        '--stop-address=' + end, 'filter.o'], opts);
+      assert.ok(code.includes('<' + fn + '>:'), 'missing entry for ' + fn);
+      assert.match(code, /\bretq?\s*$/, 'incomplete disassembly of ' + fn);
+      return code;
+    };
     assert.match(listing('equal_count'), /\bsete\s+%al/);
     assert.match(listing('different_count'), /\bsetne\s+%al/);
     for (const fn of ['equal_count', 'different_count']) {

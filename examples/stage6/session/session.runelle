@@ -1,0 +1,35 @@
+module s6_session
+
+// IDs belong to the current process. No native pointer is a Runelle value.
+export struct Session { id: i64 }
+export struct AppEvent { kind: i64, x: i64, y: i64 }
+
+extern fn app_open(driver: i64, output: i64, width: i64, height: i64) -> i64
+extern fn app_resize(id: i64, width: i64, height: i64) -> i64
+extern fn app_poll(id: i64) -> i64
+extern fn app_present(id: i64, canvas: Handle) -> i64
+extern fn app_enqueue(id: i64, pcm: Handle) -> i64
+extern fn app_queued(id: i64) -> i64
+extern fn app_start(id: i64) -> i64
+extern fn app_drain(id: i64, timeout_ms: i64) -> i64
+extern fn app_cancel(id: i64) -> i64
+extern fn app_close(id: i64) -> i64
+
+export fn open_dummy(output: i64, width: i64, height: i64) -> Session {
+  return Session { id: app_open(1, output, width, height) }
+}
+export fn resize(s: Session, width: i64, height: i64) -> i64 {
+  return app_resize(s.id, width, height)
+}
+export fn poll_event(s: Session) -> AppEvent {
+  let word: i64 = app_poll(s.id)
+  if word < 0 { return AppEvent { kind: -1, x: 0, y: 0 } }
+  return AppEvent { kind: word >> 32, x: (word >> 16) & 65535, y: word & 65535 }
+}
+export fn present(s: Session, canvas: Handle) -> i64 { return app_present(s.id, canvas) }
+export fn enqueue_pcm(s: Session, pcm: Handle) -> i64 { return app_enqueue(s.id, pcm) }
+export fn queued_bytes(s: Session) -> i64 { return app_queued(s.id) }
+export fn start_audio(s: Session) -> i64 { return app_start(s.id) }
+export fn drain_audio(s: Session, timeout_ms: i64) -> i64 { return app_drain(s.id, timeout_ms) }
+export fn cancel_audio(s: Session) -> i64 { return app_cancel(s.id) }
+export fn close_session(s: Session) -> i64 { return app_close(s.id) }

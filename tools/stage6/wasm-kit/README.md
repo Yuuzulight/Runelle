@@ -137,10 +137,55 @@ with type (i64) -> i64. It receives no host memory or file handles.
 There is no general callback registry. The flag permits compilation and
 cannot grant access to data by itself.
 
-The example host accepts only the pinned weighted_sum module and a token
-for a private copy of up to 4096 signed 64-bit values. It rejects shared
+The weightedSum adapter accepts only the pinned weighted_sum module and
+a token for a private copy of up to 4096 signed 64-bit values. It rejects shared
 buffers, out-of-range reads, excess calls and altered modules. Each use
 creates a fresh instance. Multiplication and accumulation are checked.
 Only trusted host code should create grants. A different embedding must
 independently approve its module and bound its import. This ABI does not
 limit CPU time or sandbox arbitrary JavaScript.
+
+## Guest prefix sums with a read-only grant
+
+Compile the existing guest allocator and the prefix function together.
+From the repository root with Node 24 and RC set to the trusted Stage-6
+compiler, run the focused check and example.
+
+```sh
+set -eu
+kit=tools/stage6/wasm-kit
+node "$kit/check-prefix.js" "$RC"
+cat "$kit/arena.runelle" "$kit/prefix.runelle" |
+  "$RC" --target wasm32 --wasm-input -o prefix.wasm
+node - <<'JS'
+const {grantInput,prefixSums}=require('./tools/stage6/wasm-kit/input');
+const bytes=require('node:fs').readFileSync('prefix.wasm');
+const token=grantInput(BigInt64Array.of(5n,-8n,12n));
+const out=new BigInt64Array(3);
+prefixSums(bytes,token,out);
+console.log(Array.from(out)); // [5n, -3n, 9n]
+JS
+```
+
+The host grants access to a private snapshot. Both reviewed computations
+can consume that snapshot, each through its own pinned module. Every call
+starts with a fresh instance and a new read budget. The sole import,
+`runelle.input_at`, accepts each index exactly once in ascending order.
+The client cannot supply a callback. Keep the grant factory and mutable
+instance memory inside the trusted host.
+
+`prefixSums` accepts 0–4096 signed 64-bit values and an equally long
+BigInt64Array output backed by a fixed, private buffer. Empty input
+performs no guest allocation. Otherwise the host allocates one guest block
+at a time for up to 126 elements. The Runelle function validates the handle
+and input range, adds each element to the previous signed total and stores
+the resulting bits in the block. An overflowing prefix traps even when a
+later value could cancel the overflow.
+
+The adapter checks each result and the block carry against unbounded
+BigInt arithmetic. It releases every allocated block in a finally clause,
+including after a guest trap. Only after all reads and checks succeed
+does it copy the complete staged result to the caller. A failed invocation
+leaves the host output unchanged. The raw guest alone can write a partial
+block before trapping. The test exercises that distinction, stale handles,
+module substitution, grant reuse and overflow across block boundaries.
