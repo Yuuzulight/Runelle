@@ -892,7 +892,19 @@ struct Server {
             if(uri!=changed&&previous[uri]!=doc.diagnostics.dump())publish(uri,doc.version,doc.diagnostics);
         }
     }
+    void configure(const J &settings) {
+        const J &option=settings["enableEffectDiagnostics"];
+        if(option.tag!='b'||effects==(option.str=="true"))return;
+        effects=option.str=="true";
+        // No open document has an empty URI. Refresh only changed diagnostics,
+        // preserving the buffer versions supplied by the client.
+        refresh("");
+    }
     void notify(const string &method,const J &p) {
+        if(method=="workspace/didChangeConfiguration") {
+            configure(p["settings"]["runelle"]["lsp"]);
+            return;
+        }
         auto &td=p["textDocument"];
         auto &uri=td["uri"].str;
         if(uri.empty()||uri.size()>4096)return;
@@ -1004,7 +1016,7 @@ struct Server {
         if(shutdown)return error(id,-32600,"Shutdown");
         if(method=="initialize") {
             if(ready)return error(id,-32600,"Already initialized");
-            effects=p["initializationOptions"]["enableEffectDiagnostics"].str!="false";
+            configure(p["initializationOptions"]);
             ready=true; result=hello;
             const J &support=p["capabilities"]["workspace"]["workspaceEdit"]["documentChanges"];
             rename=support.tag=='b'&&support.str=="true";

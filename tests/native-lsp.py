@@ -60,6 +60,18 @@ art read(p: str) -> Handle { return r6_file_read(p) }
 art keep(x: i64) -> i64 { /* 🌙 x */ bind local: i64 = x return local }
 """
     doc = dict(uri=uri, version=1)
+    def configure(value):
+        return rpc("workspace/didChangeConfiguration",
+                   settings={"runelle": {"lsp": {"enableEffectDiagnostics": value}}})
+
+    changes = [rpc("initialize", 0, initializationOptions={"enableEffectDiagnostics": False}),
+               rpc("textDocument/didOpen", textDocument=dict(doc, text=source)),
+               configure("true"), configure(True), configure(True), configure(False),
+               rpc("shutdown", 1), rpc("exit")]
+    batches = [m["params"] for m in run(binary, root, b"".join(changes)) if "method" in m]
+    assert [len(m["diagnostics"]) for m in batches] == [0, 3, 0]
+    assert all(m["uri"] == uri and m["version"] == 1 for m in batches)
+
     versioned = dict(workspace=dict(workspaceEdit=dict(documentChanges=True)))
     text = source.splitlines()[8]
     units = lambda pos: len(text[:pos].encode("utf-16-le")) // 2
