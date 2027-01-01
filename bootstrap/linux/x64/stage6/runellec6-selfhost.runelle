@@ -6392,12 +6392,14 @@ fn emit_jcc_rel32(cc: i64, lbl: i64) -> i64 {
 // diagnostic block. No additional register or frame slot on the success path.
 const D_CODE_SIZE: i64 = 1990009
 const D_SITES: i64 = 1990010
-const D_TRACE: i64 = 2734300 // 65536 * 4 slots
+// The last MiB of D_VARS holds 65536 * 4 signed 32-bit fields. Text
+// offsets fit MAX_BUF and row indices fit the three-million-slot root.
+const D_TRACE: i64 = 524288
 fn trace_site(pc: i64, trap: i64) -> i64 {
   let n = get(D_SITES)
   chk(n < 65536 && get(D_COUNT) > 0)
   let b = D_TRACE + n * 4
-  put(b, pc) put(b + 1, trap) put(b + 2, D_ROW + (get(D_COUNT) - 1) * 4)
+  ds(b, pc) ds(b + 1, trap) ds(b + 2, D_ROW + (get(D_COUNT) - 1) * 4)
   put(D_SITES, n + 1)
   return 0
 }
@@ -6414,12 +6416,12 @@ fn trace_emit() -> i64 {
   let mut i = 0
   while i < n {
     let b = D_TRACE + i * 4
-    if get(b + 1) == 0 {
+    if dv(b + 1) == 0 {
       eb3(0x48, 0x8D, 0x15) // lea rdx,[rip+return_pc]
-      e32(get(b) - get(G_TEXT_LEN) - 4)
+      e32(dv(b) - get(G_TEXT_LEN) - 4)
       eb3(0x48, 0x39, 0xD0)
       eb2(0x0F, 0x84)
-      put(b + 3, e32(0))
+      ds(b + 3, e32(0))
     }
     i = i + 1
   }
@@ -6429,8 +6431,8 @@ fn trace_emit() -> i64 {
   i = 0
   while i < n {
     let b = D_TRACE + i * 4
-    let trap = get(b + 1)
-    let r = get(b + 2)
+    let trap = dv(b + 1)
+    let r = dv(b + 2)
     let msg = get(G_TEXT_LEN)
     put(G_OUT_LEN, 0)
     if trap != 0 { out_b(116) out_b(114) out_b(97) out_b(112) out_b(32) dec_out(trap) out_b(10) } // "trap "
@@ -6439,11 +6441,11 @@ fn trace_emit() -> i64 {
     let mut k = 0
     while k < len { eb(r6_get8(geth(H_OUT), k)) k = k + 1 }
     if trap != 0 {
-      p32(get(b), get(G_TEXT_LEN) - get(b) - 4)
+      p32(dv(b), get(G_TEXT_LEN) - dv(b) - 4)
       eb2(0x41, 0xB8) e32(trap)
       eb2(0x41, 0xB9) e32(32)
     } else {
-      let fix = get(b + 3)
+      let fix = dv(b + 3)
       p32(fix, get(G_TEXT_LEN) - fix - 4)
       eb4(0x48, 0x8B, 0x6D, 0) // mov rbp,[rbp]
     }
@@ -10255,7 +10257,7 @@ fn main() -> i64 {
 
   puth(D_PATH, in_path_h)
   put(D_ACTIVE, 1)
-  if get(D_DEBUG) != 0 { index_source() puth(D_VARS, r6_alloc(2097152u64)) }
+  if get(D_DEBUG) != 0 { index_source() puth(D_VARS, r6_alloc(3145728u64)) }
   // Pass 1: Scan top-level declarations, consts, services, structs, exports, externs & record body offsets
   put(G_POS, 0)
   next_tok()

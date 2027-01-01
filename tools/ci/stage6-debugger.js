@@ -54,7 +54,7 @@ function verify(target, folder, cwd, hashes) {
       run('cl.exe', '/nologo', '/Fe' + exe, 'runtime-stage6-vheap.obj', ...objs, 'kernel32.lib',
         '/link', '/INCREMENTAL:NO', '/DEBUG:FULL', '/PDBALTPATH:%_PDB%');
     } else {
-      run(mac ? 'clang' : 'cc', 'runtime-stage6-vheap.o', ...objs, '-o', exe);
+      run(mac ? 'clang' : 'cc', 'runtime-stage6-vheap.o', ...objs, ...(mac ? [] : ['-Wl,-z,noexecstack']), '-o', exe);
       if (mac) run('dsymutil', exe);
     }
     assert.equal(run(path.join(cwd, exe)), '');
@@ -64,15 +64,17 @@ function verify(target, folder, cwd, hashes) {
     if (windows && fs.existsSync(cdb)) {
       fs.writeFileSync(path.join(cwd, 'session.txt'), [
         'bp \x60caller.runelle:3\x60', 'g', '.frame', 'l+t', 't', '.frame',
-        'bp \x60calc.runelle:6\x60', 'g', '.frame', 'dv /t', 'k', 'g', '',
+        'bp \x60calc.runelle:6\x60', 'g', '.frame', 'dv /t', 'k', 'sxe epr', 'g', '.lastevent', 'q', '',
       ].join('\r\n'));
       log = run(cdb, '-lines', '-y', '.', '-srcpath', '.', '-cf', 'session.txt', exe);
-      assert.match(log, /caller\.runelle\s*@\s*3[\s\S]*calc\.runelle\s*@\s*3[\s\S]*calc\.runelle\s*@\s*6/i);
+      assert.match(log, /caller\.runelle\s*@\s*3[\s\S]*calc\.runelle\s*@\s*3[\s\S]*calc\.runelle\s*@\s*6[\s\S]*caller\.runelle\s*@\s*3/i);
+      assert.match(log, /exit process .*code (?:0x)?0+\b/i);
     } else if (mac || windows || process.env.RUNELLE_TEST_LLDB) {
       const cmds = ['settings set target.disable-aslr false', 'breakpoint set -f caller.runelle -l 3',
         'run', 'thread step-in', 'breakpoint set -f calc.runelle -l 6', 'continue', 'frame variable', 'bt', 'continue'];
       log = run(windows ? 'lldb.exe' : 'lldb', '-b', '-x', ...cmds.flatMap(c => ['-o', c]), exe);
       assert.match(log, /frame #0: .*caller\.runelle:3[\s\S]*frame #0: .*calc\.runelle:3[\s\S]*frame #0: .*calc\.runelle:6/);
+      assert.match(log, /frame #1: .*caller\.runelle:3/);
       assert.match(log, /exited with status = 0/);
     } else {
       const cmds = ['set disable-randomization off', 'break caller.runelle:3', 'run', 'step',
@@ -81,8 +83,8 @@ function verify(target, folder, cwd, hashes) {
       assert.match(log, /Breakpoint 1, .*caller\.runelle:3[\s\S]*combine .*calc\.runelle:3[\s\S]*#0 .*calc\.runelle:6[\s\S]*#1 .*caller\.runelle:3/);
       assert.match(log, /exited normally/);
     }
-    assert.match(log, /\bvalue\s*=\s*(?:11|0x0*b)\b/i);
-    assert.match(log, /\bdelta\s*=\s*(?:10|0x0*a)\b/i);
+    assert.match(log, /\bvalue\s*=\s*(?:(?:0n)?11|0x0*b)\b/i);
+    assert.match(log, /\bdelta\s*=\s*(?:(?:0n)?10|0x0*a)\b/i);
     if (!windows) assert.match(log, /\bgone\s*=.*optimized out/);
     console.error('[stage6-debugger]', target, mode, 'caller:3 -> calc:3 -> calc:6, value=11 delta=10, exit 0');
   }
