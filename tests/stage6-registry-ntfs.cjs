@@ -30,7 +30,7 @@ async function protect(dir,rights='FullControl',extra=false) {
       $system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
       $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($system,'Read','Allow'))
     }
-    Set-Acl -LiteralPath $env:DEST -AclObject $acl
+    [IO.Directory]::SetAccessControl($env:DEST,$acl)
   `,{DEST:dir,RIGHTS:rights,EXTRA:extra?'yes':'no'});
 }
 

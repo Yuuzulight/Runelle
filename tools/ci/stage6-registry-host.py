@@ -65,7 +65,7 @@ def qualify(target, archive, checksum):
 if __name__ == '__main__':
     _, host, filename, expected = sys.argv
     original = Path.cwd()
-    with tempfile.TemporaryDirectory(prefix='registry test ') as work:
+    with tempfile.TemporaryDirectory(prefix='registry test ', dir=os.getenv('RUNNER_TEMP')) as work:
         try:
             os.chdir(work)
             qualify(host, original / filename, expected)
