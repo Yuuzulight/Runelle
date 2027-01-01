@@ -123,7 +123,9 @@ bool contents_match(const fs::path& object,const Files& files) {
         const auto p=entry.path();
         check(expected.erase(p.lexically_relative(tree))==1,"unexpected package entry");
         win_handle f(CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,nofollow,nullptr));
-        inspect(f.h,entry.is_directory());
+        BY_HANDLE_FILE_INFORMATION info{};
+        check(GetFileInformationByHandle(f.h,&info),"cannot inspect source");
+        inspect(f.h,(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0);
     }
     if(!expected.empty()) return false;
     bool match=true;
