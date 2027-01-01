@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -58,6 +59,20 @@ def verify(cores):
     return 'x64-elf' if target == 'linux-x64' else target
 
 
+def installed_runtime_coff(data):
+    """Give the installed relocatable object a fixed COFF TimeDateStamp."""
+    # Only a regular AMD64 IMAGE_FILE_HEADER followed by a section table.
+    # Reject bigobj, import records, PE images and truncated input. Do not
+    # modify sections, relocations, symbol records or any linked executable.
+    if len(data) < 20:
+        raise ValueError('truncated runtime object')
+    machine, sections, _, _, _, optional, flags = struct.unpack_from('<HHIIIHH', data)
+    if (machine != 0x8664 or optional or flags & 0x0002 or
+            not sections or 20 + sections * 40 > len(data)):
+        raise ValueError('expected a regular AMD64 COFF runtime object')
+    return data[:4] + bytes(4) + data[8:]
+
+
 def build(work, target, cores):
     image = work / 'image'
     bin_dir = image / 'bin'
@@ -83,7 +98,11 @@ def build(work, target, cores):
         run('cl.exe', '/nologo', '/std:c11', '/O2', '/Brepro', '/c', 'runtime.c', '/Fo' + rt)
     else:
         run('cc', '-std=c11', '-O2', '-c', 'runtime.c', '-o', rt)
-    shutil.copyfile(work / rt, bin_dir / 'runtime-stage6-vheap.o')
+    installed = bin_dir / 'runtime-stage6-vheap.o'
+    if WIN:
+        installed.write_bytes(installed_runtime_coff((work / rt).read_bytes()))
+    else:
+        shutil.copyfile(work / rt, installed)
     if WIN:
         shutil.copyfile(TOOLS / 'native/windows-tools.c', work / 'windows-tools.c')
         rt = 'windows-tools.obj'
