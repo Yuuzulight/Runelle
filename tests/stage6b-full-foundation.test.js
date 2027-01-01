@@ -118,6 +118,12 @@ test('Runelle Stage-6b full foundation: pure self-host fixed point, block-param 
         env: CLEAN_ENV,
         timeout: 30000,
       });
+      // Keep the application runtime intact. Only rc6 links collect sections.
+      const compilerRt = path.join(tmp, 'rt6-compiler.o');
+      execFileSync('gcc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-ffunction-sections', '-fdata-sections', '-c', RT6_VHEAP_SRC, '-o', compilerRt], {
+        env: CLEAN_ENV,
+        timeout: 30000,
+      });
       if (hasClang()) {
         const rt6Clang = path.join(tmp, 'rt6-clang.o');
         execFileSync('clang', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-c', RT6_VHEAP_SRC, '-o', rt6Clang], {
@@ -146,13 +152,13 @@ test('Runelle Stage-6b full foundation: pure self-host fixed point, block-param 
 
       // Pure Stage-6 3-stage bootstrap (linked ONLY with runtime-stage6-vheap.o)
       runRc6(rc6Stage0, [RC6_SELFHOST_SRC, '-o', rc6_1Obj]);
-      execFileSync('gcc', ['-no-pie', rc6_1Obj, rt6Obj, '-o', rc6_1], { env: CLEAN_ENV, timeout: 30000 });
+      execFileSync('gcc', ['-no-pie', '-Wl,--gc-sections,-u,r6_svc_push', rc6_1Obj, compilerRt, '-o', rc6_1], { env: CLEAN_ENV, timeout: 30000 });
 
       runRc6(rc6_1, [RC6_SELFHOST_SRC, '-o', rc6_2Obj]);
-      execFileSync('gcc', ['-no-pie', rc6_2Obj, rt6Obj, '-o', rc6_2], { env: CLEAN_ENV, timeout: 30000 });
+      execFileSync('gcc', ['-no-pie', '-Wl,--gc-sections,-u,r6_svc_push', rc6_2Obj, compilerRt, '-o', rc6_2], { env: CLEAN_ENV, timeout: 30000 });
 
       runRc6(rc6_2, [RC6_SELFHOST_SRC, '-o', rc6_3Obj]);
-      execFileSync('gcc', ['-no-pie', rc6_3Obj, rt6Obj, '-o', rc6_3], { env: CLEAN_ENV, timeout: 30000 });
+      execFileSync('gcc', ['-no-pie', '-Wl,--gc-sections,-u,r6_svc_push', rc6_3Obj, compilerRt, '-o', rc6_3], { env: CLEAN_ENV, timeout: 30000 });
 
       const b2 = fs.readFileSync(rc6_2Obj);
       const b3 = fs.readFileSync(rc6_3Obj);

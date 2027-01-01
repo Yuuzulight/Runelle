@@ -769,7 +769,7 @@ function bootstrapRc6(tmp, cleanEnv, poisonEnv) {
   const rt4Obj = path.join(tmp, 'rt4.o');
   const rt6Obj = path.join(tmp, 'rt6.o');
   execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(STAGE4_DIR, 'runtime-stage4.c'), '-o', rt4Obj], { env: cleanEnv });
-  execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-c', RT6_C, '-o', rt6Obj], { env: cleanEnv });
+  execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-ffunction-sections', '-fdata-sections', '-c', RT6_C, '-o', rt6Obj], { env: cleanEnv });
 
   const rc4optSrc = fs.readFileSync(path.join(STAGE4_DIR, 'runellec4-opt.runelle'));
   for (let i = 1; i <= 3; i++) {
@@ -795,7 +795,7 @@ function bootstrapRc6(tmp, cleanEnv, poisonEnv) {
     const exePath = path.join(tmp, `rc6_${i}`);
     const r = spawnSync(prev, [RC6_SH_SRC, '-o', objPath], { cwd: tmp, env: poisonEnv });
     assert.equal(r.status, 0, `rc6_${i} compile failed: ${r.stderr.toString()}`);
-    execFileSync('cc', [rt6Obj, objPath, '-Wl,-z,noexecstack', '-o', exePath], { cwd: tmp, env: cleanEnv });
+    execFileSync('cc', [rt6Obj, objPath, '-Wl,--gc-sections,-u,r6_svc_push', '-Wl,-z,noexecstack', '-o', exePath], { cwd: tmp, env: cleanEnv });
     rc6Objs.push(fs.readFileSync(objPath));
   }
   assert.ok(rc6Objs[1].equals(rc6Objs[2]), 'rc6_2.o !== rc6_3.o');

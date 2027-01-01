@@ -349,7 +349,7 @@ function bootstrapHostRc6(tmpDir, cleanEnv, poisonEnv) {
   ], { env: cleanEnv });
   execFileSync('cc', [
     '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-frandom-seed=runelle-stage6',
-    '-c', RT6_C, '-o', rt6Obj,
+    '-ffunction-sections', '-fdata-sections', '-c', RT6_C, '-o', rt6Obj,
   ], { env: cleanEnv });
 
   const rc4optSrc = fs.readFileSync(path.join(STAGE4_DIR, 'runellec4-opt.runelle'));
@@ -387,7 +387,7 @@ function bootstrapHostRc6(tmpDir, cleanEnv, poisonEnv) {
     const exePath = path.join(tmpDir, `rc6_${i}`);
     const r = spawnSync(prev, [RC6_SH_SRC, '-o', objPath], { cwd: tmpDir, env: poisonEnv });
     assert.equal(r.status, 0, `rc6_${i} compile failed: ${r.stderr ? r.stderr.toString() : ''}`);
-    execFileSync('cc', [rt6Obj, objPath, '-Wl,-z,noexecstack', '-Wl,--build-id=none', '-o', exePath], {
+    execFileSync('cc', [rt6Obj, objPath, '-Wl,--gc-sections,-u,r6_svc_push', '-Wl,-z,noexecstack', '-Wl,--build-id=none', '-o', exePath], {
       cwd: tmpDir,
       env: cleanEnv,
     });
@@ -429,11 +429,11 @@ function linkNativeRc6(target, objBuf, tmpDir, cleanEnv) {
     execFileSync('cc', [
       '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
       '-frandom-seed=runelle-stage6',
-      '-c', 'runtime-stage6-vheap.c', '-o', 'runtime-stage6-vheap.o',
+      '-ffunction-sections', '-fdata-sections', '-c', 'runtime-stage6-vheap.c', '-o', 'runtime-stage6-vheap.o',
     ], { cwd: linkDir, env: cleanEnv });
     execFileSync('cc', [
       'runtime-stage6-vheap.o', 'rc6.o',
-      '-Wl,-z,noexecstack', '-Wl,--build-id=none',
+      '-Wl,--gc-sections,-u,r6_svc_push', '-Wl,-z,noexecstack', '-Wl,--build-id=none',
       '-o', 'rc6',
     ], { cwd: linkDir, env: cleanEnv });
     const exePath = path.join(linkDir, 'rc6');
