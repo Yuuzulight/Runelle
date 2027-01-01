@@ -46,7 +46,7 @@ def package(prefix, path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def exercise(kit, work, cores, output):
+def exercise(kit, work, cores, output, tls):
     manifest = json.loads((kit / 'MANIFEST.json').read_bytes())
     env = {k: os.environ[k] for k in ('SystemRoot', 'OS', 'TEMP', 'TMP', 'LIB', 'INCLUDE',
                                      'PATHEXT', 'LIBPATH', 'VCToolsInstallDir', 'SDKROOT', 'DEVELOPER_DIR') if k in os.environ}
@@ -159,7 +159,8 @@ def exercise(kit, work, cores, output):
     run(sys.executable, '-I', TESTS / 'native-migrate.py', tool('-migrate'), '--preview-only')
     if cores:
         run(sys.executable, '-I', TESTS / 'native-graph-core.py', binaries)
-        run(sys.executable, '-I', TESTS / 'native-lsp-core.py', tool('-lsp-core'), tool('-lsp'))
+        print(run(sys.executable, '-I', TESTS / 'native-lsp-core.py',
+                  tool('-lsp-core'), tool('-lsp')).decode(), flush=True)
         for check in ('build', 'manifest', 'lock', 'cross'):
             run(sys.executable, '-I', TESTS / f'native-graph-{check}.py', binaries, timeout=240)
         if not WIN:
@@ -171,6 +172,12 @@ def exercise(kit, work, cores, output):
             run(probe)
         run(sys.executable, '-I', TESTS / 'native-migrate-core.py', tool('-migrate-core'), tool('-migrate'),
             timeout=120)
+    if tls:
+        # The optional build needs OpenSSL development tools outside the
+        # minimal PATH above. Use the same relocated installation and rehash it.
+        assert not tool('-registry').exists()
+        subprocess.run([sys.executable, '-I', TESTS / 'stage6-installed-tls.py', kit, stage],
+                       cwd=work, timeout=300, check=True)
     assert files == inventory(stage)
     if output:
         with output.open('xb') as stream:
@@ -187,7 +194,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('kit', type=Path)
     parser.add_argument('--with-cores', action='store_true')
+    parser.add_argument('--installed-tls', action='store_true',
+                        help='also compile and test the opt-in OpenSSL 3 client on loopback')
     parser.add_argument('--archive', type=Path, help='retain a new local candidate only after success')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='Runelle install ') as tmp:
-        exercise(args.kit.resolve(), Path(tmp), args.with_cores, args.archive)
+        exercise(args.kit.resolve(), Path(tmp), args.with_cores, args.archive, args.installed_tls)

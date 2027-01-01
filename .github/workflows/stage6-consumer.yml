@@ -5,6 +5,10 @@ on:
     paths:
       - .github/workflows/stage6-consumer.yml
       - tools/ci/stage6-consumer.py
+      - tests/native-target.py
+      - tests/native-lsp*.py
+      - tests/stage6-installed-*
+      - tests/stage6-loopback.py
       - tools/ci/package-stage6-release.js
       - bootstrap/linux/x64/stage6/**
       - tools/stage6/**
@@ -70,7 +74,29 @@ jobs:
           arch: x64
       - if: matrix.target == 'linux-x64'
         run: bash tools/ci/stage6-sdl.sh
-      - name: Verify unpacked package, native commands and self-host
+      - name: Check portable registry version and graph rules
+        run: node tools/stage6/registry/portable-tests.cjs
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev libcurl4-openssl-dev
+      - if: runner.os == 'macOS'
+        run: |
+          prefix="$(brew --prefix openssl@3)"
+          echo "OPENSSL_ROOT_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($name in 'OpenSSL', 'OpenSSL-Win64') {
+            $prefix = Join-Path $env:ProgramFiles $name
+            if ((Test-Path "$prefix/bin/openssl.exe") -and (Test-Path "$prefix/include/openssl/ssl.h")) {
+              "OPENSSL_ROOT_DIR=$prefix" >> $env:GITHUB_ENV
+              "$prefix/bin" >> $env:GITHUB_PATH
+              break
+            }
+          }
+      - name: Verify unpacked kit, self-host, installed LSP and optional transports
         run: python tools/ci/stage6-consumer.py ${{ matrix.target }} kits/${{ matrix.target }}.tar.gz ${{ fromJSON(needs.kits.outputs.hashes)[matrix.target] }}
 
   baseline:
