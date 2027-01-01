@@ -116,15 +116,29 @@ PTX accepts a shorter active prefix and checks the loaded function's
 thread limit and device grid size. The trusted host supplies entry metadata
 for each pinned fixture. There is no arbitrary shader loader in the kit.
 
-In an i64 kernel, `ptr_get64(0u64,index,count)` reads an immutable input
-word from this invocation's row. The base must be a literal u64 zero.
-Both remaining operands must be i64. The bounds are
-`0 <= index < count <= number of arguments`. Failures have the same
-status as geis. PTX branches before forming the address. Vulkan selects
-lane zero on failure before narrowing the index. No arbitrary device
-addresses, byte operations or stores are admitted. Wasm instead addresses
-its own memory. For the same valid row extent, copy the input words to
-offset zero in little-endian order before invoking the Wasm export.
+In an i64 kernel, `ptr_get64(base,index,count)` reads one immutable
+word from this invocation's input row. The base is a literal u64 byte
+offset divisible by eight and strictly inside the row. The token can
+contain at most 21 characters including separators and suffix, so no
+hexadecimal or decimal offset can wrap during lexing. The compiler
+rejects dynamic, unaligned or out-of-row bases before optimization.
+
+Index and count are signed i64 values in words. At runtime require
+`0 <= index < count <= arity - base/8`. Failure returns status 2
+unless an earlier fault takes priority. PTX checks before addressing
+and Vulkan substitutes index zero before narrowing and adding the
+word displacement. No device addresses, scatter or cross-row loads
+are available. Wasm addresses module memory. Copy the row into offset
+zero in little-endian order to compare calls with valid extents.
+A Wasm host must check logical row extents separately.
+
+The [matrix kernel](../tools/stage6/ptx-kit/matrix.runelle) uses offsets
+0 and 48, two lengths of six and a loop over the shared dimension. For
+each pair of row-major matrices supply four 14-word rows with the same
+12 entries and successive coordinate pairs (0,0), (0,1), (1,0), (1,1).
+Each product and addition is checked in source order. This small matrix
+fixture exercises ordinary code generation without a dedicated matrix
+opcode or a shared mutable output array.
 
 One invocation computes one row. Supply separate, aligned, sufficiently
 sized buffers. Each input row is a contiguous array of 64-bit words

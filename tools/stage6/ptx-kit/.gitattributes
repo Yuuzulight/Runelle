@@ -12,3 +12,5 @@ gather.runelle -text
 gather.ptx -text
 tensor.runelle -text
 tensor.ptx -text
+matrix.runelle -text
+matrix.ptx -text

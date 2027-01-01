@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../gpu-layout.h"
+#ifdef MATRIX_CASE
+#error MATRIX_CASE must be supplied by the pinned fixture header
+#endif
 #include "score.h"
 #ifndef FLOAT_BITS
 #define FLOAT_BITS 0
@@ -46,7 +49,16 @@ static const int64_t expected[][2]={
   {0,3},{0,3},{0,3},{0,3},{0,3},{0,3},{0,2},{-8,0},{2,0}
 };
 #endif
+#ifdef MATRIX_CASE
+_Static_assert(MATRIX_CASE==1,"unknown matrix fixture");
+enum { ENTRY_COLUMNS=14 };
+#else
+enum { ENTRY_COLUMNS=4 };
+#endif
 enum { N=sizeof(input)/sizeof(input[0]) };
+_Static_assert(sizeof(input[0])==ENTRY_COLUMNS*8,"wrong input stride");
+_Static_assert(sizeof(expected[0])==16 && sizeof(expected)/sizeof(expected[0])==N,
+               "expected one (value,status) pair per row");
 
 int main(int argc,char **argv) {
   int cpu=argc==2 && !strcmp(argv[1],"--software");
@@ -102,7 +114,7 @@ int main(int argc,char **argv) {
   R6GpuBinding views[2];
   VkDescriptorBufferInfo infos[2];
   for (uint32_t i=0;i<2;i++) {
-    VkDeviceSize stride=i?16:32;
+    VkDeviceSize stride=i?sizeof(expected[0]):sizeof(input[0]);
     VkDeviceSize size=(PREFIX_ROWS+N+i)*stride;
     VkBufferCreateInfo bc={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       .size=size,.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
@@ -130,7 +142,7 @@ int main(int argc,char **argv) {
   }
   // The shader derives the active count from the input descriptor.
   R6GpuTensor tensor={N,sizeof(input[0])/sizeof(input[0][0]),views[0],views[1]};
-  if (!r6_gpu_tensor_ok(tensor,R6_VULKAN,4,N+1)) {
+  if (!r6_gpu_tensor_ok(tensor,R6_VULKAN,ENTRY_COLUMNS,N+1)) {
     fprintf(stderr,"Invalid Vulkan row shape or aliased allocation\n");
     return 2;
   }
