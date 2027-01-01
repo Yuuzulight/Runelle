@@ -171,8 +171,11 @@ test('Runelle Stage-6 Signature Spell Grimoire Stdlib & Migration 2.0 Guide', { 
       assert.ok(eText.equals(mText), `arm64-elf vs arm64-macho .text mismatch (${eText.length}B vs ${mText.length}B)`);
 
       // Zero vtable indirect calls in monomorphized ManaSource specializations
-      const disOd = execFileSync('objdump', ['-d', '--disassemble=grimoire_measure_od', grimObj], { encoding: 'utf8', env: CLEAN_ENV });
-      assert.doesNotMatch(disOd, /call\s+\*/, 'grimoire_measure_od must use static dispatch');
+      const disAll = execFileSync('objdump', ['-d', grimObj], { encoding: 'utf8', env: CLEAN_ENV });
+      const odMatch = disAll.match(/<grimoire_measure_od>:\n([\s\S]*?)(?:\n\n|\n[0-9a-f]+ <|$)/);
+      assert.ok(odMatch, 'missing <grimoire_measure_od> disassembly block');
+      assert.doesNotMatch(odMatch[1], /call\s+\*/, 'grimoire_measure_od must use static dispatch');
+      assert.match(odMatch[1], /\bcall\s+[0-9a-f]+/, 'grimoire_measure_od must emit direct static call');
       t.diagnostic(`s6_grimoire arm64.text=${eText.length}B (ELF === Mach-O)`);
     });
 
