@@ -117,3 +117,18 @@ object, including a change from a different GCC or Rust toolchain.
 taskset -c 2 python3 -B tools/bench/opt381/loop386/selectivity.py \
   "$work/$base/build/rc6_3" "$work/$new/build/rc6_3" > "$work/selectivity.json"
 ```
+
+A further 12 independently seeded rounds with the identical stress driver
+and kernel objects confirmed an **all-match regression**. The candidate
+lost 11 of 12 such pairs. The branchless code adds instructions even on the
+previously predictable fall-through path. Use these cases alongside the
+original distribution when deciding whether to enable this lowering.
+
+| Match rate | Baseline | Candidate | GCC | Rust | Wins | Paired time change |
+|---|---:|---:|---:|---:|---:|---:|
+| None | 1.098 | 0.948 | 0.386 | 0.371 | 9/12 | −7.25% |
+| All | 0.907 | 1.195 | 0.382 | 0.443 | 1/12 | +26.64% |
+| About 50% | 6.849 | 1.165 | 0.399 | 0.522 | 12/12 | −82.78% |
+
+Pass `12` as the last argument of the preceding command for the confirmation
+recorded in selectivity-confirm.json. The default remains the six-round pilot.

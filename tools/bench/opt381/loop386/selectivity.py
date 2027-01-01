@@ -34,12 +34,13 @@ def driver():
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit('Usage: python3 selectivity.py BASE_RC6 NEW_RC6')
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ('6', '12')):
+        sys.exit('Usage: python3 selectivity.py BASE_RC6 NEW_RC6 [6|12]')
+    trials = int(sys.argv[3]) if len(sys.argv) == 4 else 6
     compilers = {'base': Path(sys.argv[1]), 'candidate': Path(sys.argv[2]),
                  'GCC': None, 'Rust': None}
     primary = json.loads(Path(__file__).with_name('confirm.json').read_text())
-    rng = random.Random(386)
+    rng = random.Random(386 if trials == 6 else 398)
     modes = ['none', 'all', 'random_bit']
     rows = []
     with tempfile.TemporaryDirectory(prefix='events-') as folder:
@@ -53,7 +54,7 @@ def main():
         for name, build in builds.items():
             if build['objects'] != primary['builds'][name]['objects']:
                 raise RuntimeError(f'Different kernel object(s) for {name}')
-        for trial in range(6):
+        for trial in range(trials):
             seed = str(rng.randrange(1, 2**32))
             for mode in rng.sample(modes, len(modes)):
                 expected = None
