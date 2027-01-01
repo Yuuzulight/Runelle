@@ -936,7 +936,7 @@ fn main() -> i64 {
   let env_v: Handle = io_env(env_k)
   let t0: u64 = io_clock_ns()
   let sp_argv: Handle = r6_alloc(10u64)
-  // "/bin/true\0"
+  // "/bin/true\\0"
   r6_set8(sp_argv, 0u64, 47i64)
   r6_set8(sp_argv, 1u64, 98i64)
   r6_set8(sp_argv, 2u64, 105i64)
