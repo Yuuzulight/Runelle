@@ -1,0 +1,30 @@
+// Nested by-value fields and checked byte indexing.
+program
+
+struct Span { start: i64, width: i64 }
+struct Item { tag: i64, bytes: Span }
+extern fn r6_free(h: Handle) -> i64
+
+fn shifted(item: Item) -> Item {
+  return Item {
+    tag: item.tag,
+    bytes: Span { width: item.bytes.width, start: item.bytes.start + 1i64 }
+  }
+}
+
+fn main() -> i64 {
+  let buffer = "abc"
+  let alias = buffer
+  let mut item = Item { tag: 7i64, bytes: Span { start: 0i64, width: 2i64 } }
+  let old = item
+  let moved = shifted(item)
+  item.bytes = moved.bytes
+  alias[item.bytes.start] = buffer[old.bytes.start] + 3i64
+  geis old.bytes.start == 0i64
+  geis item.bytes.width == 2i64
+  geis item.tag == 7i64
+  geis buffer[1] == 100i64
+  geis shifted(item).bytes.start == 2i64
+  r6_free(buffer)
+  return 0i64
+}

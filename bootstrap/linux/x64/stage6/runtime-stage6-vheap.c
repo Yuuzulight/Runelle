@@ -1189,6 +1189,61 @@ uint64_t r6_str_from_ro(uint64_t ptr_u64, uint64_t len) {
     return r6_alloc_with_bytes(src, len);
 }
 
+/* Owned compiler literal in, owned byte string out. Argument nibbles
+ * use Stage-6 TY_I32/I64/U64/BOOL. No user bytes reach printf as a
+ * format. Eight decimal substitutions expand by at most 8 * 20 bytes. */
+static uint64_t r6_format_values(uint64_t literal, uint64_t kinds,
+                                 const uint64_t *values, size_t width) {
+    const uint64_t len = r6_len(literal);
+    if (len > 4096) r6_trap_safety();
+    char result[4096 + 8 * 20 + 1];
+    size_t used = 0, slot = 0;
+    for (uint64_t i = 0; i < len; ++i) {
+        unsigned char ch = (unsigned char)r6_get8(literal, i);
+        if (ch != '{' && ch != '}') {
+            result[used++] = (char)ch;
+            continue;
+        }
+        if (++i >= len) r6_trap_safety();
+        if (r6_get8(literal, i) == ch) {
+            result[used++] = (char)ch;
+            continue;
+        }
+        if (ch != '{' || slot >= width) r6_trap_safety();
+        while (i < len && r6_get8(literal, i) != '}') ++i;
+        if (i >= len) r6_trap_safety();
+        const uint64_t v = values[slot++];
+        const size_t room = sizeof(result) - used;
+        int n = -1;
+        switch (kinds & 15) {
+            case 1: n = snprintf(result + used, room, "%" PRId32, (int32_t)v); break;
+            case 2: n = snprintf(result + used, room, "%" PRId64, (int64_t)v); break;
+            case 3: n = snprintf(result + used, room, "%" PRIu64, v); break;
+            case 6: n = snprintf(result + used, room, "%s", v ? "true" : "false"); break;
+            default: r6_trap_safety();
+        }
+        if (n < 0 || n > 20 || (size_t)n >= room) r6_trap_safety();
+        used += (size_t)n;
+        kinds >>= 4;
+    }
+    if (kinds != 0) r6_trap_safety();
+    r6_free(literal);
+    return r6_alloc_with_bytes(result, (uint64_t)used);
+}
+
+uint64_t r6_fmt4(uint64_t literal, uint64_t kinds, uint64_t a, uint64_t b,
+                 uint64_t c, uint64_t d) {
+    const uint64_t values[4] = {a, b, c, d};
+    return r6_format_values(literal, kinds, values, 4);
+}
+
+uint64_t r6_fmt8(uint64_t literal, uint64_t kinds, uint64_t a, uint64_t b,
+                 uint64_t c, uint64_t d, uint64_t e, uint64_t f,
+                 uint64_t g, uint64_t h) {
+    const uint64_t values[8] = {a, b, c, d, e, f, g, h};
+    return r6_format_values(literal, kinds, values, 8);
+}
+
 int64_t r6_str_eq(uint64_t a_h, uint64_t b_h) {
     uint64_t a_sh = 0ULL, a_loc = 0ULL, a_gen = 0ULL;
     uint64_t b_sh = 0ULL, b_loc = 0ULL, b_gen = 0ULL;

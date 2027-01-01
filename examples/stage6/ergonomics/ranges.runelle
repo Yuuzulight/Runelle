@@ -1,0 +1,24 @@
+program
+
+struct Sample { total: i64, count: i64 }
+
+fn main() -> i64 {
+  let mut sample = Sample { total: 0, count: 0 }
+  let mut end = 7
+  for n in 0..end {
+    end = 0
+    if n == 2 { continue }
+    if n == 6 { break }
+    sample.total += n * 2
+    sample.count += 1
+  }
+  geis sample.total == 26
+  geis sample.count == 5
+  let mut value = sample.total
+  value -= 2
+  value *= 3
+  value /= 2
+  value %= 10
+  geis value == 6
+  return 0
+}

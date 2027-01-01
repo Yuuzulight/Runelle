@@ -94,6 +94,13 @@ const OP_ARROW: i64 = 136
 const OP_COLONCOLON: i64 = 137
 const OP_FATARROW: i64 = 138
 
+const OP_RANGE: i64 = 139
+const OP_ADD_EQ: i64 = 140
+const OP_SUB_EQ: i64 = 141
+const OP_MUL_EQ: i64 = 142
+const OP_DIV_EQ: i64 = 143
+const OP_MOD_EQ: i64 = 144
+
 // IR Opcodes
 const IR_NOP: i64 = 0
 const IR_CONST_I: i64 = 1
@@ -278,6 +285,7 @@ const G_SAVED_VAL: i64 = 151
 const G_SAVED_LO: i64 = 152
 const G_SAVED_HI: i64 = 153
 const G_SAVED_SUF: i64 = 154
+const F_GUARD_ARITH: i64 = 166
 
 // Per-function resettable state cells 40..99
 const F_IR_CNT: i64 = 40
@@ -301,10 +309,10 @@ const F_FRAME_SZ: i64 = 57
 const F_MAX_CALL_ARGS: i64 = 58
 const F_CALL_AREA_OFF: i64 = 59
 const F_PARAM_SAVE_OFF: i64 = 60
-const F_SVC_SP: i64 = 61
+const F_CLEAN_SP: i64 = 61
 const F_HAS_VEC: i64 = 62
 const F_XMM_CS_MASK: i64 = 63
-const F_TETH_SP: i64 = 64
+const F_HAS_DEFER: i64 = 64
 const F_SRET_BYTES: i64 = 65
 const F_SRET_VR: i64 = 66
 const F_HAS_SRET: i64 = 67
@@ -316,7 +324,7 @@ const SYM_HASH_BASE: i64 = 4096         // 65536 buckets
 const SYM_BASE: i64 = 69632             // 32768 * 4 = 131072
 const CONST_BASE: i64 = 200704          // 16384 * 4 = 65536 (lo, hi, ro_off, kind)
 const STRUCT_BASE: i64 = 266240         // 128 * 4 (sym, field_start, field_cnt, exported)
-const SFIELD_BASE: i64 = 266752         // 1024 * 4 (sym, ty, 0, 0)
+const SFIELD_BASE: i64 = 266752         // 1024 * 4 (sym, leaf_ty, child_ty, 0)
 const FN_BASE: i64 = 270848             // 8192 * 16 = 131072
 // FN fields: +0 sym, +1 defined, +2 extern, +3 exported, +4 imported_rmi, +5 ret_ty,
 //            +6 flat_pstart, +7 flat_pcnt, +8 src_pstart, +9 src_pcnt, +10 code_off,
@@ -341,7 +349,7 @@ const VR_COPY_BASE: i64 = 1227344       // 8192 (-1 or source vreg)
 const VR_USED_BASE: i64 = 1235536       // 8192
 const VR_ORDER_BASE: i64 = 1243728      // 8192
 const VR_KEEP_BASE: i64 = 1251920       // 8192 (CSE/DCE live mark)
-const LOC_BASE: i64 = 1265000           // 2048 * 8 (sym, ty, is_mut, vr, is_struct_hdr, field_loc_base, nfields, depth)
+const LOC_BASE: i64 = 1265000           // 2048 * 8 (sym, ty, is_mut, vr, is_struct_hdr, field_loc_base, nfields, scoped_owner)
 const LBL_OFF_BASE: i64 = 1285000       // 4096 text offsets
 const LBL_IDX_BASE: i64 = 1289096       // 4096 IR indices
 const LPATCH_BASE: i64 = 1293192        // 8192 * 2 (text_off, lbl_id)
@@ -369,9 +377,6 @@ const BIG_REM_BASE: i64 = 1340512       // 256 bytes (2048 bits)
 const BIG_TMP_BASE: i64 = 1340768       // 256 bytes (2048 bits)
 const FDEC_DIG_BASE: i64 = 1341024      // 128 decimal digits
 
-// Struct constructor temp scratch
-const CTOR_VR_BASE: i64 = 1342000       // 16
-const CTOR_SET_BASE: i64 = 1342032      // 16
 const FN_SYM_HASH_BASE: i64 = 1344000   // 16384 buckets
 const FN_NEXT_BASE: i64 = 1361000       // 8192
 const FN_BODY_OFF_BASE: i64 = 1370000   // 8192
@@ -382,7 +387,7 @@ const SVC_BASE: i64 = 1390000           // 64 * 4 (sym, mstart, mcnt, exported)
 const SVCM_BASE: i64 = 1391000          // 256 * 8 (svc_id, msym, slot_id, ret_ty, pstart, pcnt, 0, 0)
 const SVCM_PARAM_BASE: i64 = 1394000    // 2048 param types
 const SVC_SLOT_USED_BASE: i64 = 1397000 // 256 slot used flags
-const SVC_STK_BASE: i64 = 1398000       // 256 active lexical provide slots
+const CLEAN_LOOP_BASE: i64 = 1398000    // 256 cleanup watermarks
 const BB_PARAM_BASE: i64 = 1399000      // 4096 * 4 (bb_id, pidx, vr, ty)
 const COFF_LONG_BASE: i64 = 1416000     // 4096 COFF string table offsets
 const LEA_FIXUP_BASE: i64 = 1421000     // 4096 * 2 (patch_off, fid) for lea rsi,[rip+fn]
@@ -390,7 +395,7 @@ const LEA_FIXUP_BASE: i64 = 1421000     // 4096 * 2 (patch_off, fid) for lea rsi
 // Stage-6c tables (non-overlapping, fits cleanly inside 3,000,000 i64 slots)
 const ENUM_BASE: i64 = 1440000          // 256 * 8 (sym, struct_sid, vstart, vcnt, payload_ty, exported, 0, 0)
 const EVAR_BASE: i64 = 1444000          // 2048 * 4 (enum_id, vsym, tag, payload_ty)
-const TETH_STK_BASE: i64 = 1455000      // 256 active lexical tether handle vregs
+const CLEAN_BASE: i64 = 2966000         // 768 x (fid or -1, argument vreg or service slot, type)
 const GFN_BASE: i64 = 1456000           // 256 * 16 (sym, tp_cnt, tp0..3, header_pos, is_exp, tb0..3, fn_sym_off, ...)
 const GSTRUCT_BASE: i64 = 1461000       // 256 * 12 (sym, tp_cnt, tp0..3, lbrace_pos, is_exp, ...)
 const FN_INST_BASE: i64 = 1465000       // 8192 * 8 (kind:0=norm,1=gfn,2=clos, id, tp_cnt, ty0..3, self_ty)
@@ -399,7 +404,7 @@ const TRAITM_BASE: i64 = 1533000        // 1024 * 8 (trait_id, msym, ret_ty, pst
 const TRAIT_PARAM_BASE: i64 = 1541500   // 512 param types (trait methods)
 const IMPL_BASE: i64 = 1542100          // 2048 * 4 (target_ty, msym, fid, trait_id)
 const FNSIG_BASE: i64 = 1551000         // 512 * 12 (is_clos, ret_ty, pcnt, p0..7, clos_struct_sid)
-const CLOS_CAP_BASE: i64 = 1560000      // 2048 * 16 (body_pos, param_pos, ncaps, env_kind, cap_sym[0..5], cap_ty[0..5])
+const CLOS_CAP_BASE: i64 = 1558000      // 2048 * 20, ends at 1598960 (exclusive): header[4], symbols[8], types[8]
 const TYSUB_SYM_BASE: i64 = 1600000     // 16
 const TYSUB_TY_BASE: i64 = 1600032      // 16
 const VR_MIN_BASE: i64 = 1610000        // 8192
@@ -1350,6 +1355,12 @@ fn next_tok() -> i64 {
   }
   // Multi-char operators
   let c1 = src_at(p + 1)
+  if c == 46 && c1 == 46 { put(G_POS, p + 2) put(G_TOK, OP_RANGE) return OP_RANGE }
+  if c == 43 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_ADD_EQ) return OP_ADD_EQ }
+  if c == 45 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_SUB_EQ) return OP_SUB_EQ }
+  if c == 42 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_MUL_EQ) return OP_MUL_EQ }
+  if c == 47 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_DIV_EQ) return OP_DIV_EQ }
+  if c == 37 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_MOD_EQ) return OP_MOD_EQ }
   if c == 61 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_EQEQ) return OP_EQEQ }
   if c == 61 && c1 == 62 { put(G_POS, p + 2) put(G_TOK, OP_FATARROW) return OP_FATARROW }
   if c == 33 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_NEQ) return OP_NEQ }
@@ -1390,6 +1401,23 @@ fn struct_field_sym(sid: i64, fi: i64) -> i64 {
 fn struct_field_ty(sid: i64, fi: i64) -> i64 {
   return get(SFIELD_BASE + (get(STRUCT_BASE + sid * 4 + 1) + fi) * 4 + 1)
 }
+// A nested field occupies a contiguous run of scalar lanes. Only the first
+// has a source name and a nominal child type. All ABI passes see scalar lanes.
+fn child_type(sid: i64, fi: i64) -> i64 {
+  return get(SFIELD_BASE + (get(STRUCT_BASE + sid * 4 + 1) + fi) * 4 + 2)
+}
+fn nested_type(ty: i64) -> i64 {
+  if ty_is_struct(ty) == 0 { return 0 }
+  let sid = ty - TY_STRUCT_BASE
+  let mut i = 0
+  while i < struct_field_cnt(sid) {
+    if child_type(sid, i) != 0 { return ty }
+    i = i + 1
+  }
+  return 0
+}
+const NOMINAL_PARAM: i64 = 2900000 // 65536, indexed by flat parameter offset
+
 fn find_struct_field(sid: i64, fsym: i64) -> i64 {
   let cnt = struct_field_cnt(sid)
   let mut i = 0
@@ -1739,7 +1767,7 @@ fn struct_to_clos_sig(sid: i64) -> i64 {
 }
 
 fn intern_fnsig(is_clos: i64, rty: i64, pcnt: i64, args_off: i64) -> i64 {
-  chk(pcnt <= 8)
+  chk(pcnt <= 8 && (is_clos == 0 || pcnt <= 7))
   let cnt = get(G_FNSIG_CNT)
   let mut i = 0
   while i < cnt {
@@ -1774,6 +1802,7 @@ fn intern_fnsig(is_clos: i64, rty: i64, pcnt: i64, args_off: i64) -> i64 {
     chk(csid < 128)
     put(G_STRUCT_CNT, csid + 1)
     let fstart = get(G_SFIELD_CNT)
+    chk(fstart + 2 <= 1024)
     let sname = mangle_clos_ty_sym(cnt)
     put(STRUCT_BASE + csid * 4, sname)
     put(STRUCT_BASE + csid * 4 + 1, fstart)
@@ -1800,7 +1829,9 @@ fn intern_fnsig_from_fn(fid: i64) -> i64 {
   chk(save + 8 <= 512)
   put(G_TY_STK_SP, save + 8)
   let mut k = 0
+  chk(nested_type(rty) == 0)
   while k < fp_cnt && k < 8 {
+    chk(nested_type(get(NOMINAL_PARAM + fp_start + k)) == 0)
     put(TY_ARG_STK_BASE + save + k, get(FN_FPARAM_BASE + fp_start + k))
     k = k + 1
   }
@@ -1970,26 +2001,145 @@ fn find_src_lparen_before() -> i64 {
   return p - 1
 }
 
-fn emit_unwind_all() -> i64 {
-  // LIFO exit active lexical tethers, then LIFO pop active service overrides
-  let tsp = get(F_TETH_SP)
-  let mut tk = tsp - 1
-  while tk >= 0 {
-    let hvr = get(TETH_STK_BASE + tk)
-    let te_fid = get(G_TETH_EXIT_FID)
-    mark_ext_used(te_fid)
-    if get(F_MAX_CALL_ARGS) < 1 { put(F_MAX_CALL_ARGS, 1) }
-    ir_emit(IR_CALL_ARG, TY_HANDLE, -1, hvr, 0, 0)
-    ir_emit(IR_CALL, TY_I64, vr_new(TY_I64, 0), te_fid, 1, 0)
-    tk = tk - 1
-  }
-  let svcsp = get(F_SVC_SP)
-  let mut k = svcsp - 1
-  while k >= 0 {
-    ir_emit(IR_SVC_POP, 0, -1, get(SVC_STK_BASE + k), 0, 0)
-    k = k - 1
+// One lexical ordering for direct cleanup calls, pins and service overrides.
+// Branch exits emit a copy of the suffix. Only leaving the lexical scope
+// pops it at compile time, so sibling branches see the same registrations.
+fn push_cleanup(fid: i64, arg: i64, ty: i64) -> i64 {
+  let n = get(F_CLEAN_SP)
+  chk(n < 768)
+  let b = CLEAN_BASE + n * 3
+  put(b, fid) put(b + 1, arg) put(b + 2, ty)
+  put(F_CLEAN_SP, n + 1)
+  return 0
+}
+
+fn emit_cleanup(mark: i64) -> i64 {
+  let mut n = get(F_CLEAN_SP)
+  while n > mark {
+    n = n - 1
+    let b = CLEAN_BASE + n * 3
+    let fid = get(b)
+    let arg = get(b + 1)
+    if fid < 0 {
+      ir_emit(IR_SVC_POP, 0, -1, arg, 0, 0)
+    } else {
+      mark_ext_used(fid)
+      let arity = if arg < 0 { 0 } else { 1 }
+      if arity != 0 {
+        if get(F_MAX_CALL_ARGS) < 1 { put(F_MAX_CALL_ARGS, 1) }
+        ir_emit(IR_CALL_ARG, get(b + 2), -1, arg, 0, 0)
+      }
+      ir_emit(IR_CALL, TY_I64, vr_new(TY_I64, 0), fid, arity, 0)
+    }
   }
   return 0
+}
+
+fn end_scope(mark: i64) -> i64 {
+  emit_cleanup(mark)
+  put(F_CLEAN_SP, mark)
+  return 0
+}
+
+fn emit_unwind_all() -> i64 { return emit_cleanup(0) }
+
+// Contextual only. Existing defer(x), defer = ... and defer.field remain legal.
+fn cleanup_kind() -> i64 {
+  if get(G_TOK) != TK_IDENT { return 0 }
+  let sym = get(G_TOK_VAL)
+  let kind = if sym_eq_5(sym, 100, 101, 102, 101, 114) != 0 { 1 } else if sym_eq_5(sym, 117, 115, 105, 110, 103) != 0 { 2 } else { 0 }
+  if kind == 0 { return 0 }
+  let p = get(G_POS)
+  skip_ws_comments()
+  let c = src_at(get(G_POS))
+  put(G_POS, p)
+  if is_alpha(c) != 0 { return kind }
+  return 0
+}
+
+// Scoped ownership is introduced only by fresh allocations/literals.
+// Both signature tables must agree before calling a runtime primitive.
+fn owner_runtime(fid: i64, param: i64, result: i64) -> i64 {
+  let fb = FN_BASE + fid * 16
+  chk(get(fb + 1) == 0 && get(fb + 2) != 0 && get(fb + 4) == 0)
+  chk(get(fb + 5) == result && get(fb + 7) == 1 && get(fb + 9) == 1)
+  chk(get(FN_FPARAM_BASE + get(fb + 6)) == param)
+  chk(get(FN_SPARAM_BASE + get(fb + 8)) == param)
+  return fid
+}
+
+fn parse_using() -> i64 {
+  next_tok()
+  let name = expect_ident()
+  chk(loc_find(name) < 0)
+  expect_ch(61)
+  let drop = owner_runtime(get(G_R6_FREE_FID), TY_HANDLE, TY_I64)
+  put(F_HAS_DEFER, 1)
+  put(F_GUARD_ARITH, 1)
+  if get(G_TOK) == TK_STR {
+    let literal = FN_BASE + get(G_STR_RO_FID) * 16
+    chk(get(literal + 1) == 0 && get(literal + 2) != 0)
+    if get(literal + 7) != 0 || get(literal + 5) != 0 {
+      let p = FN_SPARAM_BASE + get(literal + 8)
+      chk(get(literal + 9) == 2 && get(literal + 5) == TY_HANDLE)
+      chk(get(p) == TY_U64 && get(p + 1) == TY_U64)
+    }
+    parse_primary()
+  } else {
+    let alloc = owner_runtime(get(G_R6_ALLOC_FID), TY_U64, TY_HANDLE)
+    let callee = expect_ident()
+    chk(find_fn(callee) == alloc && loc_find(callee) < 0)
+    expect_ch(40)
+    parse_expr()
+    chk(get(E_TY) == TY_U64)
+    expect_ch(41)
+    mark_ext_used(alloc)
+    ir_emit(IR_CALL_ARG, TY_U64, -1, get(E_VR0), 0, 0)
+    emit_call_finish(0, alloc, 1, TY_HANDLE, -1)
+  }
+  chk(get(E_TY) == TY_HANDLE)
+  let h = get(E_VR0)
+  let saved = get(F_LOC_CNT)
+  let id = loc_add_scalar(name, TY_HANDLE, 0, h)
+  put(LOC_BASE + id * 8 + 7, 1)
+  let mark = get(F_CLEAN_SP)
+  push_cleanup(drop, h, TY_HANDLE)
+  parse_block()
+  end_scope(mark)
+  put(F_LOC_CNT, saved)
+  return 0
+}
+
+fn parse_defer() -> i64 {
+  next_tok()
+  let name = expect_ident()
+  chk(loc_find(name) < 0)
+  let fid = find_fn(name)
+  chk(fid >= 0)
+  let fb = FN_BASE + fid * 16
+  // RMI only carries flattened parameters. Require a source signature.
+  chk(get(fb + 4) == 0 && (get(fb + 5) == TY_I64 || get(fb + 5) == TY_VOID))
+  if get(fb + 9) == 0 {
+    // Preinstalled runtime symbols without a declaration also have zero
+    // signature cells. Only source-defined nullary functions qualify.
+    chk(get(fb + 1) != 0 && get(fb + 7) == 0)
+    expect_ch(40) expect_ch(41)
+    put(F_HAS_DEFER, 1)
+    return push_cleanup(fid, -1, TY_VOID)
+  }
+  chk(get(fb + 7) == 1 && get(fb + 9) == 1)
+  let ty = get(FN_SPARAM_BASE + get(fb + 8))
+  chk(ty_is_int_like(ty) != 0 && ty == get(FN_FPARAM_BASE + get(fb + 6)))
+  expect_ch(40)
+  parse_expr()
+  chk(get(E_TY) == ty)
+  expect_ch(41)
+  // Snapshot the value now, before later mutations. An error during
+  // argument evaluation unwinds only the earlier registrations.
+  let snap = vr_new(ty, 0)
+  ir_emit(IR_MOV, ty, snap, get(E_VR0), 0, 0)
+  put(F_HAS_DEFER, 1)
+  return push_cleanup(fid, snap, ty)
 }
 
 fn emit_ptr_bounds_scale(fty: i64) -> i64 {
@@ -2402,6 +2552,7 @@ fn fn_arena_reset() -> i64 {
   put(F_LOC_CNT, 0)
   put(F_LBL_CNT, 0)
   put(F_LOOP_CNT, 0)
+  put(F_GUARD_ARITH, 0)
   put(F_LOOP_SP, 0)
   put(F_BRK_SP, 0)
   put(F_CONT_SP, 0)
@@ -2410,10 +2561,10 @@ fn fn_arena_reset() -> i64 {
   put(F_CS_MASK, 0)
   put(F_MAX_CALL_ARGS, 0)
   put(F_IN_RET, 0)
-  put(F_SVC_SP, 0)
+  put(F_CLEAN_SP, 0)
   put(F_HAS_VEC, 0)
   put(F_XMM_CS_MASK, 0)
-  put(F_TETH_SP, 0)
+  put(F_HAS_DEFER, 0)
   put(F_SRET_BYTES, 0)
   put(F_SRET_VR, -1)
   put(F_HAS_SRET, 0)
@@ -2440,6 +2591,7 @@ fn vr_new(ty: i64, is_mut: i64) -> i64 {
 }
 
 fn ir_emit(op: i64, ty: i64, dst: i64, a: i64, b: i64, aux: i64) -> i64 {
+  chk(obj_trait(ty) < 0) // an object cannot participate in a scalar operation
   let id = get(F_IR_CNT)
   chk(id < MAX_IR)
   put(F_IR_CNT, id + 1)
@@ -2631,37 +2783,65 @@ fn coerce_vr(vr: i64, from_ty: i64, to_ty: i64) -> i64 {
 // Forward recursive-descent helpers:
 // Note: Stage-4 Runelle supports forward calls to functions defined later in the file!
 
+fn copy_lanes(dst: i64, src: i64, sid: i64) -> i64 {
+  let mut i = 0
+  while i < struct_field_cnt(sid) {
+    let d = get(LOC_BASE + (dst + i) * 8 + 3)
+    let v = get(LOC_BASE + (src + i) * 8 + 3)
+    ir_emit(IR_MOV, struct_field_ty(sid, i), d, v, 0, 0)
+    i = i + 1
+  }
+  return 0
+}
+
+// 128 independent expression frames, each holding up to eight leaf vregs.
+// Keep evaluation in source order and materialization in declaration order.
+const CTOR_STACK: i64 = 1342000
+const CTOR_DEPTH: i64 = 1343024
 fn parse_struct_ctor(sid: i64) -> i64 {
   let nf = struct_field_cnt(sid)
-  let mut i = 0
-  while i < nf {
-    put(CTOR_SET_BASE + i, 0)
-    put(CTOR_VR_BASE + i, 0)
-    i = i + 1
-  }
-  expect_ch(123) // '{'
+  chk(nf > 0 && nf <= 8)
+  let depth = get(CTOR_DEPTH)
+  chk(depth < 128)
+  put(CTOR_DEPTH, depth + 1)
+  let frame = CTOR_STACK + 8 * depth
+  let mut mask = 0
+  expect_ch(123)
   while get(G_TOK) != 125 {
-    let fsym = expect_ident()
-    let fi = find_struct_field(sid, fsym)
+    let fi = find_struct_field(sid, expect_ident())
     chk(fi >= 0)
-    expect_ch(58) // ':'
+    let bit = shl(1, fi)
+    chk((mask & bit) == 0)
+    expect_ch(58)
     parse_expr()
-    let fty = struct_field_ty(sid, fi)
-    let fvr = coerce_vr(get(E_VR0), get(E_TY), fty)
-    put(CTOR_VR_BASE + fi, fvr)
-    put(CTOR_SET_BASE + fi, 1)
+    let ct = child_type(sid, fi)
+    if ct != 0 {
+      chk(get(E_TY) == ct && get(E_LOC) >= 0)
+      let count = struct_field_cnt(ct - TY_STRUCT_BASE)
+      let mut j = 0
+      while j < count {
+        put(frame + fi + j, get(LOC_BASE + (get(E_LOC) + 1 + j) * 8 + 3))
+        j = j + 1
+      }
+      mask = mask | shl(shl(1, count) - 1, fi)
+    } else {
+      let fty = struct_field_ty(sid, fi)
+      let v = coerce_vr(get(E_VR0), get(E_TY), fty)
+      put(frame + fi, v)
+      mask = mask | bit
+    }
     if get(G_TOK) == 44 { next_tok() }
   }
-  expect_ch(125) // '}'
-  // Materialize into an unboxed SROA temporary struct local (zero heap!)
+  expect_ch(125)
+  chk(mask == shl(1, nf) - 1)
   let lbase = loc_add_struct(0, sid, 0)
-  i = 0
+  let mut i = 0
   while i < nf {
-    chk(get(CTOR_SET_BASE + i) != 0)
-    let dvr = get(LOC_BASE + (lbase + 1 + i) * 8 + 3)
-    ir_emit(IR_MOV, struct_field_ty(sid, i), dvr, get(CTOR_VR_BASE + i), 0, 0)
+    let d = get(LOC_BASE + (lbase + 1 + i) * 8 + 3)
+    ir_emit(IR_MOV, struct_field_ty(sid, i), d, get(frame + i), 0, 0)
     i = i + 1
   }
+  put(CTOR_DEPTH, depth)
   put(E_TY, TY_STRUCT_BASE + sid)
   put(E_VR0, get(LOC_BASE + (lbase + 1) * 8 + 3))
   put(E_LOC, lbase)
@@ -2730,6 +2910,7 @@ fn emit_struct_sret_reload(sid: i64, ret_ptr_vr: i64) -> i64 {
 }
 
 fn emit_call_finish(is_ind: i64, target_id: i64, acnt: i64, rty: i64, sptr_vr: i64) -> i64 {
+  if acnt > get(F_MAX_CALL_ARGS) { put(F_MAX_CALL_ARGS, acnt) }
   let cop = if is_ind != 0 { IR_CALL_IND } else { IR_CALL }
   put(F_HAS_CALL, 1)
   if ty_is_struct(rty) != 0 {
@@ -2767,6 +2948,7 @@ fn emit_call_finish(is_ind: i64, target_id: i64, acnt: i64, rty: i64, sptr_vr: i
 fn emit_indirect_call(sig: i64, fp_vr: i64, is_clos: i64, env_vr: i64) -> i64 {
   let sb = FNSIG_BASE + sig * 12
   let rty = get(sb + 1)
+  chk(nested_type(rty) == 0)
   let pc = get(sb + 2)
   let save_base = get(37)
   chk(save_base + 32 <= 256)
@@ -2775,6 +2957,7 @@ fn emit_indirect_call(sig: i64, fp_vr: i64, is_clos: i64, env_vr: i64) -> i64 {
   expect_ch(40)
   while get(G_TOK) != 41 {
     parse_expr()
+    chk(nested_type(get(E_TY)) == 0)
     let et = get(E_TY)
     if ty_is_struct(et) != 0 {
       let sid = et - TY_STRUCT_BASE
@@ -2836,7 +3019,9 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
   chk(save_base + 32 <= 256)
   put(37, save_base + 32)
   let mut acnt = 0
+  chk(fp_cnt <= 32)
   if has_recv != 0 {
+    chk(nested_type(recv_ty) == 0)
     if ty_is_struct(recv_ty) != 0 {
       let sid = recv_ty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -2844,6 +3029,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
       let mut fi = 0
       while fi < nf {
         chk(acnt < fp_cnt)
+        if fi > 0 { chk(get(NOMINAL_PARAM + fp_start + acnt) == 0) }
         let wt = get(FN_FPARAM_BASE + fp_start + acnt)
         let fvr = get(LOC_BASE + (recv_loc + 1 + fi) * 8 + 3)
         put(EV_VR_BASE + save_base + acnt, coerce_vr(fvr, struct_field_ty(sid, fi), wt))
@@ -2861,6 +3047,10 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
   while get(G_TOK) != 41 {
     parse_expr()
     let et = get(E_TY)
+    chk(acnt < fp_cnt)
+    let expected = get(NOMINAL_PARAM + fp_start + acnt)
+    if expected != 0 { chk(expected == et) }
+    else { chk(nested_type(et) == 0) }
     if ty_is_struct(et) != 0 {
       let sid = et - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -2869,6 +3059,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
       let mut fi = 0
       while fi < nf {
         chk(acnt < fp_cnt)
+        if fi > 0 { chk(get(NOMINAL_PARAM + fp_start + acnt) == 0) }
         let wt = get(FN_FPARAM_BASE + fp_start + acnt)
         let fvr = get(LOC_BASE + (lbase + 1 + fi) * 8 + 3)
         put(EV_VR_BASE + save_base + acnt, coerce_vr(fvr, struct_field_ty(sid, fi), wt))
@@ -2942,6 +3133,7 @@ fn instantiate_generic_fn(gid: i64, argc: i64, args_off: i64, self_ty: i64) -> i
   while get(G_TOK) != 41 {
     expect_ident() expect_ch(58)
     let pty = parse_type_expr()
+    chk(nested_type(pty) == 0)
     if ty_is_struct(pty) != 0 {
       let sid = pty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
@@ -2964,6 +3156,7 @@ fn instantiate_generic_fn(gid: i64, argc: i64, args_off: i64, self_ty: i64) -> i
   if get(G_TOK) == OP_ARROW {
     next_tok()
     rty = parse_type_expr()
+    chk(nested_type(rty) == 0)
   }
   let fb = FN_BASE + fid * 16
   put(fb + 1, 1) put(fb + 5, rty) put(fb + 6, fp_start) put(fb + 7, fp_cnt)
@@ -2990,6 +3183,7 @@ fn parse_gfn_call_inferred(gid: i64) -> i64 {
   expect_ch(40)
   while get(G_TOK) != 41 {
     parse_expr()
+    chk(nested_type(get(E_TY)) == 0)
     let et = get(E_TY)
     put(TY_ARG_STK_BASE + save_ty + 4 + s_acnt, et)
     if ty_is_struct(et) != 0 {
@@ -3288,10 +3482,33 @@ fn sym_eq_1(sym: i64) -> i64 {
   return r6_get8(geth(H_POOL), get(sb)) == 95
 }
 
+const FMT_ARGS: i64 = 157 // eight symbols, then eight scalar vregs in the same slots
+const G_FMT8_FID: i64 = 165
+
+fn add_capture(cb: i64, n: i64, sym: i64, save_ty: i64, pc: i64) -> i64 {
+  let lid = loc_find(sym)
+  if lid < 0 { return n }
+  let mut i = 0
+  while i < n {
+    if get(cb + 4 + i) == sym { return n }
+    i = i + 1
+  }
+  i = 0
+  while i < pc {
+    if get(TY_ARG_STK_BASE + save_ty + 8 + i) == sym { return n }
+    i = i + 1
+  }
+  let lb = LOC_BASE + lid * 8
+  chk(n < 8 && get(lb + 4) == 0 && get(lb + 7) == 0 && ty_is_vec(get(lb + 1)) == 0)
+  put(cb + 4 + n, sym)
+  put(cb + 12 + n, get(lb + 1))
+  return n + 1
+}
+
 fn parse_closure_literal() -> i64 {
   let save_ty = get(G_TY_STK_SP)
-  chk(save_ty + 8 <= 512)
-  put(G_TY_STK_SP, save_ty + 8)
+  chk(save_ty + 16 <= 512)
+  put(G_TY_STK_SP, save_ty + 16)
   let mut pp = get(G_POS)
   while pp > 0 && src_at(pp - 1) != 124 { pp = pp - 1 }
   pp = pp - 1
@@ -3304,9 +3521,17 @@ fn parse_closure_literal() -> i64 {
     expect_ch(124) // '|'
     while get(G_TOK) != 124 {
       chk(pc < 7)
-      let _pn = expect_ident()
+      let pn = expect_ident()
+      let mut k = 0
+      while k < pc {
+        chk(get(TY_ARG_STK_BASE + save_ty + 8 + k) != pn)
+        k = k + 1
+      }
+      put(TY_ARG_STK_BASE + save_ty + 8 + pc, pn)
       expect_ch(58)
-      put(TY_ARG_STK_BASE + save_ty + pc, parse_type_expr())
+      let pt = parse_type_expr()
+      chk(ty_is_struct(pt) == 0)
+      put(TY_ARG_STK_BASE + save_ty + pc, pt)
       pc = pc + 1
       if get(G_TOK) == 44 { next_tok() }
     }
@@ -3319,11 +3544,11 @@ fn parse_closure_literal() -> i64 {
   }
   chk(get(G_TOK) == 123)
   let body_pos = find_src_lbrace_before()
-  // Scan body text for captured enclosing scalar locals (max 6)
+  // Scan body text for captured enclosing scalar locals (max 8)
   let cid = get(G_CLOS_CNT)
   chk(cid < 2048)
   put(G_CLOS_CNT, cid + 1)
-  let cb = CLOS_CAP_BASE + cid * 16
+  let cb = CLOS_CAP_BASE + cid * 20
   put(cb, body_pos)
   put(cb + 1, param_pos)
   let mut ncaps = 0
@@ -3336,6 +3561,11 @@ fn parse_closure_literal() -> i64 {
     if c == 47 && p + 1 < sl && r6_get8(hs, p + 1) == 47 {
       p = p + 2
       while p < sl && r6_get8(hs, p) != 10 { p = p + 1 }
+    } else if c == 47 && src_at(p + 1) == 42 {
+      p = p + 2
+      while p + 1 < sl && !(src_at(p) == 42 && src_at(p + 1) == 47) { p = p + 1 }
+      chk(p + 1 < sl)
+      p = p + 2
     } else if c == 34 {
       p = p + 1
       while p < sl {
@@ -3347,43 +3577,28 @@ fn parse_closure_literal() -> i64 {
     else if is_alpha(c) != 0 {
       let st = p
       while p < sl && is_alnum(r6_get8(hs, p)) != 0 { p = p + 1 }
-      let isym = intern_bytes_from_src(st, p - st)
-      if kw_from_sym(isym) == 0 {
-        let lid = loc_find(isym)
-        if lid >= 0 && get(LOC_BASE + lid * 8 + 4) == 0 {
-          // Ensure not already captured and not a parameter of this closure
-          let mut dup = 0
-          let mut ck = 0
-          while ck < ncaps {
-            if get(cb + 4 + ck) == isym { dup = 1 }
-            ck = ck + 1
-          }
-          // Skip if shadowed by closure param
-          if dup == 0 {
-            let sp = get(G_POS) let st2 = get(G_TOK) let sv2 = get(G_TOK_VAL)
-            put(G_POS, param_pos) next_tok()
-            if get(G_TOK) == 124 {
-              next_tok()
-              while get(G_TOK) != 124 {
-                if get(G_TOK) == TK_IDENT && get(G_TOK_VAL) == isym { dup = 1 }
-                expect_ident() expect_ch(58)
-                let mut td = 0
-                while get(G_TOK) != 44 && get(G_TOK) != 124 {
-                  if get(G_TOK) == 40 || get(G_TOK) == 60 { td = td + 1 }
-                  else if get(G_TOK) == 41 || get(G_TOK) == 62 { td = td - 1 }
-                  if td == 0 && (get(G_TOK) == 44 || get(G_TOK) == 124) { break }
-                  next_tok()
-                }
-                if get(G_TOK) == 44 { next_tok() }
-              }
-            }
-            put(G_POS, sp) put(G_TOK, st2) put(G_TOK_VAL, sv2)
-          }
-          if dup == 0 && ncaps < 6 {
-            put(cb + 4 + ncaps, isym)
-            put(cb + 10 + ncaps, get(LOC_BASE + lid * 8 + 1))
-            ncaps = ncaps + 1
-          }
+      if c == 102 && p == st + 1 && src_at(p) == 34 {
+        // Decode exactly as in parse_primary, then discard the temporary
+        // literal and restore the opening brace expected by skip_balanced_braces.
+        let resume = get(G_POS)
+        put(G_POS, p)
+        chk(next_tok() == TK_STR)
+        let holes = format_symbols(get(G_TOK_LO), get(G_TOK_HI))
+        p = get(G_POS)
+        put(G_RODATA_LEN, get(G_TOK_LO))
+        put(G_POS, resume)
+        put(G_TOK, 123)
+        let mut i = 0
+        while i < holes {
+          ncaps = add_capture(cb, ncaps, get(FMT_ARGS + i), save_ty, pc)
+          i = i + 1
+        }
+      } else {
+        let mut prev = st
+        while prev > 0 && src_at(prev - 1) <= 32 { prev = prev - 1 }
+        if src_at(prev - 1) != 46 || src_at(prev - 2) == 46 {
+          let isym = intern_bytes_from_src(st, p - st)
+          if kw_from_sym(isym) == 0 { ncaps = add_capture(cb, ncaps, isym, save_ty, pc) }
         }
       }
     } else {
@@ -3392,7 +3607,7 @@ fn parse_closure_literal() -> i64 {
   }
   put(cb + 2, ncaps)
   let mut env_kind = 0
-  if ncaps == 1 && ty_is_float(get(cb + 10)) == 0 { env_kind = 1 }
+  if ncaps == 1 && ty_is_float(get(cb + 12)) == 0 { env_kind = 1 }
   else if ncaps >= 1 { env_kind = 2 }
   put(cb + 3, env_kind)
   // Build env vreg
@@ -3403,7 +3618,7 @@ fn parse_closure_literal() -> i64 {
   } else if env_kind == 1 {
     let lid = loc_find(get(cb + 4))
     let cvr = get(LOC_BASE + lid * 8 + 3)
-    env_vr = coerce_vr(cvr, get(cb + 10), TY_I64)
+    env_vr = coerce_vr(cvr, get(cb + 12), TY_I64)
   } else {
     let afid = get(G_R6_ALLOC_FID)
     mark_ext_used(afid)
@@ -3417,7 +3632,7 @@ fn parse_closure_literal() -> i64 {
     while ck < ncaps {
       let lid = loc_find(get(cb + 4 + ck))
       let cvr = get(LOC_BASE + lid * 8 + 3)
-      let cty = get(cb + 10 + ck)
+      let cty = get(cb + 12 + ck)
       emit_int_const(ck, 0, TY_U64)
       let iv = get(E_VR0)
       ir_emit(IR_CALL_ARG, TY_HANDLE, -1, env_h, 0, 0)
@@ -3448,7 +3663,12 @@ fn parse_closure_literal() -> i64 {
   let clos_ty = intern_fnsig(1, rty, pc, save_ty)
   let clos_sid = clos_ty - TY_STRUCT_BASE
   put(G_TY_STK_SP, save_ty)
-  // Load closure code pointer & build canonical 2-field struct (__fp, __env)
+  skip_balanced_braces()
+  return make_bound_pair(clos_sid, cfid, env_vr)
+}
+
+// Both a literal and a bound method own their inline environment word.
+fn make_bound_pair(clos_sid: i64, cfid: i64, env_vr: i64) -> i64 {
   let fp_vr = vr_new(TY_U64, 0)
   ir_emit(IR_FN_ADDR, TY_U64, fp_vr, cfid, 0, 0)
   let lbase = loc_add_struct(0, clos_sid, 0)
@@ -3456,10 +3676,170 @@ fn parse_closure_literal() -> i64 {
   let d1 = get(LOC_BASE + (lbase + 2) * 8 + 3)
   ir_emit(IR_MOV, TY_U64, d0, fp_vr, 0, 0)
   ir_emit(IR_MOV, TY_I64, d1, env_vr, 0, 0)
-  skip_balanced_braces()
-  put(E_TY, clos_ty)
+  put(E_TY, TY_STRUCT_BASE + clos_sid)
   put(E_VR0, d0)
   put(E_LOC, lbase)
+  return 0
+}
+
+// Trait::method.bound(receiver) erases one concrete receiver by value.
+// A single i64 SROA field occupies exactly the hidden Fn environment
+// argument. No adapter, heap handle, or user-provided code address.
+fn parse_bound_method(tid: i64, msym: i64) -> i64 {
+  expect_ch(46)
+  chk(sym_eq_5(expect_ident(), 98, 111, 117, 110, 100) != 0)
+  expect_ch(40)
+  parse_expr()
+  expect_ch(41)
+  let ty = get(E_TY)
+  chk(get(E_LOC) >= 0)
+  let env = get(E_VR0)
+  let fid = checked_method(tid, msym, ty)
+  let pc = get(FN_BASE + fid * 16 + 7)
+  let save = get(G_TY_STK_SP)
+  chk(save + pc - 1 <= 512)
+  let mut i = 1
+  while i < pc {
+    put(TY_ARG_STK_BASE + save + i - 1, TY_I64)
+    i = i + 1
+  }
+  let ct = intern_fnsig(1, TY_I64, pc - 1, save)
+  return make_bound_pair(ct - TY_STRUCT_BASE, fid, env)
+}
+
+fn checked_method(tid: i64, msym: i64, ty: i64) -> i64 {
+  chk(ty_is_struct(ty) != 0)
+  let sid = ty - TY_STRUCT_BASE
+  chk(struct_field_cnt(sid) == 1 && struct_field_ty(sid, 0) == TY_I64)
+  chk(get(SFIELD_BASE + get(STRUCT_BASE + sid * 4 + 1) * 4 + 2) == 0)
+  let tb = TRAIT_BASE + tid * 4
+  let mut mb = -1
+  let mut i = 0
+  while i < get(tb + 2) {
+    let m = TRAITM_BASE + (get(tb + 1) + i) * 8
+    if get(m + 1) == msym { chk(mb < 0) mb = m }
+    i = i + 1
+  }
+  chk(mb >= 0)
+  let pc = get(mb + 4)
+  chk(pc >= 1 && pc <= 4 && get(mb + 2) == TY_I64)
+  let params = TRAIT_PARAM_BASE + get(mb + 3)
+  chk(get(params) == -1 && get(mb + 5) != 0)
+  let fid = find_trait_impl(tid, ty, msym)
+  chk(fid >= 0)
+  let fb = FN_BASE + fid * 16
+  chk(get(fb + 5) == TY_I64 && get(fb + 7) == pc)
+  let inst = FN_INST_BASE + fid * 8
+  chk(get(inst) == 0 && get(inst + 1) == 1 && get(inst + 7) == ty)
+  chk(get(fb + 1) != 0 && get(fb + 2) == 0 && get(fb + 4) == 0)
+  i = 1
+  while i < pc {
+    chk(get(params + i) == TY_I64)
+    i = i + 1
+  }
+  put(fb + 15, 1)
+  return fid
+}
+
+// Opaque, local-only objects. Two compiler-private scalar lanes contain
+// a concrete type tag and an inline snapshot. No field or constructor name.
+const OBJ_TRAIT: i64 = 2970000 // [128 struct ids] -> trait id + 1
+const OBJ_TYPE: i64 = 2970128  // [128 traits] -> anonymous type, or zero
+fn obj_trait(ty: i64) -> i64 {
+  if ty < TY_STRUCT_BASE || ty >= TY_STRUCT_BASE + 128 { return -1 }
+  return get(OBJ_TRAIT + ty - TY_STRUCT_BASE) - 1
+}
+
+fn parse_object(tid: i64) -> i64 {
+  expect_ch(40)
+  parse_expr()
+  expect_ch(41)
+  let ty = get(E_TY)
+  chk(get(E_LOC) >= 0)
+  let value = get(E_VR0)
+  let tb = TRAIT_BASE + tid * 4
+  let n = get(tb + 2)
+  chk(n > 0 && n <= 4)
+  let first = TRAITM_BASE + get(tb + 1) * 8
+  // Check every member of the closed implementation set, even methods
+  // that this particular caller does not invoke.
+  let mut count = 0
+  let mut found = 0
+  let mut i = 0
+  while i < get(G_IMPL_CNT) {
+    let ib = IMPL_BASE + i * 4
+    if get(ib + 3) == tid && get(ib + 1) == get(first + 1) {
+      count = count + 1
+      chk(count <= 8)
+      if get(ib) == ty { found = 1 }
+      let mut k = 0
+      while k < n {
+        let m = first + k * 8
+        chk(get(m + 4) <= 2)
+        checked_method(tid, get(m + 1), get(ib))
+        k = k + 1
+      }
+    }
+    i = i + 1
+  }
+  chk(found != 0)
+  if get(OBJ_TYPE + tid) == 0 {
+    chk(get(G_SFIELD_CNT) + 2 <= 1024)
+    let sid = struct_add_canon2(-1, -1, TY_I64, -1, TY_I64, 0)
+    put(OBJ_TRAIT + sid, tid + 1)
+    put(OBJ_TYPE + tid, TY_STRUCT_BASE + sid)
+  }
+  let ot = get(OBJ_TYPE + tid)
+  let l = loc_add_struct(0, ot - TY_STRUCT_BASE, 0)
+  let tag = get(LOC_BASE + (l + 1) * 8 + 3)
+  ir_emit(IR_MOV, TY_I64, tag, emit_int_const(ty, 0, TY_I64), 0, 0)
+  ir_emit(IR_MOV, TY_I64, get(LOC_BASE + (l + 2) * 8 + 3), value, 0, 0)
+  put(E_TY, ot) put(E_LOC, l) put(E_VR0, tag)
+  return 0
+}
+
+fn object_call(tid: i64, msym: i64, l: i64) -> i64 {
+  chk(l >= 0)
+  let tag = get(LOC_BASE + (l + 1) * 8 + 3)
+  let value = get(LOC_BASE + (l + 2) * 8 + 3)
+  expect_ch(40)
+  let mut arg = -1
+  let mut pc = 1
+  if get(G_TOK) != 41 {
+    parse_expr()
+    chk(get(E_TY) == TY_I64)
+    arg = get(E_VR0)
+    pc = 2
+  }
+  expect_ch(41)
+  if get(F_MAX_CALL_ARGS) < pc { put(F_MAX_CALL_ARGS, pc) }
+  let dst = vr_new(TY_I64, 1)
+  let done = lbl_new()
+  let mut i = 0
+  let mut found = 0
+  while i < get(G_IMPL_CNT) {
+    let ib = IMPL_BASE + i * 4
+    if get(ib + 3) == tid && get(ib + 1) == msym {
+      let fid = checked_method(tid, msym, get(ib))
+      chk(get(FN_BASE + fid * 16 + 7) == pc)
+      found = 1
+      let miss = lbl_new()
+      let hit = vr_new(TY_BOOL, 0)
+      ir_emit(IR_CMP_EQ, TY_I64, hit, tag, emit_int_const(get(ib), 0, TY_I64), 0)
+      ir_emit(IR_BR_IF_NOT, TY_BOOL, -1, hit, miss, 0)
+      ir_emit(IR_CALL_ARG, TY_I64, -1, value, 0, 0)
+      if pc == 2 { ir_emit(IR_CALL_ARG, TY_I64, -1, arg, 1, 0) }
+      emit_call_finish(0, fid, pc, TY_I64, -1)
+      ir_emit(IR_MOV, TY_I64, dst, get(E_VR0), 0, 0)
+      ir_emit(IR_JMP, 0, -1, done, 0, 0)
+      emit_label_ir(miss)
+    }
+    i = i + 1
+  }
+  chk(found != 0)
+  ir_emit(IR_TRAP2, 0, -1, 0, 0, 0)
+  emit_label_ir(done)
+  put(E_TY, TY_I64) put(E_VR0, dst) put(E_LOC, -1)
   return 0
 }
 
@@ -3698,16 +4078,17 @@ fn parse_intrinsic_or_call(sym: i64) -> i64 {
 }
 
 fn parse_expr_block() -> i64 {
+  let cleanup = get(F_CLEAN_SP)
   let saved_loc = get(F_LOC_CNT)
   expect_ch(123)
   let mut has_val = 0
   while get(G_TOK) != 125 {
     chk(get(G_TOK) != TK_EOF)
-    if is_kw(KW_LET) != 0 || is_kw(KW_WHILE) != 0 || is_kw(KW_GEIS) != 0 || is_kw(KW_RETURN) != 0 || is_kw(KW_BREAK) != 0 || is_kw(KW_CONTINUE) != 0 || is_kw(KW_PROVIDE) != 0 || is_kw(KW_TETHER) != 0 {
+    if cleanup_kind() != 0 || is_kw(KW_LET) != 0 || is_kw(KW_WHILE) != 0 || is_kw(KW_FOR) != 0 || is_kw(KW_GEIS) != 0 || is_kw(KW_RETURN) != 0 || is_kw(KW_BREAK) != 0 || is_kw(KW_CONTINUE) != 0 || is_kw(KW_PROVIDE) != 0 || is_kw(KW_TETHER) != 0 {
       parse_stmt()
       has_val = 0
     } else {
-      parse_expr()
+      parse_local_value()
       has_val = 1
       if get(G_TOK) == 59 { next_tok() }
       if get(G_TOK) != 125 {
@@ -3718,6 +4099,7 @@ fn parse_expr_block() -> i64 {
     if get(G_TOK) == 59 { next_tok() }
   }
   expect_ch(125)
+  end_scope(cleanup)
   chk(has_val != 0)
   let cur_loc = get(F_LOC_CNT)
   let mut lk = saved_loc
@@ -3794,6 +4176,87 @@ fn parse_if_expr() -> i64 {
 }
 fn expect_kw_else() -> i64 { chk(is_kw(KW_ELSE) != 0) next_tok() return 0 }
 
+// A format prefix is recognized only when adjacent to the opening quote.
+// Literal text uses the normal lexer, including UTF-8 bytes and escapes.
+// Interpolation has no expression parser re-entry or user format strings.
+const G_FMT_FID: i64 = 156
+
+fn format_symbols(off: i64, len: i64) -> i64 {
+  chk(len <= 4096)
+  let ro = geth(H_RODATA)
+  let end = off + len
+  let mut pos = off
+  let mut count = 0
+  while pos < end {
+    let c = r6_get8(ro, pos)
+    pos = pos + 1
+    if c == 123 || c == 125 {
+      chk(pos < end)
+      if r6_get8(ro, pos) == c { pos = pos + 1 continue }
+      chk(c == 123 && count < 8 && is_alpha(r6_get8(ro, pos)) != 0)
+      let mut n = 0
+      while pos < end && is_alnum(r6_get8(ro, pos)) != 0 {
+        chk(n < 512)
+        put(SCR_BASE + n, r6_get8(ro, pos))
+        n = n + 1
+        pos = pos + 1
+      }
+      chk(pos < end && r6_get8(ro, pos) == 125)
+      pos = pos + 1
+      put(FMT_ARGS + count, intern_scr(n))
+      count = count + 1
+    }
+  }
+  return count
+}
+
+fn emit_format(template: i64, off: i64, len: i64) -> i64 {
+  let count = format_symbols(off, len)
+  let mut kinds = 0
+  let mut slot = 0
+  while slot < count {
+    let loc = loc_find(get(FMT_ARGS + slot))
+    chk(loc >= 0)
+    let b = LOC_BASE + loc * 8
+    let ty = get(b + 1)
+    chk(ty == TY_I32 || ty == TY_I64 || ty == TY_U64 || ty == TY_BOOL)
+    kinds = kinds | shl(ty, slot * 4)
+    put(FMT_ARGS + slot, get(b + 3))
+    slot = slot + 1
+  }
+  let width = if count > 4 { 8 } else { 4 }
+  let helper = if count > 4 { G_FMT8_FID } else { G_FMT_FID }
+  // Lazy registration avoids shifting function IDs in plain sources.
+  if get(helper) == 0 {
+    put(SCR_BASE, 114) put(SCR_BASE + 1, 54) put(SCR_BASE + 2, 95)
+    put(SCR_BASE + 3, 102) put(SCR_BASE + 4, 109) put(SCR_BASE + 5, 116) put(SCR_BASE + 6, 48 + width)
+    let name = intern_scr(7)
+    chk(find_fn(name) < 0)
+    let fid = fn_alloc(name)
+    put(FN_BASE + fid * 16 + 2, 1)
+    // Compiler-only ABI. Never expose the synthetic signature to source lookup.
+    put(FN_SYM_HASH_BASE + (name & 16383), get(FN_NEXT_BASE + fid))
+    put(helper, fid)
+  }
+  let fid = get(helper)
+  mark_ext_used(fid)
+  if get(F_MAX_CALL_ARGS) < width + 2 { put(F_MAX_CALL_ARGS, width + 2) }
+  let mask = emit_int_const(kinds, 0, TY_U64)
+  let zero = emit_int_const(0, 0, TY_U64)
+  ir_emit(IR_CALL_ARG, TY_HANDLE, -1, template, 0, 0)
+  ir_emit(IR_CALL_ARG, TY_U64, -1, mask, 1, 0)
+  let mut i = 0
+  while i < width {
+    let v = if i < count { get(FMT_ARGS + i) } else { zero }
+    ir_emit(IR_CALL_ARG, get(VR_TY_BASE + v), -1, v, i + 2, 0)
+    i = i + 1
+  }
+  let dst = vr_new(TY_HANDLE, 0)
+  ir_emit(IR_CALL, TY_HANDLE, dst, fid, width + 2, 0)
+  put(E_TY, TY_HANDLE) put(E_VR0, dst) put(E_LOC, -1)
+  return 0
+}
+
 fn parse_primary() -> i64 {
   let tok = get(G_TOK)
   if tok == TK_INT {
@@ -3814,7 +4277,15 @@ fn parse_primary() -> i64 {
     emit_flt_const(lo, hi, ty)
     return 0
   }
-  if tok == TK_STR {
+  let mut fmt = 0
+  if tok == TK_IDENT && src_at(get(G_POS)) == 34 {
+    let sb = SYM_BASE + get(G_TOK_VAL) * 4
+    if get(sb + 1) == 1 && r6_get8(geth(H_POOL), get(sb)) == 102 {
+      next_tok()
+      fmt = 1
+    }
+  }
+  if tok == TK_STR || fmt != 0 {
     let ro_off = get(G_TOK_LO)
     let slen = get(G_TOK_HI)
     next_tok()
@@ -3829,6 +4300,7 @@ fn parse_primary() -> i64 {
     ir_emit(IR_CALL_ARG, TY_U64, -1, lvr, 1, 0)
     let dst = vr_new(TY_HANDLE, 0)
     ir_emit(IR_CALL, TY_HANDLE, dst, sfid, 2, 0)
+    if fmt != 0 { return emit_format(dst, ro_off, slen) }
     put(E_TY, TY_HANDLE) put(E_VR0, dst) put(E_LOC, -1)
     return 0
   }
@@ -3839,7 +4311,7 @@ fn parse_primary() -> i64 {
   if tok == 124 || tok == OP_OROR { return parse_closure_literal() }
   if tok == 40 {
     next_tok()
-    parse_expr()
+    parse_local_value()
     expect_ch(41)
     return 0
   }
@@ -3860,7 +4332,9 @@ fn parse_primary() -> i64 {
       let trid = find_trait(sym)
       let msym = expect_ident()
       if trid >= 0 {
+        if get(G_TOK) == 46 { return parse_bound_method(trid, msym) }
         let ifid = find_trait_impl(trid, -1, msym)
+        if ifid < 0 && sym_eq_6(msym, 111, 98, 106, 101, 99, 116) != 0 { return parse_object(trid) }
         chk(ifid >= 0)
         return emit_call_by_fid(ifid, 0, 0, 0, -1)
       }
@@ -3914,6 +4388,7 @@ fn parse_primary() -> i64 {
       if clid >= 0 {
         let lb = LOC_BASE + clid * 8
         let lty = get(lb + 1)
+        chk(obj_trait(lty) < 0)
         if ty_is_fn(lty) != 0 {
           return emit_indirect_call(lty - TY_FN_BASE, get(lb + 3), 0, 0)
         }
@@ -3951,6 +4426,19 @@ fn parse_primary() -> i64 {
       put(E_TY, fty) put(E_VR0, d) put(E_LOC, -1)
       return 0
     }
+    // Lower only a checked projection. No owned Handle can reach an
+    // expression result, a cast, a free call, a tether or a return.
+    if get(LOC_BASE + lid * 8 + 7) != 0 {
+      let h = get(LOC_BASE + lid * 8 + 3)
+      if get(G_TOK) == 91 { return parse_byte_index(h, 0) }
+      expect_ch(46)
+      chk(sym_eq_3(expect_ident(), 108, 101, 110) != 0)
+      expect_ch(40) expect_ch(41)
+      let fid = owner_runtime(get(G_R6_LEN_FID), TY_HANDLE, TY_U64)
+      mark_ext_used(fid)
+      ir_emit(IR_CALL_ARG, TY_HANDLE, -1, h, 0, 0)
+      return emit_call_finish(0, fid, 1, TY_U64, -1)
+    }
     let lb = LOC_BASE + lid * 8
     let lty = get(lb + 1)
     if get(lb + 4) != 0 {
@@ -3968,16 +4456,58 @@ fn parse_primary() -> i64 {
   return 0
 }
 
+// Handle subscripts use byte offsets and the checked runtime entry points.
+// Delay IR_CALL_ARG until index and optional value calls have completed.
+fn parse_byte_index(h: i64, store: i64) -> i64 {
+  put(F_GUARD_ARITH, 1)
+  expect_ch(91)
+  parse_expr()
+  let ty = get(E_TY)
+  chk(ty == TY_I32 || ty == TY_I64 || ty == TY_U64)
+  let idx = coerce_vr(get(E_VR0), ty, TY_U64)
+  expect_ch(93)
+  let mut val = 0
+  let mut fid = get(G_R6_GET8_FID)
+  if store != 0 {
+    expect_ch(61)
+    parse_expr()
+    let vt = get(E_TY)
+    chk(vt == TY_I32 || vt == TY_I64 || vt == TY_U64)
+    val = coerce_vr(get(E_VR0), vt, TY_I64)
+    fid = get(G_R6_SET8_FID)
+  }
+  let fb = FN_BASE + fid * 16
+  chk(get(fb + 1) == 0 && get(fb + 2) != 0)
+  if get(fb + 7) != 0 || get(fb + 5) != 0 {
+    let p = FN_FPARAM_BASE + get(fb + 6)
+    chk(get(fb + 7) == 2 + store && get(fb + 5) == TY_I64)
+    chk(get(p) == TY_HANDLE && get(p + 1) == TY_U64)
+    let src = FN_SPARAM_BASE + get(fb + 8)
+    chk(get(fb + 9) == 2 + store && get(src) == TY_HANDLE && get(src + 1) == TY_U64)
+    if store != 0 { chk(get(p + 2) == TY_I64 && get(src + 2) == TY_I64) }
+  }
+  mark_ext_used(fid)
+  ir_emit(IR_CALL_ARG, TY_HANDLE, -1, h, 0, 0)
+  ir_emit(IR_CALL_ARG, TY_U64, -1, idx, 1, 0)
+  if store != 0 { ir_emit(IR_CALL_ARG, TY_I64, -1, val, 2, 0) }
+  return emit_call_finish(0, fid, 2 + store, TY_I64, -1)
+}
+
 fn parse_postfix() -> i64 {
   parse_primary()
-  while get(G_TOK) == 46 || get(G_TOK) == 63 {
-    if get(G_TOK) == 46 {
+  while get(G_TOK) == 46 || get(G_TOK) == 63 || get(G_TOK) == 91 {
+    if get(G_TOK) == 91 {
+      chk(get(E_TY) == TY_HANDLE)
+      parse_byte_index(get(E_VR0), 0)
+    } else if get(G_TOK) == 46 {
       next_tok()
       let msym = expect_ident()
       let rty = get(E_TY)
       let rvr = get(E_VR0)
       let rloc = get(E_LOC)
-      if get(G_TOK) == 40 {
+      if obj_trait(rty) >= 0 {
+        object_call(obj_trait(rty), msym, rloc)
+      } else if get(G_TOK) == 40 {
         let ifid = find_impl(rty, msym)
         chk(ifid >= 0)
         emit_call_by_fid(ifid, 1, rty, rvr, rloc)
@@ -3986,9 +4516,19 @@ fn parse_postfix() -> i64 {
         let sid = rty - TY_STRUCT_BASE
         let fi = find_struct_field(sid, msym)
         chk(fi >= 0)
-        put(E_TY, struct_field_ty(sid, fi))
-        put(E_VR0, get(LOC_BASE + (get(LOC_BASE + rloc * 8 + 5) + fi) * 8 + 3))
-        put(E_LOC, -1)
+        let ct = child_type(sid, fi)
+        let first = get(LOC_BASE + rloc * 8 + 5) + fi
+        if ct != 0 {
+          let tmp = loc_add_struct(0, ct - TY_STRUCT_BASE, 0)
+          copy_lanes(tmp + 1, first, ct - TY_STRUCT_BASE)
+          put(E_TY, ct)
+          put(E_LOC, tmp)
+          put(E_VR0, get(LOC_BASE + (tmp + 1) * 8 + 3))
+        } else {
+          put(E_TY, struct_field_ty(sid, fi))
+          put(E_VR0, get(LOC_BASE + first * 8 + 3))
+          put(E_LOC, -1)
+        }
       }
     } else {
       // Postfix '?' error propagation on enum/element
@@ -4249,6 +4789,13 @@ fn parse_logand() -> i64 {
 }
 
 fn parse_expr() -> i64 {
+  parse_local_value()
+  chk(obj_trait(get(E_TY)) < 0)
+  return 0
+}
+
+// Only local bindings, grouping and expression-block joins retain objects.
+fn parse_local_value() -> i64 {
   parse_logand()
   while get(G_TOK) == OP_OROR {
     let res = vr_new(TY_BOOL, 1)
@@ -4270,6 +4817,7 @@ fn parse_expr() -> i64 {
 }
 
 fn parse_block() -> i64 {
+  let cleanup = get(F_CLEAN_SP)
   let saved_loc = get(F_LOC_CNT)
   expect_ch(123)
   while get(G_TOK) != 125 {
@@ -4278,11 +4826,35 @@ fn parse_block() -> i64 {
     if get(G_TOK) == 59 { next_tok() }
   }
   expect_ch(125)
+  end_scope(cleanup)
   put(F_LOC_CNT, saved_loc)
   return 0
 }
 
+fn is_compound() -> i64 {
+  return get(G_TOK) >= OP_ADD_EQ && get(G_TOK) <= OP_MOD_EQ
+}
+
+fn parse_compound(ty: i64, dst: i64) -> i64 {
+  chk(ty == TY_I64 || ty == TY_I32 || ty == TY_U64)
+  put(F_GUARD_ARITH, 1)
+  let tok = get(G_TOK)
+  let op = if tok == OP_ADD_EQ { IR_ADD } else if tok == OP_SUB_EQ { IR_SUB } else if tok == OP_MUL_EQ { IR_MUL } else if tok == OP_DIV_EQ { IR_DIV } else { IR_MOD }
+  next_tok()
+  let old = vr_new(ty, 0)
+  ir_emit(IR_MOV, ty, old, dst, 0, 0)
+  parse_expr()
+  chk(get(E_TY) == ty)
+  let result = vr_new(ty, 0)
+  ir_emit(op, ty, result, old, get(E_VR0), 0)
+  ir_emit(IR_MOV, ty, dst, result, 0, 0)
+  return 0
+}
+
 fn parse_stmt() -> i64 {
+  let cleanup = cleanup_kind()
+  if cleanup == 1 { return parse_defer() }
+  if cleanup == 2 { return parse_using() }
   if is_kw(KW_LET) != 0 {
     next_tok()
     let mut is_mut = 0
@@ -4294,8 +4866,9 @@ fn parse_stmt() -> i64 {
       ann_ty = parse_type_expr()
     }
     expect_ch(61)
-    parse_expr()
+    parse_local_value()
     let et = get(E_TY)
+    if obj_trait(et) >= 0 { chk(is_mut == 0) }
     if ty_is_struct(et) != 0 {
       let sid = et - TY_STRUCT_BASE
       if ann_ty != 0 { chk(ann_ty == et) }
@@ -4347,25 +4920,70 @@ fn parse_stmt() -> i64 {
     }
     return 0
   }
-  if is_kw(KW_WHILE) != 0 {
+  if is_kw(KW_WHILE) != 0 || is_kw(KW_FOR) != 0 {
+    let ranged = is_kw(KW_FOR)
     next_tok()
+    let saved_loc = get(F_LOC_CNT)
+    let mut iv = -1
+    let mut limit = -1
+    let mut ty = 0
+    let mut inclusive = 0
+    if ranged != 0 {
+      put(F_GUARD_ARITH, 1)
+      let sym = expect_ident()
+      chk(sym_eq_2(expect_ident(), 105, 110) != 0) // contextual "in"
+      // Both bounds see the outer scope and are evaluated exactly once.
+      parse_expr()
+      ty = get(E_TY)
+      chk(ty == TY_I64 || ty == TY_I32 || ty == TY_U64)
+      iv = vr_new(ty, 1)
+      ir_emit(IR_MOV, ty, iv, get(E_VR0), 0, 0)
+      expect_ch(OP_RANGE)
+      if get(G_TOK) == 61 { inclusive = 1 next_tok() }
+      parse_expr()
+      chk(get(E_TY) == ty)
+      limit = vr_new(ty, 0)
+      ir_emit(IR_MOV, ty, limit, get(E_VR0), 0, 0)
+      // The induction home is mutable only to the compiler.
+      loc_add_scalar(sym, ty, 0, iv)
+    }
     let l_cond = lbl_new()
+    let l_step = if ranged != 0 { lbl_new() } else { l_cond }
     let l_end = lbl_new()
     let lp_id = get(F_LOOP_CNT)
     chk(lp_id < 256)
     put(F_LOOP_CNT, lp_id + 1)
     let sp = get(F_LOOP_SP)
+    put(CLEAN_LOOP_BASE + sp, get(F_CLEAN_SP))
     put(LOOP_STACK_BASE + sp, lp_id)
     put(F_LOOP_SP, sp + 1)
     put(BRK_STACK_BASE + sp, l_end)
-    put(CONT_STACK_BASE + sp, l_cond)
+    put(CONT_STACK_BASE + sp, l_step)
 
     let ir_beg = ir_emit(IR_LOOP_BEGIN, 0, -1, lp_id, 0, 0)
     put(LOOP_START_BASE + lp_id, ir_beg)
     emit_label_ir(l_cond)
-    parse_expr()
-    ir_emit(IR_BR_IF_NOT, get(E_TY), -1, get(E_VR0), l_end, 0)
+    if ranged != 0 {
+      let test = vr_new(TY_BOOL, 0)
+      ir_emit(if inclusive != 0 { IR_CMP_LE } else { IR_CMP_LT }, ty, test, iv, limit, 0)
+      ir_emit(IR_BR_IF_NOT, TY_BOOL, -1, test, l_end, 0)
+    } else {
+      parse_expr()
+      ir_emit(IR_BR_IF_NOT, get(E_TY), -1, get(E_VR0), l_end, 0)
+    }
     parse_block()
+    if ranged != 0 {
+      emit_label_ir(l_step)
+      if inclusive != 0 {
+        // Avoid forming MAX + 1, including on continue.
+        let last = vr_new(TY_BOOL, 0)
+        ir_emit(IR_CMP_EQ, ty, last, iv, limit, 0)
+        ir_emit(IR_BR_IF, TY_BOOL, -1, last, l_end, 0)
+      }
+      let one = emit_int_const(1, 0, ty)
+      ir_emit(IR_ADD, ty, iv, iv, one, 0)
+      put(F_LOC_CNT, saved_loc)
+    }
     ir_emit(IR_JMP, 0, -1, l_cond, 0, 0)
     emit_label_ir(l_end)
     let ir_end = ir_emit(IR_LOOP_END, 0, -1, lp_id, 0, 0)
@@ -4377,6 +4995,7 @@ fn parse_stmt() -> i64 {
     next_tok()
     let sp = get(F_LOOP_SP)
     chk(sp > 0)
+    emit_cleanup(get(CLEAN_LOOP_BASE + sp - 1))
     ir_emit(IR_JMP, 0, -1, get(BRK_STACK_BASE + sp - 1), 0, 0)
     return 0
   }
@@ -4384,6 +5003,7 @@ fn parse_stmt() -> i64 {
     next_tok()
     let sp = get(F_LOOP_SP)
     chk(sp > 0)
+    emit_cleanup(get(CLEAN_LOOP_BASE + sp - 1))
     ir_emit(IR_JMP, 0, -1, get(CONT_STACK_BASE + sp - 1), 0, 0)
     return 0
   }
@@ -4409,15 +5029,10 @@ fn parse_stmt() -> i64 {
     ir_emit(IR_CALL, TY_U64, nvr, lnf, 1, 0)
     loc_add_scalar(psym, TY_U64, 0, pvr)
     loc_add_scalar(nsym, TY_U64, 0, nvr)
-    let tsp = get(F_TETH_SP)
-    chk(tsp < 256)
-    put(TETH_STK_BASE + tsp, hvr)
-    put(F_TETH_SP, tsp + 1)
+    let mark = get(F_CLEAN_SP)
+    push_cleanup(get(G_TETH_EXIT_FID), hvr, TY_HANDLE)
     parse_block()
-    let tef = get(G_TETH_EXIT_FID) mark_ext_used(tef)
-    ir_emit(IR_CALL_ARG, TY_HANDLE, -1, hvr, 0, 0)
-    ir_emit(IR_CALL, TY_I64, vr_new(TY_I64, 0), tef, 1, 0)
-    put(F_TETH_SP, tsp)
+    end_scope(mark)
     put(F_LOC_CNT, saved_loc)
     return 0
   }
@@ -4427,8 +5042,7 @@ fn parse_stmt() -> i64 {
     let svc_id = find_svc(svc_sym)
     chk(svc_id >= 0)
     expect_ch(123) // '{'
-    let saved_sp = get(F_SVC_SP)
-    let mut pushed = 0
+    let saved_sp = get(F_CLEAN_SP)
     while get(G_TOK) != 125 {
       let msym = expect_ident()
       let mid = find_svcm(svc_id, msym)
@@ -4440,25 +5054,15 @@ fn parse_stmt() -> i64 {
       let mb = SVCM_BASE + mid * 8
       let slot_id = get(mb + 2)
       chk(get(FN_BASE + impl_fid * 16 + 7) == get(mb + 5)) // arity matches
-      let sp = get(F_SVC_SP)
-      chk(sp < 256)
-      put(SVC_STK_BASE + sp, slot_id)
-      put(F_SVC_SP, sp + 1)
+      push_cleanup(-1, slot_id, 0)
       put(F_HAS_CALL, 1)
       put(G_ANY_SVC, 1)
       ir_emit(IR_SVC_PUSH, 0, -1, slot_id, impl_fid, 0)
-      pushed = pushed + 1
       if get(G_TOK) == 44 || get(G_TOK) == 59 { next_tok() }
     }
     expect_ch(125)
     parse_block()
-    // LIFO restore on normal block exit
-    let mut k = pushed - 1
-    while k >= 0 {
-      ir_emit(IR_SVC_POP, 0, -1, get(SVC_STK_BASE + saved_sp + k), 0, 0)
-      k = k - 1
-    }
-    put(F_SVC_SP, saved_sp)
+    end_scope(saved_sp)
     return 0
   }
   if is_kw(KW_RETURN) != 0 {
@@ -4519,11 +5123,12 @@ fn parse_stmt() -> i64 {
     let sym = get(G_TOK_VAL)
     let saved_pos = get(G_POS)
     next_tok()
-    if get(G_TOK) == 61 {
+    if get(G_TOK) == 61 || is_compound() != 0 {
       let lid = loc_find(sym)
       chk(lid >= 0)
       let lb = LOC_BASE + lid * 8
       chk(get(lb + 2) != 0) // must be mut
+      if is_compound() != 0 { return parse_compound(get(lb + 1), get(lb + 3)) }
       next_tok()
       parse_expr()
       if get(lb + 4) != 0 {
@@ -4545,22 +5150,53 @@ fn parse_stmt() -> i64 {
       ir_emit(IR_MOV, dty, get(lb + 3), sv, 0, 0)
       return 0
     }
+    if get(G_TOK) == 91 {
+      let lid = loc_find(sym)
+      chk(lid >= 0 && get(LOC_BASE + lid * 8 + 1) == TY_HANDLE)
+      return parse_byte_index(get(LOC_BASE + lid * 8 + 3), 1)
+    }
     if get(G_TOK) == 46 {
       next_tok()
       let fsym = expect_ident()
-      if get(G_TOK) == 61 {
+      // Only consume names in lookahead. Calls and other expressions
+      // rewind below before emitting IR, including method chains.
+      let mut second = -1
+      let mut third = -1
+      if get(G_TOK) == 46 { next_tok() second = expect_ident() }
+      if get(G_TOK) == 46 { next_tok() third = expect_ident() }
+      if get(G_TOK) == 61 || is_compound() != 0 {
         let lid = loc_find(sym)
         chk(lid >= 0)
         let lb = LOC_BASE + lid * 8
         chk(get(lb + 2) != 0 && get(lb + 4) != 0)
-        let sid = get(lb + 1) - TY_STRUCT_BASE
-        let fi = find_struct_field(sid, fsym)
+        let mut sid = get(lb + 1) - TY_STRUCT_BASE
+        let mut fi = find_struct_field(sid, fsym)
         chk(fi >= 0)
+        let mut off = fi
+        while second >= 0 {
+          let sub = child_type(sid, fi)
+          chk(ty_is_struct(sub) != 0)
+          sid = sub - TY_STRUCT_BASE
+          fi = find_struct_field(sid, second)
+          chk(fi >= 0)
+          off = off + fi
+          second = third
+          third = -1
+        }
+        let ct = child_type(sid, fi)
+        let count = if ct == 0 { 1 } else { struct_field_cnt(ct - TY_STRUCT_BASE) }
+        chk(off + count <= get(lb + 6))
+        let first = get(lb + 5) + off
+        let fty = struct_field_ty(sid, fi)
+        let dvr = get(LOC_BASE + first * 8 + 3)
+        if is_compound() != 0 { chk(ct == 0) return parse_compound(fty, dvr) }
         next_tok()
         parse_expr()
-        let fty = struct_field_ty(sid, fi)
+        if ct != 0 {
+          chk(get(E_TY) == ct && get(E_LOC) >= 0)
+          return copy_lanes(first, get(E_LOC) + 1, ct - TY_STRUCT_BASE)
+        }
         let sv = coerce_vr(get(E_VR0), get(E_TY), fty)
-        let dvr = get(LOC_BASE + (get(lb + 5) + fi) * 8 + 3)
         ir_emit(IR_MOV, fty, dvr, sv, 0, 0)
         return 0
       }
@@ -5643,6 +6279,7 @@ fn run_regalloc() -> i64 {
     let a = get(base + 3)
     let b = get(base + 4)
     if op == IR_CALL || op == IR_CALL_IND || op == IR_WRITE_BYTE || op == IR_SVC_CALL || op == IR_SVC_PUSH || op == IR_SVC_POP {
+      chk(call_cnt < 4096)
       put(CALL_IR_BASE + call_cnt, i)
       call_cnt = call_cnt + 1
     }
@@ -7022,6 +7659,7 @@ fn parse_enum_decl(is_exp: i64) -> i64 {
     if get(G_TOK) == 40 {
       next_tok()
       vpty = parse_type_expr()
+      chk(nested_type(vpty) == 0)
       expect_ch(41)
       if first_pty == TY_VOID { first_pty = vpty }
       else if first_pty != vpty { all_same = 0 }
@@ -7045,6 +7683,7 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
   next_tok() // consume trait
   let tsym = expect_ident()
   expect_ch(123)
+  chk(find_trait(tsym) < 0)
   let tid = get(G_TRAIT_CNT)
   chk(tid < 128)
   put(G_TRAIT_CNT, tid + 1)
@@ -7058,8 +7697,10 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
     expect_ch(40)
     let pstart = get(G_TRAIT_PCNT)
     let mut pc = 0
+    let mut has_self = 0
     while get(G_TOK) != 41 {
       let pname = expect_ident()
+      if pc == 0 { has_self = sym_eq_4(pname, 115, 101, 108, 102) }
       let mut pty = -1
       if get(G_TOK) == 58 {
         next_tok()
@@ -7067,6 +7708,7 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
       } else {
         chk(sym_eq_4(pname, 115, 101, 108, 102) != 0)
       }
+      chk(pstart + pc < 512)
       put(TRAIT_PARAM_BASE + pstart + pc, pty)
       pc = pc + 1
       if get(G_TOK) == 44 { next_tok() }
@@ -7075,8 +7717,9 @@ fn parse_trait_decl(is_exp: i64) -> i64 {
     put(G_TRAIT_PCNT, pstart + pc)
     let mut rty = TY_VOID
     if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
+    chk(mst + nm < 1024)
     let mb = TRAITM_BASE + (mst + nm) * 8
-    put(mb, tid) put(mb + 1, msym) put(mb + 2, rty) put(mb + 3, pstart) put(mb + 4, pc)
+    put(mb, tid) put(mb + 1, msym) put(mb + 2, rty) put(mb + 3, pstart) put(mb + 4, pc) put(mb + 5, has_self)
     nm = nm + 1
     if get(G_TOK) == 44 || get(G_TOK) == 59 { next_tok() }
   }
@@ -7107,37 +7750,50 @@ fn parse_impl_body(first_sym: i64) -> i64 {
     next_tok()
     let msym = expect_ident()
     let mang = mangle_method_sym(target_ty, msym)
+    // Method symbols use the concrete type and method name. A second
+    // declaration would overwrite the implementation for existing callers.
+    chk(find_fn(mang) < 0)
     let fid = fn_alloc(mang)
     let lpar = find_src_lparen_before()
     put(FN_BODY_OFF_BASE + fid, lpar)
     put(FN_INST_BASE + fid * 8 + 7, target_ty)
     let fp_start = get(38)
     let mut fp_cnt = 0
+    let mut bound_ok = 1
     expect_ch(40)
     while get(G_TOK) != 41 {
       let pn = expect_ident()
       let mut pty = target_ty
       if get(G_TOK) == 58 { next_tok() pty = parse_type_expr() }
       else { chk(sym_eq_4(pn, 115, 101, 108, 102) != 0) }
+      chk(nested_type(pty) == 0)
+      // Record the source signature before flattening can erase it.
+      if fp_cnt == 0 {
+        if sym_eq_4(pn, 115, 101, 108, 102) == 0 || pty != target_ty { bound_ok = 0 }
+      } else if pty != TY_I64 { bound_ok = 0 }
       if ty_is_struct(pty) != 0 {
         let sid = pty - TY_STRUCT_BASE
         let nf = struct_field_cnt(sid)
         let mut fi = 0
         while fi < nf {
+          chk(fp_start + fp_cnt < 65536)
           put(FN_FPARAM_BASE + fp_start + fp_cnt, struct_field_ty(sid, fi))
           fp_cnt = fp_cnt + 1
           fi = fi + 1
         }
       } else {
+        chk(fp_start + fp_cnt < 65536)
         put(FN_FPARAM_BASE + fp_start + fp_cnt, pty)
         fp_cnt = fp_cnt + 1
       }
       if get(G_TOK) == 44 { next_tok() }
     }
     expect_ch(41)
+    put(FN_INST_BASE + fid * 8 + 1, bound_ok)
     put(38, fp_start + fp_cnt)
     let mut rty = TY_VOID
     if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
+    chk(nested_type(rty) == 0)
     let fb = FN_BASE + fid * 16
     put(fb + 1, 1) put(fb + 5, rty) put(fb + 6, fp_start) put(fb + 7, fp_cnt)
     let ic = get(G_IMPL_CNT)
@@ -7184,18 +7840,28 @@ fn parse_fn_decl(is_exp: i64) -> i64 {
     return 0
   }
   let fid = fn_alloc(fsym)
+  chk(get(FN_INST_BASE + fid * 8 + 7) == 0)
   let lpar = find_src_lparen_before()
   put(FN_BODY_OFF_BASE + fid, lpar)
   let fp_start = get(38)
   let mut fp_cnt = 0
+  let mut sp_cnt = 0
+  let sp_start = get(37)
   expect_ch(40)
   while get(G_TOK) != 41 {
     expect_ident() expect_ch(58)
     let pty = parse_type_expr()
+    chk(sp_start + sp_cnt < 65536)
+    put(FN_SPARAM_BASE + sp_start + sp_cnt, pty)
+    sp_cnt = sp_cnt + 1
+    chk(fp_start + fp_cnt < 65536)
     if ty_is_struct(pty) != 0 {
+      if is_exp != 0 { chk(nested_type(pty) == 0) }
+      put(NOMINAL_PARAM + fp_start + fp_cnt, pty)
       let sid = pty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
       let mut fi = 0
+      chk(fp_start + fp_cnt + nf <= 65536)
       while fi < nf { put(FN_FPARAM_BASE + fp_start + fp_cnt, struct_field_ty(sid, fi)) fp_cnt = fp_cnt + 1 fi = fi + 1 }
     } else { put(FN_FPARAM_BASE + fp_start + fp_cnt, pty) fp_cnt = fp_cnt + 1 }
     if get(G_TOK) == 44 { next_tok() }
@@ -7204,7 +7870,10 @@ fn parse_fn_decl(is_exp: i64) -> i64 {
   put(38, fp_start + fp_cnt)
   let mut rty = TY_VOID
   if get(G_TOK) == OP_ARROW { next_tok() rty = parse_type_expr() }
+  if is_exp != 0 { chk(nested_type(rty) == 0) }
   let fb = FN_BASE + fid * 16
+  put(37, sp_start + sp_cnt)
+  put(fb + 8, sp_start) put(fb + 9, sp_cnt)
   put(fb + 1, 1) put(fb + 5, rty) put(fb + 6, fp_start) put(fb + 7, fp_cnt)
   if is_exp != 0 {
     put(fb + 3, 1)
@@ -7232,6 +7901,7 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
     return 0
   }
   expect_ch(123)
+  chk(find_struct(sname) < 0)
   let sid = get(G_STRUCT_CNT)
   chk(sid < 128)
   put(G_STRUCT_CNT, sid + 1)
@@ -7242,10 +7912,40 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
     let fsym = expect_ident()
     expect_ch(58)
     let fty = parse_type_expr()
-    chk(ty_is_struct(fty) == 0) // flat scalar fields in Stage-6
-    put(SFIELD_BASE + (fstart + nf) * 4, fsym)
-    put(SFIELD_BASE + (fstart + nf) * 4 + 1, fty)
-    nf = nf + 1
+    chk(get(G_SFIELD_CNT) == fstart)
+    let mut prev = 0
+    while prev < nf {
+      chk(get(SFIELD_BASE + (fstart + prev) * 4) != fsym)
+      prev = prev + 1
+    }
+    let b = SFIELD_BASE + (fstart + nf) * 4
+    if ty_is_struct(fty) != 0 {
+      let child = fty - TY_STRUCT_BASE
+      chk(is_exp == 0 && child < sid)
+      chk(struct_to_enum(child) < 0 && struct_to_clos_sig(child) < 0)
+      let count = struct_field_cnt(child)
+      chk(count > 0 && nf + count <= 8 && fstart + nf + count <= 1024)
+      let mut j = 0
+      while j < count {
+        // The child can contain flat records. A nested grandchild
+        // would put the outer value beyond three declaration levels.
+        chk(nested_type(child_type(child, j)) == 0)
+        let leaf = struct_field_ty(child, j)
+        chk(leaf > 0 && leaf <= TY_HANDLE)
+        put(b + j * 4, -1)
+        put(b + j * 4 + 1, leaf)
+        put(b + j * 4 + 2, 0)
+        j = j + 1
+      }
+      put(b + 2, fty)
+      nf = nf + count
+    } else {
+      chk(fstart + nf < 1024)
+      put(b + 1, fty)
+      put(b + 2, 0)
+      nf = nf + 1
+    }
+    put(b, fsym)
     if get(G_TOK) == 44 || get(G_TOK) == 59 { next_tok() }
   }
   expect_ch(125)
@@ -7253,6 +7953,14 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
   put(STRUCT_BASE + sid * 4 + 1, fstart)
   put(STRUCT_BASE + sid * 4 + 2, nf)
   put(STRUCT_BASE + sid * 4 + 3, is_exp)
+  if nested_type(TY_STRUCT_BASE + sid) != 0 {
+    let mut k = 0
+    while k < nf {
+      let ty = struct_field_ty(sid, k)
+      chk(ty > 0 && ty <= TY_HANDLE)
+      k = k + 1
+    }
+  }
   put(G_SFIELD_CNT, fstart + nf)
   return 0
 }
@@ -7310,6 +8018,8 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
     let _pname = expect_ident()
     expect_ch(58)
     let pty = parse_type_expr()
+    chk(sp_start + sp_cnt < 65536)
+    chk(nested_type(pty) == 0)
     put(FN_SPARAM_BASE + sp_start + sp_cnt, pty)
     sp_cnt = sp_cnt + 1
     if ty_is_struct(pty) != 0 {
@@ -7338,6 +8048,7 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
     next_tok()
     rty = parse_type_expr()
   }
+  chk(nested_type(rty) == 0)
   put(fb + 5, rty)
   put(fb + 6, fp_start)
   put(fb + 7, fp_cnt)
@@ -7400,7 +8111,7 @@ fn compile_fn_body(fid: i64) -> i64 {
   if kind == 2 {
     // Compiled closure body: hidden __env: i64 param right after optional sret
     let cid = get(ib + 1)
-    let cb = CLOS_CAP_BASE + cid * 16
+    let cb = CLOS_CAP_BASE + cid * 20
     let env_vr = vr_new(TY_I64, 0)
     put(PAR_VR_BASE + p_idx, env_vr)
     put(PAR_TY_BASE + p_idx, TY_I64)
@@ -7444,14 +8155,14 @@ fn compile_fn_body(fid: i64) -> i64 {
     let ncaps = get(cb + 2)
     let env_kind = get(cb + 3)
     if env_kind == 1 {
-      let cty = get(cb + 10)
+      let cty = get(cb + 12)
       loc_add_scalar(get(cb + 4), cty, 0, coerce_vr(env_vr, TY_I64, cty))
     } else if env_kind == 2 {
       let env_h = coerce_vr(env_vr, TY_I64, TY_HANDLE)
       let mut ck = 0
       while ck < ncaps {
         let csym = get(cb + 4 + ck)
-        let cty = get(cb + 10 + ck)
+        let cty = get(cb + 12 + ck)
         emit_int_const(ck, 0, TY_U64)
         let iv = get(E_VR0)
         ir_emit(IR_CALL_ARG, TY_HANDLE, -1, env_h, 0, 0)
@@ -7551,8 +8262,11 @@ fn compile_fn_body(fid: i64) -> i64 {
   opt_lower_block_params(bpc)
   opt_copy_prop_and_fold()
   opt_local_cse()
-  opt_escape_to_region()
-  opt_refinement()
+  // Explicit frees and region marks must keep their source lifetime.
+  if get(F_HAS_DEFER) == 0 { opt_escape_to_region() }
+  // Linear range facts can become stale across loop backedges or mutable
+  // updates. Keep arithmetic and bounds checks until a CFG proof is available.
+  if get(F_GUARD_ARITH) == 0 { opt_refinement() }
   opt_dce()
   opt_coalesce_dst()
   if get(G_TARGET) == 2 || get(G_TARGET) == 3 {
@@ -7846,6 +8560,7 @@ fn run_regalloc_arm64() -> i64 {
     let a = get(base + 3)
     let b = get(base + 4)
     if op == IR_CALL || op == IR_CALL_IND || op == IR_WRITE_BYTE || op == IR_SVC_CALL || op == IR_SVC_PUSH || op == IR_SVC_POP {
+      chk(call_cnt < 4096)
       put(CALL_IR_BASE + call_cnt, i)
       call_cnt = call_cnt + 1
     }
@@ -9190,7 +9905,7 @@ fn parse_service_decl(is_exp: i64) -> i64 {
       expect_ident()
       expect_ch(58)
       let pty = parse_type_sym(expect_ident())
-      chk(pstart + pcnt < 2048)
+      chk(nested_type(pty) == 0 && pstart + pcnt < 2048)
       put(SVCM_PARAM_BASE + pstart + pcnt, pty)
       pcnt = pcnt + 1
       if get(G_TOK) == 44 { next_tok() }
@@ -9202,7 +9917,7 @@ fn parse_service_decl(is_exp: i64) -> i64 {
       next_tok()
       rty = parse_type_sym(expect_ident())
     }
-    chk(mst + nm < 256)
+    chk(nested_type(rty) == 0 && mst + nm < 256)
     let slot_id = alloc_svc_slot(svc_sym, msym)
     let mb = SVCM_BASE + (mst + nm) * 8
     put(mb, svc_id) put(mb + 1, msym) put(mb + 2, slot_id)
