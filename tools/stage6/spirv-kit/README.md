@@ -108,3 +108,10 @@ pins a 112-byte input stride and the verifier checks the complete
 input after dispatch. The second six-word view starts at byte 48.
 The BigInt reference checks each product and each running sum before
 advancing, including cases where a later term cancels an overflow.
+
+Run `node "$kit/prepare.js" "$RC" --window` and rebuild verify.c
+against that score.h to check the runtime signal reduction. This
+14-word entry has 257 reference rows and a sentinel. Range faults
+must precede arithmetic, and cancellation after an overflowing prefix
+must still give status 3. The 650 additional legal triples exercised
+during preparation run under V8.
