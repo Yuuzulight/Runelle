@@ -36,9 +36,23 @@ hook('    if is_kw(KW_PROGRAM) != 0 {', '''    if checked_tasks!=0 && token_kind
       parse_fn_decl(0,0)
     } else if is_kw(KW_PROGRAM) != 0 {''')
 
+review = (here/'pass.runelle').read_text()
+if sys.argv[3:] == ['--socket']:
+    # Specialize the closed grammar at compiler build time. No client rewrite.
+    hook('0x3176742d2d', '0x3276742d2d')
+    review = (review[:review.index('fn tv_commit(')]
+              + review[review.index('fn tv_proof('):review.index('fn tv_check(')]
+              + (here/'socket.runelle').read_text())
+    review = review.replace('checked-task-v1:', 'checked-task-socket-v2:')
+    review = review.replace('chk(name!=tv_id("tok")', 'chk(name!=tv_id("owner") && name!=tv_id("idx") && name!=tv_id("tok")')
+    review = review.replace('let timer = tv_is("task_sleep")', 'let timer = tv_is("task_wait_owned_v2")')
+    review = review.replace('if timer!=0 { expect_ch(44) tv_num(60000) }',
+                            'if timer!=0 { expect_ch(44) chk(tv_num(3)>0) }')
+elif sys.argv[3:]:
+    raise ValueError('profile')
 work = Path(sys.argv[2]).resolve()
 work.mkdir()
-(work/'compiler.runelle').write_text(text + (here/'pass.runelle').read_text())
+(work/'compiler.runelle').write_text(text + review)
 cc = Path(sys.argv[1]).resolve(strict=True)
 
 

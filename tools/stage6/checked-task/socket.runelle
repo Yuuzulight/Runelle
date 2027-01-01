@@ -1,0 +1,39 @@
+// Exactly one fresh, immutable owner. Both outgoing edges consume caller
+// authority. The private linker adapter calls drop on the negative edge.
+fn tv_drain(code:i64)->i64 {
+  expect_ch(123) tv_unary("loop_run","scope") tv_unary("cancel_free","tok")
+  tv_kw(KW_RETURN) chk(tv_num(code)==code) expect_ch(125)
+  return 0
+}
+fn tv_check()->i64 {
+  chk(get(G_SLEN)<=32768 && get(G_IMP_RMI_CNT)==2 && current_target()==0)
+  put(G_POS,0) next_tok()
+  tv_kw(KW_PROGRAM) tv_kw(KW_IMPORT) tv_name("s6_reactor")
+  tv_kw(KW_IMPORT) tv_name("s6_owned_socket_v2")
+  tv_offset() tv_name("task_step")
+  let step = tv_role(0)
+  tv_offset() tv_name("task_cleanup")
+  let clean = tv_role(1)
+  chk(step!=clean)
+  tv_kw(KW_FN) tv_name("main") expect_ch(40) tv_signature()
+  tv_bind("tok") tv_name("cancel_new") expect_ch(40) expect_ch(41)
+  tv_bind("scope") tv_name("loop_new") expect_ch(40) tv_name("tok") expect_ch(44)
+  chk(tv_num(60000)>0) expect_ch(44) chk(tv_num(1)==1) expect_ch(41)
+  tv_kw(KW_IF) tv_unary("u64","scope") expect_ch(OP_EQEQ) tv_num(0)
+  expect_ch(123) tv_unary("cancel_free","tok") tv_kw(KW_RETURN) chk(tv_num(91)==91) expect_ch(125)
+  if tv_is("cancel")!=0 { tv_unary("cancel","tok") }
+  tv_bind("owner") tv_offset() tv_name("open_udp_local_v2") expect_ch(40) expect_ch(41)
+  tv_kw(KW_IF) tv_unary("u64","owner") expect_ch(OP_EQEQ) tv_num(0) tv_drain(92)
+  tv_bind("idx") tv_offset() tv_name("loop_add_socket_v2") expect_ch(40)
+  tv_name("scope") expect_ch(44) chk(expect_ident()==step) expect_ch(44)
+  chk(expect_ident()==clean) expect_ch(44) tv_signed() expect_ch(44)
+  tv_name("owner") expect_ch(44) chk(tv_num(60000)>0) expect_ch(41)
+  tv_kw(KW_IF) tv_name("idx") expect_ch(60) tv_num(0) tv_drain(90)
+  if tv_is("cancel")!=0 { tv_unary("cancel","tok") }
+  tv_bind("status") tv_unary("loop_run","scope")
+  tv_unary("cancel_free","tok") tv_kw(KW_RETURN) tv_name("status") expect_ch(125)
+  chk(token_kind()==TK_EOF)
+  r6_write_byte(255) r6_write_byte(255)
+  tv_proof(step) tv_proof(clean)
+  return 0
+}
