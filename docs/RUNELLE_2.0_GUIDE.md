@@ -551,6 +551,11 @@ node tools/ci/package-stage6-release.js --verify /tmp/r2-dist
 
 ## 11. Showcase Programs & Native Benchmarks (vs C `-O2` & Node.js)
 
+Try the [standalone oscilloscope](../examples/stage6/scope/README.md) to
+build a native PNG and WAV exporter from separately compiled Stage-6
+modules. Its optional Linux SDL2 monitor exercises a hidden window,
+synthetic events and queued audio with dummy drivers.
+
 ### Six Runnable Showcase Programs (`examples/stage6/`)
 
 Every showcase compiles across all 4 OS targets, runs natively with deterministic stdout, links strictly against `libc.so.6` with `GNU_STACK RW`, and asserts `r6_vheap_live_handles() == 0`:
