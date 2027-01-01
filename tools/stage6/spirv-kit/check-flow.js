@@ -43,3 +43,14 @@ for (const stmt of [
   'while a > b { return b }','if a > b && t < a { t = b }'
 ]) compile(source(stmt),false);
 console.log('Vulkan 1.0 validation passed for the pinned loop and sixteen flow cases. Six unsupported shapes refused.');
+for (const op of ['+','-','*','&','|','^']) {
+  const leaf='fn pair(x:i64,y:i64)->i64 { return x '+op+' y } ';
+  const body=source('while t < 2 { t=pair(t,ptr_get64(0u64,t,2)) if t < 0 { break } }');
+  compile(leaf+body,true);
+  compile(body+leaf,false);
+}
+for (const n of [1,16,17]) {
+  const args=Array.from({length:n},(_,i)=>'x'+i+':i64').join(',');
+  compile('export fn at('+args+')->i64 { return ptr_get64(0u64,x0,'+n+') }',n<=16);
+}
+console.log('Validated six row helper loops and row arity limits. Forward calls refused.');

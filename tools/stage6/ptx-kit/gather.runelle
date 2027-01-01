@@ -1,0 +1,5 @@
+fn combine(a:i64,b:i64)->i64 { return a + b }
+export fn gather(x:i64,y:i64,index:i64,count:i64)->i64 {
+  let v = ptr_get64(0u64,index,count)
+  if index == 1 { return combine(y,y) } else { return combine(v,y) }
+}
