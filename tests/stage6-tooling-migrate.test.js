@@ -74,7 +74,10 @@ function decodeSemanticTokens(text, data, legend) {
 }
 
 function createStdioClient(t) {
-  const proc = spawn(process.execPath, [LSP_BIN], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const native = process.env.RUNELLE2_LSP_BIN;
+  const proc = spawn(native || process.execPath, native ? ['--stdio'] : [LSP_BIN], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
   if (t && typeof t.after === 'function') {
     t.after(() => {
       if (proc.exitCode === null) proc.kill();

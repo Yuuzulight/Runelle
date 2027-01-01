@@ -1,0 +1,169 @@
+# Native Stage-6 developer tools
+
+## Target-linked developer kits
+
+Authenticate the candidate archive before unpacking it into a new directory.
+The target installer expects an executable `bin/rc6` (Windows `bin/rc6.exe`)
+in the matching Stage-6 bundle. A cross-emitted object alone cannot run
+this installation. Release engineering must link that object on the target
+and package the resulting compiler first. The installer checks host and file
+inventory, including content hashes, before invoking the compiler.
+
+From the bundle root, with Python 3.10+, C11, C++17 and the host linker on
+PATH, install to a **new** directory outside the kit under a private parent.
+
+```sh
+python -I tools/stage6/install-native.py "../developer tools"
+```
+
+Host selection covers Linux x64 and ARM64, Apple Silicon with Command Line
+Tools, and Windows x64 in an x64 MSVC developer prompt with the Windows SDK.
+Only Linux x64 has local execution evidence. Keep the trusted
+`bin/runelle2.target` file with its tools. Windows tools use binary stdout
+for source bytes. Project builds keep the original application runtime.
+Use ASCII paths on Windows while the runtime uses CreateProcessA. The
+installer needs no network, JS engine or compiler sources. A completed
+binary image needs neither Python nor a C++ compiler for normal use.
+Keep the system C++ libraries and the host linker toolchain.
+
+For kits incorporating the #385 stream runtime, pass `--with-cores` to
+also build two experimental read-only Runelle programs. The graph planner
+compares explicit RMI and source snapshots. The migration preview processes
+one file up to 16 MiB. Neither replaces the full C++ command.
+
+```sh
+runelle2-graph-core --module math old.rmi new.rmi --sources old.runelle new.runelle
+runelle2-migrate-core --check legacy.runelle
+runelle2-migrate-core legacy.runelle
+```
+
+## Linux x64 shell installation
+
+Start with a trusted, verified Stage-6 Linux x64 bundle containing an executable
+`bin/rc6`, runtime C source, standard library and this directory. From the
+bundle root, choose a **new** prefix under a private, writable directory.
+
+```sh
+sha256sum -c SHA256SUMS
+sh tools/stage6/install-native.sh "$HOME/.local/runelle2"
+cd "$HOME/.local/runelle2"
+sha256sum -c SHA256SUMS
+export PATH="$PWD/bin:$PATH"
+runelle2 --version
+```
+
+From a source checkout, set `RUNELLE_RC6` to the absolute path of a trusted,
+bootstrapped Linux x64 Stage-6 executable for the installation command.
+Clear the override afterwards to use the installed sibling. The installer
+uses POSIX sh, GNU coreutils, a C11 compiler, C++17 with filesystem support
+and a native linker. Set `CC` and `CXX` to individual program paths if needed.
+Source bootstrap and packaging are separate maintainer operations.
+
+The installer builds under a private temporary directory on the destination
+filesystem and refuses to overwrite an existing prefix. The completed prefix
+can move as one directory. Put its real bin directory on a trusted PATH,
+or use absolute paths. Do not move individual binaries or use a directory
+of external symlinks. Use trusted sources and caches. Building, running and
+testing projects invokes a local toolchain and may execute project code.
+
+## Try the installed commands
+
+From a fresh scratch directory, run these commands in order.
+
+```sh
+runelle2 pkg init demo demo
+runelle2 check demo/src/main.runelle
+runelle2 fmt demo/src/main.runelle
+runelle2 run demo/src/main.runelle
+runelle2 test demo/src/main.runelle
+runelle2 eval -e '2 * (3 + 18)'
+runelle2 build demo/src/main.runelle -o demo.o
+runelle2 inspect demo.o
+runelle2 doc "$HOME/.local/runelle2/stdlib/stage6/math.runelle"
+runelle2 migrate --dry-run demo/src
+runelle2 build-graph --module app=demo/src/main.runelle --entry app -o demo-bin --json
+```
+
+The last command uses a content-hashed cache. Repeat it to inspect skipped
+work. See [the build graph guide](native/GRAPH.md) for manifests, cache
+validation and explicit Stage-4 compatibility requirements. The native
+migration command writes only with `--write`. Review its notes, back up files
+and exclude concurrent writers before changing a source directory.
+Replacement is atomic per file on POSIX. A directory is not a transaction.
+
+## Interfaces
+
+The seven original Runelle programs are `runelle2`, `runelle2-pkg`,
+`runelle2-fmt`, `runelle2-test`, `runelle2-doc`, `runelle2-inspect` and
+`runelle2-eval`. The evaluator links the compiled lex and expr modules.
+The graph, migration and language server executables use C++17 and the
+system C++ runtime. None of the installed commands loads Node or requires
+a JavaScript package install. Linking applications still requires `cc` or MSVC `link.exe`.
+Use `runelle2-graph`, `runelle2-migrate` or `runelle2-lsp` directly if preferred.
+
+The native CLI formatter keeps its four-space layout and LF convention,
+preserves multiline string bytes and writes only to stdout. Use `--check`
+for a status or `--to-spell` and `--to-std` for translation. Formatting checks
+lexical structure. Use `runelle2 check` for compiler diagnostics.
+
+Point a stdio editor client at the absolute path of `runelle2-lsp`. It uses
+Content-Length framing, full document synchronization, UTF-16 positions,
+and open buffers. Use the server's advertised capabilities. Stage-6
+document formatting follows the editor's two-space layout. The private
+workspace index follows direct import/access edges between uniquely named
+open module/domain buffers. Exported functions, structs, enums and services
+support navigation. Effect diagnostics follow resolved calls transitively
+across open buffers. Open imported modules in the client for resolution.
+Unopened imports can produce MissingModule diagnostics. Clients supporting versioned
+document changes can request rename edits for unambiguous local variables
+and parameters. No cross-file rename or dynamic dispatch inference is provided. The server does not read
+project files, run a compiler or apply edits. It limits JSON messages
+to 1 MiB, open documents to 64 and combined source to 4 MiB. Legacy
+workspace and module resolution remain available through the JS server.
+
+## Local verification from a checkout
+
+```sh
+python3 -I tests/native-install.py /absolute/path/to/verified-bundle
+RUNELLE2_LSP_BIN="$HOME/.local/runelle2/bin/runelle2-lsp" node --test tests/stage6-tooling-migrate.test.js
+python3 tests/native-migrate.py "$HOME/.local/runelle2/bin/runelle2-migrate" --parity
+```
+
+The first test uses a private PATH with an explicit native tool list,
+builds twice, compares checksums, relocates the installation and runs
+the protocol, migration and graph fixtures. The two reference comparisons
+use Node as a test dependency. The LSP catalog is committed for offline
+compilation. Only maintainers changing the hosted language metadata need
+to regenerate it using `native/generate-lsp-catalog.cjs` in the source repo.
+
+
+## Candidate verification
+
+In the source checkout corresponding to the verified linked kit, run the
+consumer gate on each actual target. Use a new output path. Omit
+`--with-cores` on the original #381 runtime.
+
+```sh
+python -I tests/native-target.py /path/to/linked-kit --with-cores --archive tools.tar.gz
+```
+
+This builds twice with a restricted PATH, compares SHA-256 inventories and
+normalized tarballs, deletes both temporary installations and exercises a
+fresh extraction in a path containing spaces. The optional archive is
+written only after success. Its root contains bin, stdlib and SHA256SUMS.
+Keep the printed kit manifest digest and tool archive digest together.
+The archive is a local test candidate. It has no signature or publication
+step. This check exercises native commands with Node absent from PATH.
+It does not certify removal of Node from the entire host.
+
+On Debian x64 with a local Docker daemon and GCC, test the resulting
+archive in a minimal image containing neither Python nor Node. Supply
+the SHA-256 printed by the consumer gate for the trusted archive.
+
+```sh
+python3 -I tests/native-container.py tools.tar.gz "$EXPECTED_SHA256"
+```
+
+This optional smoke test imports only the tools, a shell, host link tools
+and runtime libraries. It runs as an unprivileged user with no network
+or host mounts and removes the temporary image. It never pulls images.
