@@ -16,6 +16,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <aclapi.h>
+#include <sddl.h>
 #include <openssl/rand.h>
 #else
 #include <sys/file.h>

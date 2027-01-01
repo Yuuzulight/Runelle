@@ -61,6 +61,16 @@ async function main() {
   let active;
   try {
     for(const [name,file] of service.keys) fs.writeFileSync(path.join(keys,name+'.pem'),fs.readFileSync(file));
+    await ps(`
+      $id=[Security.Principal.WindowsIdentity]::GetCurrent().User
+      $acl=[Security.AccessControl.FileSecurity]::new()
+      $acl.SetOwner($id)
+      $acl.SetAccessRuleProtection($true,$false)
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl','Allow'))
+      foreach ($file in [IO.Directory]::GetFiles($env:DEST)) {
+        [IO.File]::SetAccessControl($file,$acl)
+      }
+    `,{DEST:keys});
     await refuse(invoke('graph-update',{SSL_CERT_FILE:path.resolve('missing')}),/download rejected/);
     assert.equal(service.requests.length,0);
     const first=await update();

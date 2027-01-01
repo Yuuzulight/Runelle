@@ -89,7 +89,13 @@ fs::path publish_generation(const fs::path& base,const string& state,const Pins&
         create_dir(object/"src");
         for(const auto& [path,data]:files) {
             auto file=object/"src"/path;
-            fs::create_directories(file.parent_path());
+            auto folder=object/"src";
+            for(const auto& component:fs::path(path).parent_path()) {
+                folder/=component;
+                if(!CreateDirectoryW(folder.c_str(),attributes(true)))
+                    check(GetLastError()==ERROR_ALREADY_EXISTS,"cannot create source folder");
+                private_dir(folder);
+            }
             save(file,data);
         }
         check(contents_match(object,files),"staged source changed");
@@ -157,9 +163,9 @@ void graph(const string& name,const string& range,const fs::path& root,const fs:
     check_root(root);
     check_root(dir);
     win_handle guard(CreateFileW((root/".registry-guard").c_str(),GENERIC_READ|GENERIC_WRITE,
-                     0,nullptr,locked?OPEN_EXISTING:OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+                     0,attributes(false),locked?OPEN_EXISTING:OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
     inspect(guard.h,false);
-    if (!locked && !CreateDirectoryW(base.c_str(),nullptr))
+    if (!locked && !CreateDirectoryW(base.c_str(),attributes(true)))
         check(GetLastError()==ERROR_ALREADY_EXISTS,"cannot create graph");
     private_dir(base);
     string envelope;
