@@ -4,7 +4,7 @@
 // Cross-OS verification runner for Runelle Stage-6b Full Foundation:
 //   - runtime-stage6-vheap.c       (portable C11 across Linux x64/ARM64, macOS ARM64, Win64 MSVC)
 //   - runellec6-ssa.runelle        (Stage-6a/b compiler, < 200 KiB)
-//   - runellec6-selfhost.runelle   (pure Stage-6b 3-stage self-hosted rc6_2.o === rc6_3.o, < 256 KiB)
+//   - runellec6-selfhost.runelle   (pure Stage-6c 3-stage self-hosted rc6_2.o === rc6_3.o, < 384 KiB)
 //
 // Emits and natively executes 3 workloads across all 4 targets:
 //   - s6_smoke: i32/i64/u64/f32/f64 (incl. unary -x), const/rune, SROA Vec2,
@@ -36,10 +36,10 @@ const RC6_SSA_SRC = path.join(STAGE6_DIR, 'runellec6-ssa.runelle');
 const RC6_SH_SRC = path.join(STAGE6_DIR, 'runellec6-selfhost.runelle');
 
 const RC6_SSA_MAX_BYTES = 204800; // < 200 KiB
-const RC6_SH_MAX_BYTES = 262144;  // < 256 KiB
+const RC6_SH_MAX_BYTES = 393216;  // < 384 KiB
 
 const VALID_TARGETS = ['linux-x64', 'win64-coff', 'arm64-elf', 'arm64-macho'];
-const WORKLOADS = ['s6_smoke', 's6_trap2', 's6_trap3'];
+const WORKLOADS = ['s6_smoke', 's6c_lang', 's6_trap2', 's6_trap3'];
 
 const sha256 = buf => createHash('sha256').update(buf).digest('hex');
 
@@ -239,8 +239,136 @@ fn main() -> i64 {
 }
 `;
 
+const S6C_LANG_SRC = `program
+enum Res { Ok(i64), Err(i64) }
+struct Vec4 { x: f64, y: f64, z: f64, w: f64 }
+struct Box<T> { val: T }
+struct Alpha { v: i64 }
+struct Beta { w: i64 }
+
+trait Metric {
+  fn score(self) -> i64
+}
+impl Metric for Alpha {
+  fn score(self) -> i64 { return self.v + 10i64 }
+}
+grant Metric for Beta {
+  fn score(self) -> i64 { return self.w * 10i64 }
+}
+
+fn id<T>(x: T) -> T { return x }
+fn measure<T: Metric>(x: T) -> i64 { return x.score() }
+fn div_res(a: i64, b: i64) -> Res {
+  if b == 0i64 { return Res::Err(7i64) }
+  return Res::Ok(a / b)
+}
+fn run_q(a: i64, b: i64) -> Res {
+  let q: i64 = div_res(a, b)?
+  return Res::Ok(q * 2i64)
+}
+fn add1(x: i64) -> i64 { return x + 1i64 }
+fn apply_fp(f: fn(i64) -> i64, x: i64) -> i64 { return f(x) }
+fn make_affine(m: i64, b: i64) -> Fn(i64) -> i64 {
+  return |x: i64| -> i64 { x * m + b }
+}
+fn make_vec4(s: f64) -> Vec4 {
+  return Vec4 { x: s, y: s + 1.0, z: s + 2.0, w: s + 3.0 }
+}
+fn escaped_sum() -> i64 {
+  let buf: Handle = r6_alloc(64u64)
+  let mut i: i64 = 0i64
+  while i < 8i64 {
+    r6_set64(buf, u64(i), i * 2i64)
+    i = i + 1i64
+  }
+  let mut acc: i64 = 0i64
+  let mut j: i64 = 0i64
+  while j < 8i64 {
+    acc = acc + r6_get64(buf, u64(j))
+    j = j + 1i64
+  }
+  r6_free(buf)
+  return acc
+}
+
+extern fn r6_str_concat(a: str, b: str) -> String
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_print_i64(v: i64) -> i64
+extern fn r6_print_u64(v: u64) -> i64
+extern fn r6_f64_to_bits(v: f64) -> u64
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_vheap_alloc_count() -> u64
+extern fn r6_vheap_live_handles() -> u64
+
+fn main() -> i64 {
+  let okv: i64 = match run_q(18i64, 3i64) { Res::Ok(v) => v, Res::Err(e) => -e }
+  let errv: i64 = match run_q(18i64, 0i64) { Res::Ok(v) => v, Res::Err(e) => -e }
+  r6_print_i64(okv)
+  r6_print_i64(errv)
+
+  let s1: str = "Run"
+  let s2: String = "6c"
+  let s3: str = r6_str_concat(s1, s2)
+  r6_print_str(s3)
+  r6_free(s1)
+  r6_free(s2)
+  r6_free(s3)
+
+  let h: Handle = r6_alloc(16u64)
+  tether h as p, n {
+    ptr_set64(p, 0u64, n / 8u64, 55i64)
+    r6_print_i64(ptr_get64(p, 0u64, n / 8u64))
+  }
+  r6_free(h)
+
+  let bx: Box<i64> = Box<i64> { val: id(11i64) }
+  r6_print_i64(bx.val)
+  r6_print_i64(measure(Alpha { v: 5i64 }))
+  r6_print_i64(measure(Beta { w: 4i64 }))
+
+  r6_print_i64(apply_fp(add1, 41i64))
+  let aff: Fn(i64) -> i64 = make_affine(3i64, 4i64)
+  r6_print_i64(aff(10i64))
+
+  let v: Vec4 = make_vec4(2.0)
+  r6_print_u64(r6_f64_to_bits(v.x + v.y + v.z + v.w))
+
+  let b0: u64 = r6_vheap_alloc_count()
+  r6_print_i64(escaped_sum())
+  let b1: u64 = r6_vheap_alloc_count()
+  r6_print_u64(b1 - b0)
+  r6_print_u64(r6_vheap_live_handles())
+  return 0i64
+}
+`;
+
+const EXPECTED_S6C_STDOUT_LINES = [
+  '12',
+  '-7',
+  'Run6c',
+  '55',
+  '11',
+  '15',
+  '40',
+  '42',
+  '34',
+  f64ToBits(14.0),
+  '56',
+  '0',
+  '1', // aff (make_affine) holds 1 live 2-capture closure env handle
+];
+
+const EXPECTED_STDOUT_BY_WORKLOAD = {
+  s6_smoke: EXPECTED_STDOUT_LINES,
+  s6c_lang: EXPECTED_S6C_STDOUT_LINES,
+};
+
 const WORKLOAD_SOURCES = {
   s6_smoke: S6_SMOKE_SRC,
+  s6c_lang: S6C_LANG_SRC,
   s6_trap2: S6_TRAP2_SRC,
   s6_trap3: S6_TRAP3_SRC,
 };
@@ -456,7 +584,8 @@ function emitTargets(targets, tmp, outDir) {
     rc6SelfhostBytes: rc6Bytes,
     rc6FixedPointSha256,
     expectedStdoutLines: EXPECTED_STDOUT_LINES,
-    expectedExitCodes: { s6_smoke: 0, s6_trap2: 2, s6_trap3: 3 },
+    expectedStdoutByWorkload: EXPECTED_STDOUT_BY_WORKLOAD,
+    expectedExitCodes: { s6_smoke: 0, s6c_lang: 0, s6_trap2: 2, s6_trap3: 3 },
     targets: {},
   };
   if (outDir) {
@@ -492,6 +621,11 @@ function emitTargets(targets, tmp, outDir) {
     const mText = extractTextSection('arm64-macho', emitted['arm64-macho'].s6_smoke.objBuf);
     assert.ok(eText.equals(mText), `arm64-elf vs arm64-macho s6_smoke .text mismatch (${eText.length}B vs ${mText.length}B)`);
     manifest.arm64SharedSmokeTextBytes = eText.length;
+
+    const eTextC = extractTextSection('arm64-elf', emitted['arm64-elf'].s6c_lang.objBuf);
+    const mTextC = extractTextSection('arm64-macho', emitted['arm64-macho'].s6c_lang.objBuf);
+    assert.ok(eTextC.equals(mTextC), `arm64-elf vs arm64-macho s6c_lang .text mismatch (${eTextC.length}B vs ${mTextC.length}B)`);
+    manifest.arm64SharedS6cTextBytes = eTextC.length;
   }
 
   if (outDir) {
@@ -500,7 +634,7 @@ function emitTargets(targets, tmp, outDir) {
   return { manifest, emitted, rt6Obj, cleanEnv };
 }
 
-function linkAndExecAll(target, rtC, objects, workDir, expectedLines, expectedExitCodes) {
+function linkAndExecAll(target, rtC, objects, workDir, expectedByWorkload, expectedExitCodes) {
   if (target === 'win64-coff') {
     const rtCopy = path.join(workDir, 'runtime-stage6-vheap.c');
     fs.copyFileSync(rtC, rtCopy);
@@ -521,9 +655,9 @@ function linkAndExecAll(target, rtC, objects, workDir, expectedLines, expectedEx
       }
       const r = spawnSync(path.join(workDir, exeName), [], { windowsHide: true, encoding: 'utf8', timeout: 20000 });
       assert.equal(r.status, expectedExitCodes[w], `win64 ${w} exited ${r.status} (stderr=${r.stderr})`);
-      if (w === 's6_smoke') {
+      if (expectedByWorkload[w]) {
         const lines = r.stdout.replace(/\r\n/g, '\n').trim().split('\n');
-        assert.deepEqual(lines, expectedLines, 'win64 s6_smoke stdout mismatch');
+        assert.deepEqual(lines, expectedByWorkload[w], `win64 ${w} stdout mismatch`);
       }
     }
     return;
@@ -541,9 +675,9 @@ function linkAndExecAll(target, rtC, objects, workDir, expectedLines, expectedEx
     execFileSync(cc, linkArgs, { env: cleanEnv });
     const r = spawnSync(exePath, [], { env: cleanEnv, encoding: 'utf8', timeout: 20000 });
     assert.equal(r.status, expectedExitCodes[w], `${target} ${w} exited ${r.status} (stderr=${r.stderr})`);
-    if (w === 's6_smoke') {
+    if (expectedByWorkload[w]) {
       const lines = r.stdout.replace(/\r\n/g, '\n').trim().split('\n');
-      assert.deepEqual(lines, expectedLines, `${target} s6_smoke stdout mismatch`);
+      assert.deepEqual(lines, expectedByWorkload[w], `${target} ${w} stdout mismatch`);
     }
   }
 }
@@ -583,7 +717,8 @@ function main() {
         objects[w] = objPath;
       }
       if (!opts.compileOnly) {
-        linkAndExecAll(opts.target, rtC, objects, tmp, manifest.expectedStdoutLines, manifest.expectedExitCodes);
+        const expMap = manifest.expectedStdoutByWorkload || { s6_smoke: manifest.expectedStdoutLines };
+        linkAndExecAll(opts.target, rtC, objects, tmp, expMap, manifest.expectedExitCodes);
       }
       const result = {
         target: opts.target,
@@ -600,7 +735,7 @@ function main() {
     const objects = {};
     for (const w of WORKLOADS) objects[w] = emitted[opts.target][w].objPath;
     if (opts.target === 'linux-x64' && !opts.compileOnly) {
-      linkAndExecAll(opts.target, RT6_C, objects, tmp, EXPECTED_STDOUT_LINES, { s6_smoke: 0, s6_trap2: 2, s6_trap3: 3 });
+      linkAndExecAll(opts.target, RT6_C, objects, tmp, EXPECTED_STDOUT_BY_WORKLOAD, { s6_smoke: 0, s6c_lang: 0, s6_trap2: 2, s6_trap3: 3 });
     }
     const result = { target: opts.target, ok: true, mode: opts.compileOnly ? 'compile-only' : 'native-exec' };
     if (opts.jsonOnly) console.log(JSON.stringify(result, null, 2));

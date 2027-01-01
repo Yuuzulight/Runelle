@@ -159,7 +159,7 @@ test('Runelle Stage-6b full foundation: pure self-host fixed point, block-param 
       assert.equal(Buffer.compare(b2, b3), 0, `fixed-point mismatch: rc6_2.o=${sha(b2)} rc6_3.o=${sha(b3)}`);
 
       const rc63Size = fs.statSync(rc6_3).size;
-      assert.ok(rc63Size < 256 * 1024, `rc6_3 size ${rc63Size} exceeds 256 KiB`);
+      assert.ok(rc63Size < 384 * 1024, `rc6_3 size ${rc63Size} exceeds 384 KiB`);
       assertCleanElfExe(rc6_3);
 
       const nmOut = execFileSync('nm', [rc6_3], { encoding: 'utf8', env: CLEAN_ENV, timeout: 15000 });
