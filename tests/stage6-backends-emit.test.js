@@ -99,6 +99,141 @@ test('Runelle Stage-6 Wave-7E: Wasm 1.0 binary emitter, GPU WGSL/PTX emitter & C
   fs.mkdirSync(OUT_BACKENDS_DIR, { recursive: true });
   try {
     const { rc6, rt6Obj } = acquireCompiler(tmp);
+    await t.test('Direct wasm32 CLI matches native Stage-6 across calls, branches and loops', () => {
+      const source = `
+fn mix(x:i64, k:i64)->i64 { return (x * 3 + k) % 99991 }
+export fn score(x:i64,n:i64)->i64 {
+  geis n >= 0
+  let mut i = 0
+  let mut acc = x
+  while i < n {
+    if (i & 1) == 0 { acc = mix(acc,i) } else { acc = acc - i }
+    i = i + 1
+  }
+  return acc
+}`;
+      const input = path.join(tmp, 'direct.runelle');
+      fs.writeFileSync(input, source);
+      const bytes = mustRunRc6(rc6, ['--target', 'wasm32', input]).stdout;
+      assert(WebAssembly.validate(bytes));
+      const mod = new WebAssembly.Module(bytes);
+      assert.deepEqual(WebAssembly.Module.imports(mod), []);
+      const {score} = new WebAssembly.Instance(mod).exports;
+      const obj = path.join(tmp, 'score.o');
+      const host = path.join(tmp, 'host.c');
+      const exe = path.join(tmp, 'host');
+      mustRunRc6(rc6, ['--lib', input, '-o', obj]);
+      fs.writeFileSync(host, `#include <stdint.h>
+#include <stdio.h>
+extern int64_t score(int64_t,int64_t);
+int main(void){
+  for(int x=-16;x<=16;x++) for(int n=0;n<=31;n++)
+    printf("%lld\\n",(long long)score(x,n));
+  return 0;
+}`);
+      execFileSync('gcc', ['-no-pie', host, obj, '-o', exe], {env:CLEAN_ENV});
+      const native = execFileSync(exe, [], {env:CLEAN_ENV, timeout:5000}).toString().trim().split('\n');
+      let i = 0;
+      for (let x=-16; x<=16; x++) for (let n=0; n<=31; n++)
+        assert.equal(score(BigInt(x),BigInt(n)), BigInt(native[i++]));
+      assert.equal(i, native.length);
+      assert.throws(() => score(1n,-1n), WebAssembly.RuntimeError);
+    });
+
+    await t.test('Direct target determinism, checked rows and fail-closed output', () => {
+      const kit = path.join(REPO_ROOT, 'tools/stage6/ptx-kit');
+      const src = path.join(kit,'score.runelle');
+      const output = path.join(tmp, 'direct.bin');
+      for (const target of ['wasm32','ptx','spirv']) {
+        const args = ['--target', target, src];
+        const bytes = mustRunRc6(rc6,args).stdout;
+        mustRunRc6(rc6,[...args,'-o',output]);
+        assert.deepEqual(fs.readFileSync(output),bytes);
+        if (target === 'ptx') assert.deepEqual(bytes,fs.readFileSync(path.join(kit,'score.ptx')));
+        if (target === 'spirv') {
+          assert.equal(bytes.readUInt32LE(0),0x07230203);
+          assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),
+            '204795b3f5b6c5d394c7e8f185836c0009fc9e9c3fbf4fec33ddb15d1ff669fa');
+        }
+        if (target === 'wasm32') {
+          const {score} = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+          assert.equal(score(-7n,3n,1n,3n),-6n);
+          for (const row of [[1n,-1n,0n,1n],[1n,1n,0n,0n],[1n<<62n,2n,0n,1n]])
+            assert.throws(() => score(...row),WebAssembly.RuntimeError);
+        }
+        const bad = path.join(tmp,'unsupported.runelle');
+        fs.writeFileSync(bad,'extern fn outside(x:i64)->i64 export fn f(x:i64)->i64{return outside(x)}');
+        const refused = [['--target',target,bad],[...args,'--emit-exe',output]];
+        if (target !== 'wasm32') {
+          const float = path.join(tmp, 'float.runelle');
+          fs.writeFileSync(float,'export fn f(x:f64)->f64{return x+x}');
+          refused.push(['--target',target,float]);
+        }
+        for (const argv of refused) {
+          const result = runRc6(rc6,[...argv,'-o',output]);
+          assert.equal(result.status,2);
+          assert.equal(result.stdout.length,0);
+          assert.deepEqual(fs.readFileSync(output),bytes);
+        }
+      }
+    });
+
+    await t.test('Direct wasm32 integer boundary matrix against BigInt', () => {
+      const operations = ['+','-','*','/','%','&','|','^','>>','<<','<=','>=','<','>','==','!='];
+      for (const type of ['i32','i64','u64']) {
+        const bits = type === 'i32' ? 32 : 64;
+        const signed = type !== 'u64';
+        const normalize = x => signed ? BigInt.asIntN(bits,x) : BigInt.asUintN(bits,x);
+        const sign = 1n << BigInt(bits-1);
+        const values = [0n,1n,-1n,2n,-2n,3n,sign,sign-1n,127n,128n,-127n,55n,72n,123456789n].map(normalize);
+        const source = operations.map((op,i) =>
+          `export fn f${i}(a:${type},b:${type})->${i>=10?'Bool':type}{return a ${op} b}`).join('\n');
+        const r = spawnSync(rc6,['--target','wasm32'],{input:source,env:CLEAN_ENV,timeout:5000});
+        assert.equal(r.status,0);
+        const functions = new WebAssembly.Instance(new WebAssembly.Module(r.stdout)).exports;
+        for (const a of values) for (const b of values) {
+          const k = BigInt.asUintN(bits===32?5:6,b);
+          const reference = [()=>a+b,()=>a-b,()=>a*b,()=>a/b,()=>a%b,()=>a&b,()=>a|b,()=>a^b,
+            ()=>a>>k,()=>a<<k,()=>a<=b,()=>a>=b,()=>a<b,()=>a>b,()=>a===b,()=>a!==b];
+          for (const [i,op] of operations.entries()) {
+            const invoke = () => functions['f'+i](...(bits===32?[Number(a),Number(b)]:[a,b]));
+            const context = `${type} ${a} ${op} ${b}`;
+            if ((i===3 || i===4) && (b===0n || (signed && a===-sign && b===-1n))) {
+              assert.throws(invoke, WebAssembly.RuntimeError, context);
+              continue;
+            }
+            const exact = BigInt(reference[i]());
+            if (i<3 && signed && normalize(exact)!==exact)
+              assert.throws(invoke, WebAssembly.RuntimeError, context);
+            else
+              assert.equal(normalize(BigInt(invoke())),normalize(exact),context);
+          }
+        }
+      }
+    });
+
+    await t.test('Direct wasm32 exports, recursion, scalar floats and Boolean boundary', () => {
+      const input = `
+fn fib(n:i64)->i64 {
+  if n < 2 { return n }
+  return fib(n-1) + fib(n-2)
+}
+export fn scale(x:f32,y:f32)->f32{return x*y+x}
+export fn divide(x:f64,y:f64)->f64{return x/y}
+export fn flip(a:Bool)->Bool{return !a}
+fn main()->i64{return fib(10)}`;
+      const r = spawnSync(rc6,['--target','wasm32'],{input,env:CLEAN_ENV,timeout:5000});
+      assert.equal(r.status,0);
+      const f = new WebAssembly.Instance(new WebAssembly.Module(r.stdout)).exports;
+      assert.equal(f.fib,undefined);
+      assert.equal(f.main(),55n);
+      assert.equal(f.flip(0),1);
+      assert.throws(() => f.flip(2),WebAssembly.RuntimeError);
+      const x = Math.fround(1/3), y = Math.fround(7/13);
+      assert.equal(f.scale(x,y),Math.fround(Math.fround(x*y)+x));
+      assert.equal(f.divide(1,3),1/3);
+    });
+
     const mods = ['wasm_emit', 'gpu_emit', 'obj_inspect'];
     const modArtifacts = {};
 
