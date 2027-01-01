@@ -27,6 +27,26 @@ fn work(n: Int) -> Int {
 """.replace("\n", "\r\n").encode()
 
 
+def preview(binary, root):
+    """Read-only smoke test, including Windows paths without symlinks or chmod."""
+    target = root / "legacy file.runelle"
+    target.write_bytes(LEGACY)
+    before = target.stat()
+    for flags, status in ((["--dry-run"], 0), (["--check", "--json"], 1)):
+        result = subprocess.run([binary, *flags, target.name], cwd=root,
+                                capture_output=True, timeout=10)
+        assert result.returncode == status, result
+        if "--json" in flags:
+            data = json.loads(result.stdout)
+            assert not data["ok"] and data["totalChanges"] == 10
+            assert data["totalReviewNotes"] == 3
+        else:
+            assert b"WOULD MIGRATE" in result.stdout and b"r6_sget" in result.stdout
+            assert b"[r4_get]" in result.stderr
+        assert target.read_bytes() == LEGACY and target.stat().st_mtime_ns == before.st_mtime_ns
+    print("PASS migration preview and JSON check")
+
+
 def check(binary, root, compiler):
     # Native process has no access to Node, compilers or other tools via PATH.
     def run(*args, status=0):
@@ -170,9 +190,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--compiler", type=Path, help="trusted Linux x64 rc6_3 for a migration smoke test")
+    parser.add_argument("--preview-only", action="store_true", help="portable dry-run and check without writes")
     parser.add_argument("--parity", action="store_true")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="runelle migration ") as temp:
-        check(options.binary.resolve(), Path(temp).resolve(), options.compiler)
+        if options.preview_only:
+            if options.parity or options.compiler:
+                parser.error("--preview-only excludes --compiler and --parity")
+            preview(options.binary.resolve(), Path(temp).resolve())
+        else:
+            check(options.binary.resolve(), Path(temp).resolve(), options.compiler)
         if options.parity:
             parity(options.binary.resolve(), Path(temp).resolve())

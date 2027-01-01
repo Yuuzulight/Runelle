@@ -177,7 +177,9 @@ static vector<Token> lex(string_view s, std::set<size_t> &protectedLines) {
             literal = true;
         } else if (ch == '"' || ch == '\'') {
             literal = true;
-            while (i < s.size() && peek() != '\n' && peek() != '\r') {
+            // Stage-6 double-quoted strings may contain raw newlines.
+            while (i < s.size()) {
+                if (ch == '\'' && (peek() == '\n' || peek() == '\r')) break;
                 char c = s[i++];
                 if (c == ch) break;
                 if (c == '\\' && i < s.size()) ++i;
