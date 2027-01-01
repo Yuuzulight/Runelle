@@ -7374,6 +7374,39 @@ fn emit_double_pair(i: i64, n: i64, trap: i64) -> i64 {
   return 1
 }
 
+// Use the register file as it stands at the guard. No intervening
+// definition is allowed, including between MEM_VAL and the actual store.
+// A negative allocation is a spill or rematerialized constant.
+fn emit_indexed_i64(i: i64, n: i64, trap: i64) -> i64 {
+  if get(G_TARGET) != 0 || get(D_DEBUG) != 0 || get(D_NOOPT) != 0 ||
+     i + 1 >= n || ir_aux(i) != 0 { return 0 }
+  let store = ir_op(i + 1) == IR_MEM_VAL
+  let j = if store { i + 2 } else { i + 1 }
+  if j >= n || ir_ty(j) != TY_I64 || ir_aux(j) != 3 ||
+     ir_b(j) != ir_a(i) { return 0 }
+  if store {
+    if ir_ty(i + 1) != TY_I64 || ir_op(j) != IR_MEM_STORE || ir_dst(j) != -1 { return 0 }
+  } else if ir_op(j) != IR_MEM_LOAD { return 0 }
+  let v = if store { ir_a(i + 1) } else { ir_dst(j) }
+  let base = get(VR_REG_BASE + ir_a(j))
+  let idx = get(VR_REG_BASE + ir_b(j))
+  let r = get(VR_REG_BASE + v)
+  // RAX/RCX are reserved for compare scratch. RSP is never an index.
+  if base < 3 || idx < 3 || r < 3 || idx == 4 { return 0 }
+  emit_integer_compare(TY_U64, ir_a(i), ir_b(i))
+  emit_trap_jcc(0x03, trap)
+  // [base + index*8] has the same wrapping address as SHL followed
+  // by ADD. R13 needs an explicit zero displacement. R12 as an
+  // index is distinguished from the no-index code by REX.X.
+  let disp = (base & 7) == 5
+  emit_rex(1, r, idx, base)
+  eb(if store { 0x89 } else { 0x8B })
+  eb((if disp { 0x44 } else { 4 }) | shl(r & 7, 3))
+  eb(0xC0 | shl(idx & 7, 3) | (base & 7))
+  if disp { eb(0) }
+  return j - i + 1
+}
+
 fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
   let fb = FN_BASE + fid * 16
   let code_off = get(G_TEXT_LEN)
@@ -8153,6 +8186,8 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
       modrm_rbp(target, -(sret_off + sret_bytes - a))
       if dr < 0 && dr != -999999 { emit_store_rbp_r64(spill_disp(dr), target) }
     } else if op == IR_MEM_BOUNDS {
+      let consumed = emit_indexed_i64(i, n, trap2)
+      if consumed != 0 { i = i + consumed continue }
       if emit_double_pair(i, n, trap2) != 0 { i = i + 7 continue }
       if aux == 0 {
         load_vr_to_gpr_copy(a, 0)
