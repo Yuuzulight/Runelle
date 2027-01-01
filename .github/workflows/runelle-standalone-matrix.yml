@@ -170,6 +170,8 @@ jobs:
           node tools/ci/stage4-sandbox-cross-verify.js --target linux-x64 --verify-bundle stage4-sandbox-bundle
 
       - name: Emit and verify Stage-6b full-foundation cross-OS bundle
+        env:
+          RUNELLE_DEBUG_PROOF: "1"
         run: |
           set -euo pipefail
           node tools/ci/stage6-cross-verify.js --emit-bundle stage6-cross-bundle
@@ -440,6 +442,8 @@ jobs:
           node tools/ci/stage4-sandbox-cross-verify.js --target win64-coff --verify-bundle stage4-sandbox-bundle
 
       - name: Link and natively execute Stage-6b full-foundation Win64 workloads via MSVC
+        env:
+          RUNELLE_DEBUG_PROOF: "1"
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node tools/ci/stage6-cross-verify.js --target win64-coff --verify-bundle stage6-cross-bundle
@@ -611,6 +615,8 @@ jobs:
           node tools/ci/stage4-sandbox-cross-verify.js --target arm64-macho --verify-bundle stage4-sandbox-bundle
 
       - name: Link and natively execute Stage-6b full-foundation Mach-O ARM64 workloads on Apple Silicon
+        env:
+          RUNELLE_DEBUG_PROOF: "1"
         run: |
           set -euo pipefail
           node tools/ci/stage6-cross-verify.js --target arm64-macho --verify-bundle stage6-cross-bundle
@@ -639,7 +645,7 @@ jobs:
       - name: Install C and binutils toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc binutils
+          sudo apt-get install -y --no-install-recommends gcc binutils gdb
 
       - name: Verify Linux ARM64 host and toolchains
         run: |
@@ -787,6 +793,8 @@ jobs:
           node tools/ci/stage4-sandbox-cross-verify.js --target arm64-elf --verify-bundle stage4-sandbox-bundle
 
       - name: Link and natively execute Stage-6b full-foundation ELF64 ARM64 workloads on Linux ARM64
+        env:
+          RUNELLE_DEBUG_PROOF: "1"
         run: |
           set -euo pipefail
           node tools/ci/stage6-cross-verify.js --target arm64-elf --verify-bundle stage6-cross-bundle
