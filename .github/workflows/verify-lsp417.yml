@@ -1,0 +1,56 @@
+name: R5 Runelle protocol and cross-graph consumer
+on:
+  push:
+    branches: [codex/verify-runelle-lsp-417]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: win64-coff
+            digest: 43f85309f8a4865bbefd5efbab8fdc29ba8af4f0dd80e5e0d6e53add8100c3d7
+          - runner: ubuntu-24.04-arm
+            target: arm64-elf
+            digest: 78085209bc3ccf03420790ee9ff36bc810d1356b386adfc8d6ad5962f77c7fac
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: consumer-kits
+          path: kits
+          run-id: 53142524818
+          github-token: ${{ github.token }}
+      - name: Verify pinned seed and test two independent installations
+        shell: python
+        run: |
+          from pathlib import Path
+          import os, runpy, sys, subprocess, tempfile, contextlib
+          c=runpy.run_path('tools/ci/stage6-consumer.py')
+          root=Path.cwd()
+          target='${{ matrix.target }}'
+          base='b92b1cde8921d9492ecb47c4d5e1c13dd96b78eb'
+          digest='${{ matrix.digest }}'
+          head=os.environ['GITHUB_SHA']
+          with tempfile.TemporaryDirectory(prefix='Installer proof ') as work, contextlib.chdir(work):
+              kit,obj=c['unpack'](root/'kits'/(target+'.tar.gz'),digest,Path('seed'),base,target,'object')
+              c['runtime'](kit.resolve())
+              rc=c['link'](obj,'target-rc6')
+              info=c['package'](target,Path('native'),head,'--prebuilt-rc6',rc)
+              unpacked,binary=c['unpack'](Path('native.tar.gz'),info['tarball']['sha256'],Path('clean kit'),head,target,'executable')
+              subprocess.run([sys.executable,'-I',root/'tests/native-target.py',unpacked.resolve(),'--with-cores'],check=True,timeout=660)
