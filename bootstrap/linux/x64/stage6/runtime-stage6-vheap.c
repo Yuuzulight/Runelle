@@ -12,7 +12,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -524,14 +527,287 @@ double r6_bits_to_f64(uint64_t bits) {
 }
 
 /* ============================================================================
- * 5. Weak Entrypoint Dispatch (for Stage-6 compiled executables)
+ * 5. Stage-6b CLI, File/Stream I/O, 32-bit Accessors, Root & Service Stack
+ * ============================================================================
+ */
+
+static int    g_r6_argc = 0;
+static char **g_r6_argv = NULL;
+
+int64_t r6_argc(void) {
+    return (int64_t)g_r6_argc;
+}
+
+uint64_t r6_argv(int64_t i) {
+    if (i < 0 || i >= (int64_t)g_r6_argc || !g_r6_argv) r6_trap_safety();
+    const char *s = g_r6_argv[i];
+    size_t len = strlen(s);
+    uint64_t h = r6_alloc((uint64_t)len);
+    if (len > 0U) {
+        R6Slot *sl = resolve_handle(h, NULL);
+        memcpy(sl->data, s, len);
+    }
+    return h;
+}
+
+static char *r6_handle_to_cstr(uint64_t h) {
+    R6Slot *s = resolve_handle(h, NULL);
+    for (uint64_t i = 0ULL; i < s->len; i++) {
+        if (s->data[i] == 0U) return NULL;
+    }
+    char *out = (char *)malloc((size_t)s->len + 1U);
+    if (!out) r6_trap_fatal();
+    if (s->len > 0ULL) memcpy(out, s->data, (size_t)s->len);
+    out[s->len] = '\0';
+    return out;
+}
+
+uint64_t r6_file_read(uint64_t path_h) {
+    char *path = r6_handle_to_cstr(path_h);
+    if (!path) return 0ULL;
+#ifdef _WIN32
+    FILE *fp = fopen(path, "rb");
+    free(path);
+    if (!fp) return 0ULL;
+    size_t cap = 4096U;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) { fclose(fp); r6_trap_fatal(); }
+    size_t total = 0U;
+    for (;;) {
+        if (total == cap) {
+            size_t ncap = cap * 2U;
+            if (ncap < cap) { free(buf); fclose(fp); r6_trap_fatal(); }
+            uint8_t *nb = (uint8_t *)realloc(buf, ncap);
+            if (!nb) { free(buf); fclose(fp); r6_trap_fatal(); }
+            buf = nb;
+            cap = ncap;
+        }
+        size_t n = fread(buf + total, 1U, cap - total, fp);
+        total += n;
+        if (n == 0U) {
+            if (ferror(fp)) { free(buf); fclose(fp); return 0ULL; }
+            break;
+        }
+    }
+    fclose(fp);
+#else
+    int fd = open(path, O_RDONLY);
+    free(path);
+    if (fd < 0) return 0ULL;
+    struct stat st;
+    size_t cap = 4096U;
+    if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size <= (off_t)(1ULL << 30)) {
+        cap = (size_t)st.st_size;
+    }
+    uint8_t *buf = (uint8_t *)malloc(cap ? cap : 1U);
+    if (!buf) { close(fd); r6_trap_fatal(); }
+    size_t total = 0U;
+    for (;;) {
+        if (total == cap) {
+            size_t ncap = cap * 2U;
+            if (ncap < cap) { free(buf); close(fd); r6_trap_fatal(); }
+            uint8_t *nb = (uint8_t *)realloc(buf, ncap);
+            if (!nb) { free(buf); close(fd); r6_trap_fatal(); }
+            buf = nb;
+            cap = ncap;
+        }
+        ssize_t n = read(fd, buf + total, cap - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            free(buf);
+            close(fd);
+            return 0ULL;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+    }
+    close(fd);
+#endif
+    uint64_t h = r6_alloc((uint64_t)total);
+    if (total > 0U) {
+        R6Slot *sl = resolve_handle(h, NULL);
+        memcpy(sl->data, buf, total);
+    }
+    free(buf);
+    return h;
+}
+
+int64_t r6_file_write(uint64_t path_h, uint64_t data_h) {
+    R6Slot *ds = resolve_handle(data_h, NULL);
+    char *path = r6_handle_to_cstr(path_h);
+    if (!path) return -1;
+#ifdef _WIN32
+    FILE *fp = fopen(path, "wb");
+    free(path);
+    if (!fp) return -1;
+    int rc = 0;
+    if (ds->len > 0ULL && fwrite(ds->data, 1U, (size_t)ds->len, fp) != (size_t)ds->len) rc = -1;
+    if (fclose(fp) != 0) rc = -1;
+    return rc;
+#else
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    free(path);
+    if (fd < 0) return -1;
+    int rc = 0;
+    if (ds->len > 0ULL) {
+        rc = write_all(fd, (const char *)ds->data, (size_t)ds->len);
+    }
+    if (close(fd) != 0) rc = -1;
+    return rc == 0 ? 0 : -1;
+#endif
+}
+
+int64_t r6_read_byte(void) {
+#ifdef _WIN32
+    int ch = fgetc(stdin);
+    return ch == EOF ? -1 : (int64_t)(unsigned char)ch;
+#else
+    unsigned char ch = 0U;
+    for (;;) {
+        ssize_t n = read(STDIN_FILENO, &ch, 1U);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            r6_trap_fatal();
+        }
+        return n == 0 ? -1 : (int64_t)ch;
+    }
+#endif
+}
+
+int64_t r6_write_handle(uint64_t data_h) {
+    R6Slot *ds = resolve_handle(data_h, NULL);
+    if (ds->len == 0ULL) return 0;
+#ifdef _WIN32
+    if (write_all(1, (const char *)ds->data, (size_t)ds->len) != 0) r6_trap_fatal();
+#else
+    if (write_all(STDOUT_FILENO, (const char *)ds->data, (size_t)ds->len) != 0) r6_trap_fatal();
+#endif
+    return (int64_t)ds->len;
+}
+
+int64_t r6_get32(uint64_t h, uint64_t idx) {
+    R6Slot *s = resolve_handle(h, NULL);
+    if (idx > (UINT64_MAX - 4ULL) / 4ULL) r6_trap_safety();
+    uint64_t off = idx * 4ULL;
+    if (off + 4ULL > s->len) r6_trap_safety();
+    uint32_t raw = 0U;
+    memcpy(&raw, s->data + off, 4U);
+    return (int64_t)(int32_t)raw;
+}
+
+int64_t r6_set32(uint64_t h, uint64_t idx, int64_t v) {
+    R6Slot *s = resolve_handle(h, NULL);
+    if (idx > (UINT64_MAX - 4ULL) / 4ULL) r6_trap_safety();
+    uint64_t off = idx * 4ULL;
+    if (off + 4ULL > s->len) r6_trap_safety();
+    uint32_t raw = (uint32_t)(uint64_t)v;
+    memcpy(s->data + off, &raw, 4U);
+    return 0;
+}
+
+int64_t r6_abort(int64_t code) {
+#ifdef _WIN32
+    ExitProcess((UINT)(code ? code : 1));
+#else
+    _exit(code ? (int)code : 1);
+#endif
+}
+
+uint64_t r6_clock_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER freq, ctr;
+    if (!QueryPerformanceFrequency(&freq) || !QueryPerformanceCounter(&ctr) || freq.QuadPart <= 0) {
+        return 0ULL;
+    }
+    return (uint64_t)(((double)ctr.QuadPart / (double)freq.QuadPart) * 1e9);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0ULL;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
+}
+
+/* Dynamic generational state root (zero fixed global array!) */
+static uint64_t g_root_h = 0ULL;
+
+int64_t r6_root_set(uint64_t h) {
+    (void)resolve_handle(h, NULL);
+    g_root_h = h;
+    return 0;
+}
+
+uint64_t r6_root_get(void) {
+    if (g_root_h == 0ULL) r6_trap_safety();
+    (void)resolve_handle(g_root_h, NULL);
+    return g_root_h;
+}
+
+int64_t r6_sget(uint64_t idx) {
+    if (g_root_h == 0ULL) r6_trap_safety();
+    return r6_get64(g_root_h, idx);
+}
+
+int64_t r6_sput(uint64_t idx, int64_t v) {
+    if (g_root_h == 0ULL) r6_trap_safety();
+    return r6_set64(g_root_h, idx, v);
+}
+
+/* Lexical service / effect handler stack (zero heap alloc telemetry impact) */
+enum { R6_SVC_SLOTS = 256 };
+
+typedef struct {
+    uint16_t slot;
+    uint64_t prev;
+} R6SvcUndo;
+
+static uint64_t   g_svc_cur[R6_SVC_SLOTS];
+static R6SvcUndo *g_svc_stk = NULL;
+static uint64_t   g_svc_len = 0ULL;
+static uint64_t   g_svc_cap = 0ULL;
+
+int64_t r6_svc_push(uint64_t slot_id, uint64_t fn_ptr) {
+    if (slot_id >= (uint64_t)R6_SVC_SLOTS || fn_ptr == 0ULL) r6_trap_safety();
+    if (g_svc_len == g_svc_cap) {
+        uint64_t ncap = g_svc_cap ? g_svc_cap * 2ULL : 64ULL;
+        R6SvcUndo *ns = (R6SvcUndo *)realloc(g_svc_stk, (size_t)ncap * sizeof(R6SvcUndo));
+        if (!ns) r6_trap_fatal();
+        g_svc_stk = ns;
+        g_svc_cap = ncap;
+    }
+    g_svc_stk[g_svc_len].slot = (uint16_t)slot_id;
+    g_svc_stk[g_svc_len].prev = g_svc_cur[slot_id];
+    g_svc_len++;
+    g_svc_cur[slot_id] = fn_ptr;
+    return 0;
+}
+
+int64_t r6_svc_pop(uint64_t slot_id) {
+    if (slot_id >= (uint64_t)R6_SVC_SLOTS || g_svc_len == 0ULL) r6_trap_safety();
+    R6SvcUndo u = g_svc_stk[g_svc_len - 1ULL];
+    if ((uint64_t)u.slot != slot_id) r6_trap_safety();
+    g_svc_len--;
+    g_svc_cur[slot_id] = u.prev;
+    return 0;
+}
+
+uint64_t r6_svc_get(uint64_t slot_id) {
+    if (slot_id >= (uint64_t)R6_SVC_SLOTS) r6_trap_safety();
+    uint64_t fp = g_svc_cur[slot_id];
+    if (fp == 0ULL) r6_trap_safety();
+    return fp;
+}
+
+/* ============================================================================
+ * 6. Weak Entrypoint Dispatch (for Stage-6 compiled executables)
  * ============================================================================
  */
 
 #if !defined(_WIN32)
 extern int64_t runelle_stage6_entry(void) __attribute__((weak));
 
-int main(void) {
+int main(int argc, char **argv) {
+    g_r6_argc = argc;
+    g_r6_argv = argv;
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 3;
     if (runelle_stage6_entry) {
         int64_t rc = runelle_stage6_entry();
