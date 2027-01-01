@@ -93,3 +93,13 @@ the protocol, migration and graph fixtures. The two reference comparisons
 use Node as a test dependency. The LSP catalog is committed for offline
 compilation. Only maintainers changing the hosted language metadata need
 to regenerate it using `native/generate-lsp-catalog.cjs` in the source repo.
+
+### Optional signed registry client
+
+When the separately built, trusted runelle2-registry binary from #387 is
+installed beside runelle2, use `runelle2 registry` with the same argument
+list as that binary. For example, `runelle2 registry locked demo '*' "$STORE"
+"$KEY" "$ORIGIN"` verifies a signed local installation offline. Graph commands
+require the graph-aware companion. The standard offline installer does not
+add this binary or its network dependencies. Missing companions fail closed.
+The existing `runelle2 pkg` and `build-graph` commands keep their own formats.
