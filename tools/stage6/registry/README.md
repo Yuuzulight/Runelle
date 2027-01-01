@@ -1,6 +1,6 @@
-# Stage-6 signed registry client (Linux x64 draft)
+# Stage-6 signed registry client (native POSIX draft)
 
-This is an optional standalone companion to the libc-only runelle2-pkg. It does not change the seven release tools, the offline FNV lock format, the runtime, or the package server. The Stage-6 entry owns CLI dispatch, argument handles, positive decimal parsing, archive size limits, snapshot freshness and rollback policy. A C++17 adapter uses system OpenSSL 3 EVP, libcurl 7.85+ and Linux filesystem calls. No registry, dependency manager or model download is needed to build it.
+This is an optional standalone companion to the libc-only runelle2-pkg. It does not change the seven release tools, the offline FNV lock format, the runtime, or the package server. The Stage-6 entry owns CLI dispatch, argument handles, positive decimal parsing, archive size limits, snapshot freshness and rollback policy. A C++17 adapter uses system OpenSSL 3 EVP, libcurl 7.85+ and POSIX filesystem calls with platform-specific atomic exchange. No registry, dependency manager or model download is needed to build it.
 
 ## Build and test
 
@@ -54,7 +54,52 @@ Per-package registry.lock records publisher fingerprint (SHA-256 of raw public k
 
 The decoder accepts only the compact field order produced by tools/registry/registry-server.js. It requires runelle.pkg and checks declared identity, per-file hashes, canonical base64, byte-sorted portable ASCII paths and prefix collisions. Limits are 1,024 files, 512 bytes per path, 32 components and 255 bytes per component. No archive links, executable permissions, traversal, device names, arbitrary metadata or package scripts. Files are created exclusively in a private staging directory, synced and published under NAME/DIGEST/src before atomically replacing the lock. Old content is retained. Interrupted initial publication can leave unreferenced content. A nonempty package directory missing its lock fails closed and requires trusted recovery.
 
-## Installed Linux x64 client
+## Native SDK installation
+
+Use a verified target-linked kit on the matching host. Python 3.10+ and
+an ordinary C/C++17 toolchain are required. Omit `--registry` for a
+network-free developer installation. An explicit transport builds a
+separate runtime object for the companion, leaving the application runtime
+unchanged. The installer builds in private staging before claiming a fresh
+prefix and includes the companion in the installed SHA256SUMS.
+
+```sh
+python3 -I "$KIT/tools/stage6/install-native.py" "$PREFIX" --registry runtime
+# Alternatively use --registry curl with a different fresh prefix.
+```
+
+| Host | Additional requirements and scope |
+| --- | --- |
+| Linux x64 and ARM64 | OpenSSL 3 headers and libraries. The curl variant also needs libcurl 7.85+ with asynchronous DNS. Repair requires a filesystem supporting renameat2 exchange. |
+| macOS ARM64 | Use trusted OpenSSL 3 and curl prefixes as below. The test uses otool and shasum. Repair requires renamex_np swap support on the store volume. |
+| Windows x64 | Registry installation is refused before creating the prefix. The native in-memory test requires MSVC x64 and OpenSSL 3 headers, matching MD import libraries and DLLs. |
+
+```sh
+# macOS with existing Homebrew dependencies
+export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+export CURL_ROOT_DIR="$(brew --prefix curl)"
+export PATH="$OPENSSL_ROOT_DIR/bin:$PATH"
+```
+
+The Windows test links the target-compiled registry entry with a test-only
+adapter. It checks a fixed loopback publisher over runtime TLS, Ed25519
+index and archive signatures, signed expiry, a fixed serial floor, archive
+hash and decoded bytes. It does not persist a lock, resolve a transitive
+graph, install packages, or exercise libcurl. A Windows store needs private
+ACLs, reparse-point and hard-link rejection, exclusive locking, durable
+publication and a crash-safe replacement for directory exchange. A pair of
+ordinary renames cannot preserve the repair contract.
+
+The focused host driver `tools/ci/stage6-registry-host.py TARGET ARCHIVE SHA256`
+takes an authenticated object kit produced at the same revision by
+`python3 tools/ci/stage6-consumer.py seed kits`. Run it on the matching
+native host. It checks the seed digest and revision before linking, then
+verifies the native kit before testing. Installed tests require Node 22
+or newer for the fixture and OpenSSL CLI for ephemeral certificates. The
+registry itself runs with no usable PATH. The TLS application check covers
+cancellation separately from the registry's stalled-request deadline.
+
+## Linux x64 shell installer and consumer example
 
 For a new SDK prefix, choose `curl` (libcurl and OpenSSL development
 packages) or `runtime` (the kit's OpenSSL 3 TLS runtime and libcrypto).
@@ -86,7 +131,7 @@ g=$("$rn" registry graph-locked app 1.0.0 "$STORE" "$KEYS" "$ORIGIN")
 
 Only build and execute reviewed code. Keep the store private and unchanged
 between verification and compilation. For the self-contained loopback
-rehearsal, supply a locally built trusted Linux x64 kit from this revision.
+rehearsal, supply a locally built trusted native POSIX kit from this revision.
 From the source checkout run
 
 ```sh
@@ -152,7 +197,7 @@ scheduling can add latency. Byte handles are freed separately from closing TLS r
 
 The fixture tests the full signed-index extension using ephemeral publishers.
 The deployed registry still needs to supply that extension. The [file ABI](../../../docs/stage6-files.md)
-now supports exclusive final-name creation with mode 5. Keep the Linux
+now supports exclusive final-name creation with mode 5. Keep the POSIX
 private-store adapter for directory locking and parent traversal guarantees.
 Runtime CI, other targets and production deployment remain
 separate qualification steps.
@@ -202,13 +247,13 @@ The solver rejects Windows device names and ASCII case aliases, including
 aliases of retired pins. It skips choices unrelated to a version conflict.
 Run `node tools/stage6/registry/portable-tests.cjs` on Unix with a C++17
 compiler or in a Windows x64 MSVC developer shell. This checks SemVer and
-graph resolution independently of the Linux transport and store adapters.
+graph resolution independently of the POSIX transport and store adapters.
 
 For explicit offline repair of installed source trees from intact signed
 archives, see [graph recovery](GRAPH_RECOVERY.md). Recovery does not relax
 signature, expiry, lock identity or rollback checks.
 
-Both Linux x64 registry profiles include a checksummed `bin/runelle2.target`
+Both POSIX registry profiles include a checksummed `bin/runelle2.target`
 marker. The companion's transport does not enable TLS for ordinary builds.
 To build a TLS application, use the matching authenticated kit's separate
 [OpenSSL 3 helper](../NATIVE.md) with that prefix. The installed registry
