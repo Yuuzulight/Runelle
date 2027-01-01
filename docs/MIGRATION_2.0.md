@@ -148,24 +148,41 @@ source again before an atomic rename per file. There is still a race between
 that check and rename. A later failure does not roll back earlier files.
 Native Windows writes are unavailable.
 
-### Preview one file in pure Stage-6 Runelle
+### Preview and migrate one file with the Stage-6 core
 
 The optional `runelle2-migrate-core` is built from
 `tools/stage6/runelle2-migrate-core.runelle` and requires the Stage-6 stream
 ABI (`r6_file_open`, `r6_stream_read`, `r6_file_close`). It reads one trusted,
-stable UTF-8 file up to 16 MiB. The runtime follows normal host path and
-symlink rules. Preview prints the transformed bytes without inserting review
+stable UTF-8 file up to 16 MiB. Preview and check follow normal host path
+and symlink rules. Preview prints the transformed bytes without inserting review
 comments. Review hints go to stderr. Direct output to a **different file**
 because a shell redirect to the input would truncate it before migration.
 
 ```sh
 runelle2-migrate-core legacy.runelle > preview.runelle
 runelle2-migrate-core --check preview.runelle
+
+# After reviewing the preview and backing up the source on Linux or macOS
+runelle2-migrate-core --write legacy.runelle
+runelle2-migrate-core --check legacy.runelle
 ```
 
-Status 1 under `--check` means edits remain. Usage or input errors return 2.
-The core has no directory traversal, JSON, diff or write mode. Use the full
-migrator for those operations.
+`--write` (alias `-w`) saves exactly the preview bytes, equivalent to the
+full tool with `--no-review-comments`. Neither write nor check prints source.
+Review hints stay on stderr. Status 1 under `--check` means edits remain.
+Usage, input and replacement errors return 2. Use the full migrator for
+directory traversal, inline review comments, JSON and diffs.
+
+The core links a tool-only adapter (`tools/stage6/native/migrate-replace.c`)
+for guarded replacement on Linux and macOS. Other hosts refuse writes.
+Use a trusted directory with no other writers. Write mode requires an
+owned, single-link regular file without special mode bits, extended ACLs
+or extended attributes. Paths must be shorter than 4096 bytes and contain
+no symlinks or `..` components. The adapter checks identity, metadata and
+original bytes again before renaming the temporary file. It preserves
+ordinary permissions and leaves unchanged files in place. Migrated output
+over 16 MiB is refused. The rename is atomic, but the final check and
+rename can race and there is no crash-durability guarantee.
 
 ---
 
