@@ -56,8 +56,12 @@ applies with the following differences.
   after each helper stores its result and completion flag. A notification
   carries no frame reference. The flag is authoritative even after coalesced
   or late wakes. The descriptor occupies a row only when at least one frame
-  is using a helper. It closes after joining all workers. Other platforms
-  and unavailable counters use the bounded idle fallback.
+  is using a helper. It closes after joining all workers. Windows x64 and macOS
+  ARM64 use one nonblocking IPv4 datagram socket bound to 127.0.0.1 on an
+  ephemeral port and connected to itself. Each hint is one byte. A drain
+  receives at most 64 datagrams per turn. This requires local socket access
+  when helpers start. Setup failure selects the bounded idle fallback.
+  Dropped hints still leave the completion flag visible on the next recheck.
 * The companion runtime keeps blocking entry points. Scoped validated numeric
   addresses use numeric-only OS address construction with deadline and cancel
   rechecks, conserving all eight bounded name resolver slots. The default
@@ -119,3 +123,28 @@ python3 -B tests/async-v1/ownership.py "$PREFIX"
 
 The last command is deliberately a blocking gate and currently exits 1.
 Negative cases are checked only. Do not translate this failure into success.
+
+## Trusted native rehearsal
+
+Candidate `4ae2c6d0d6659c0a0b2014786cf05a08cfcfe9b1` passed the
+[focused host run](https://github.com/Yuuzulight/Runelle/actions/runs/53169149557).
+Only the seed compiler objects were cross-emitted. The three runners linked
+their own compiler, verified the target kit, installed with `--with-async-v1`
+and ran [the native driver](../tests/async-v1/native.py). Linux x64 used
+the same driver locally with the prior reference compiler and reproduced
+the previous 122 installed file hashes. Each host passed seven trusted
+check/run/build cases and five executable replays per case.
+
+| Native target | SHA-256 of installed async-v1/provider.json |
+| --- | --- |
+| Linux x64 | `2bc1d091ccf19370ee41cc1a298506098aad17f88eb2ccb39b288f836c499188` |
+| Linux ARM64 | `a48099b44ae943dfc0a56611fb779700999de7c71a1a55559287f31069db8da7` |
+| Windows x64 | `19eff3122ec8daef4ba633b5bbd7215482c78904f3d1c7480ce1b20a9073cb7f` |
+| macOS ARM64 | `ec8a27fa887adc7e04c4917e9def085183be35aa4dc1f8171f2306e8c4c05eaf` |
+
+These receipts identify individual runs. They grant no checked permissions.
+The wake case requires a real notification in a two-row wait, drainage,
+stale-generation refusal and cancellation. The scheduler cases exercise
+helper progress, timer expiry, descriptor replacement before dispatch,
+nonblocking numeric dials and terminal cleanup. No latency bound, loss
+rate, checked admission or arbitrary callback safety was measured.
