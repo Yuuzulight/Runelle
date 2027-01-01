@@ -9129,9 +9129,11 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
     // Check the source type before SROA or erasure of function types to u64.
     if c_export != 0 {
       if pty > TY_F64 {
-        chk(fp_cnt == 0 && token_kind() == 41)
+        // Each earlier input must also be a checked pair. Four private
+        // i64 lanes fit in registers on all four native targets.
+        chk(sp_cnt < 2 && fp_cnt == 2 * sp_cnt)
         c_pair_input(pty)
-      } else { chk(pty >= TY_I32 && fp_cnt < 32) }
+      } else { chk(pty >= TY_I32 && fp_cnt == sp_cnt && fp_cnt < 32) }
       // Stay in the common AAPCS register subset; Darwin packs stack args.
       if get(G_TARGET) >= 2 { chk(fp_cnt < 8) }
     }
@@ -11553,13 +11555,14 @@ fn emit_c_exports(path_h: Handle) -> i64 {
   k = 0
   while k < n {
     let fb = fn_entry(get(EXP_LIST_BASE + k))
-    let count = get(fb + 7)
-    rmi_b(get(fb + 9))
+    let count = get(fb + 9)
+    let pairs = count != get(fb + 7)
+    rmi_b(count)
     rmi_b(get(fb + 5))
     let mut j = 0
-    if count != get(fb + 9) { rmi_b(6) j = count }
     while j < count {
-      rmi_b(get(FN_FPARAM_BASE + get(fb + 6) + j))
+      if pairs { rmi_b(6) }
+      else { rmi_b(get(FN_FPARAM_BASE + get(fb + 6) + j)) }
       j = j + 1
     }
     rmi_sym(get(fb))

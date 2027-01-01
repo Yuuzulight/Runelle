@@ -99,20 +99,24 @@ alone does not establish that a target passed native verification.
 
 ## Compiler-checked CPair input and fixed host import
 
-A shared-library module can take one plain record by value and return an
+A shared-library module can take one or two CPair records by value and return an
 `i64`. In this experimental profile the name, field names, order, types and
-arity are part of the contract. The module can also declare one trusted,
-statically linked host function with exactly this signature.
+arity are part of the contract. Only the single-input signature is
+available for the trusted, statically linked host function `c_pair`.
 
 ```runelle
 module pairdemo
 struct CPair { first: i64, second: i64 }
 extern fn c_pair(p: CPair) -> i64
 export fn combine(p: CPair) -> i64 { return c_pair(p) + p.second }
+export fn determinant(left: CPair, right: CPair) -> i64 {
+  return left.first * right.second - left.second * right.first
+}
 ```
 
 The native compiler checks the nominal type before lowering. It rejects
-other record names, extra inputs, nested fields, alternate field types,
+other record names, mixed scalar and record inputs, three or more records,
+nested fields, alternate field types,
 record results, scalar substitutes for the import, function pointers and
 other externs. Without `c_pair`, ordinary Linux x64 linking works directly.
 With that declaration, use `--stage-link` and supply the provider at final
@@ -141,21 +145,28 @@ and is intended only for these tests.
 typedef struct { int64_t first; int64_t second; } rn6_pair;
 int64_t rn6_host_pair(rn6_pair value);
 int32_t rn6_combine(rn6_pair a0, int64_t *out);
+int32_t rn6_determinant(rn6_pair a0, rn6_pair a1, int64_t *out);
 ```
 
 The record has size 16, alignment 8, and offsets 0 and 8. Use default
 packing. The host C toolchain implements the platform ABI for the
-by-value input. SysV x64 uses two integer registers, AAPCS64 and Darwin
-arm64 use x0 and x1, and Windows x64 passes an indirect copy. In each
-case the generated shim translates the record to two private scalar lanes
+by-value inputs. For determinant, SysV x64 passes the records in RDI/RSI
+and RDX/RCX with out in R8. AAPCS64 and Darwin arm64 use x0–x3 with out
+in x4. Windows x64 passes indirect copies in RCX and RDX with out in R8.
+The shim translates each record to two private i64 lanes in field order
 and reassembles the by-value argument for the host import. No application
 code should call the private symbols. The compiler's private R6C2 metadata
 adds a single import-presence byte and encodes CPair as a single parameter
-with wire tag 6. Scalar-only modules retain the R6C1 encoding.
+with wire tag 6. The two-input entry begins with bytes `02 02 06 06`
+(arity, i64 result, two records). Older CLIs reject this entry.
+Scalar-only modules retain the R6C1 encoding.
 
 Inputs are copied. Only the caller owns the output slot, which must stay
 writable and aligned through return. A null output fails before invoking
-the host. On a trap the slot is unchanged. Any effects of an already
+the host (status 2). The output may alias an input field in the caller
+because both records have already been copied. Each multiplication and
+the subtraction are checked. On overflow (status 3) the slot is unchanged,
+even when the mathematical products would cancel. Any effects of an already
 completed host call remain. The host must return normally with a valid
 `int64_t`, preserve the platform ABI, and avoid reentry, exceptions across
 the boundary or nonlocal jumps. Do not retain references to argument
@@ -163,6 +174,18 @@ storage. The provider is trusted native code with the process's authority.
 No dynamic function addresses, callbacks, record results, alternate layouts
 or host error channels are available. The native host verification above
 runs both C and C++ consumers for this profile in addition to scalar tests.
+
+### Dynamic loading boundary
+
+The [typed loader](stage6-pair.md) is independent of this ABI. Generic
+library handles allow symbol presence checks and close. They cannot be
+converted into callable handles. The build-time trusted pair provider uses
+`runelle_pair_call_v2(int64_t, int64_t, int64_t *)` with two scalar inputs.
+Its [origin checks](stage6-pair-origin.md) and signature tag guard against
+binding mistakes. Trust the library and its dependencies before loading
+because native constructors can run before validation. Closing consumes
+the typed handle. An already returned result remains caller-owned until
+freed. Neither CPair export is a dynamic import.
 
 ## Optional C records over scalar exports
 

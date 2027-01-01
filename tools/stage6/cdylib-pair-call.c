@@ -20,7 +20,33 @@ static_assert(sizeof(rn6_pair) == 16, "pair size");
 static_assert(offsetof(rn6_pair, first) == 0, "first offset");
 static_assert(offsetof(rn6_pair, second) == 8, "second offset");
 
+static void two_pairs(void) {
+    int32_t (*det)(rn6_pair, rn6_pair, int64_t *) = rn6_determinant;
+    rn6_pair left = {2, 3};
+    rn6_pair right = {5, 7};
+    rn6_pair exact = {9007199254740993LL, 9007199254740992LL};
+    rn6_pair ones = {1, 1};
+    rn6_pair high = {INT64_MAX, -1};
+    rn6_pair low = {INT64_MIN, 1};
+    rn6_pair twice = {2, 2};
+    rn6_pair huge = {INT64_MAX, INT64_MAX};
+    int64_t out = 99;
+    assert(det(left, right, NULL) == 2);
+    assert(det(left, right, &out) == 0 && out == -1);
+    assert(det(right, left, &out) == 0 && out == 1);
+    assert(det(left, left, &out) == 0 && out == 0);
+    assert(det(exact, ones, &out) == 0 && out == 1);
+    out = -81;
+    assert(det(high, ones, &out) == 3 && out == -81);
+    assert(det(low, ones, &out) == 3 && out == -81);
+    /* Equal products would cancel, but the first overflow still traps. */
+    assert(det(huge, twice, &out) == 3 && out == -81);
+    assert(det(left, right, &right.first) == 0);
+    assert(right.first == -1 && right.second == 7 && left.first == 2 && left.second == 3);
+}
+
 int main(void) {
+    two_pairs();
     int32_t (*combine)(rn6_pair, int64_t *) = rn6_combine;
     int64_t out = -99;
     rn6_pair skipped = {3, 5};
