@@ -2518,6 +2518,51 @@ fn owner_runtime(fid: i64, param: i64, result: i64) -> i64 {
   return fid
 }
 
+// Acquire in source order. Register immediately so a later size
+// expression that returns via ? unwinds exactly the completed prefix.
+fn acquire_buffer(drop: i64) -> i64 {
+  if token_kind() == TK_STR {
+    let literal = FN_BASE + get(G_STR_RO_FID) * 16
+    chk(get(literal + 1) == 0 && get(literal + 2) != 0)
+    if get(literal + 7) != 0 || get(literal + 5) != 0 {
+      let p = FN_SPARAM_BASE + get(literal + 8)
+      chk(get(literal + 9) == 2 && get(literal + 5) == TY_HANDLE)
+      chk(get(p) == TY_U64 && get(p + 1) == TY_U64)
+    }
+    parse_primary()
+  } else {
+    let alloc = owner_runtime(get(G_R6_ALLOC_FID), TY_U64, TY_HANDLE)
+    let callee = expect_ident()
+    chk(find_fn(callee) == alloc && loc_find(callee) < 0)
+    expect_ch(40)
+    parse_expr()
+    chk(expr_type() == TY_U64)
+    expect_ch(41)
+    mark_ext_used(alloc)
+    ir_argument(TY_U64, expr_vr(), 0)
+    emit_call_finish(0, alloc, 1, TY_HANDLE, -1)
+  }
+  chk(expr_type() == TY_HANDLE)
+  let h = expr_vr()
+  push_cleanup(drop, h, TY_HANDLE)
+  return h
+}
+
+// The second vreg occupies an unnamed adjacent scalar local. Only
+// the named binding carries access state and owns cleanup entries.
+fn owner_count(id: i64) -> i64 {
+  if id < 0 { return 0 }
+  let b = LOC_BASE + id * 8
+  if get(b + 7) == 2 { return struct_field_cnt(get(b + 1) - TY_STRUCT_BASE) }
+  return 1
+}
+
+fn owner_field(b: i64, sym: i64) -> i64 {
+  let fi = find_struct_field(get(b + 1) - TY_STRUCT_BASE, sym)
+  chk(fi >= 0)
+  return get(b + fi * 8 + 3)
+}
+
 // For scoped buffers (+7 = 1 or 2), +5 is the cleanup depth and
 // +6 is the compile-time state: exclusive 0, shared 1, consumed 2.
 // Aliases retain the exact nominal type and vreg. No handle expression
@@ -2534,6 +2579,7 @@ fn transfer_buffer(name: i64, owner: i64, moving: i64) -> i64 {
   let id = loc_add_scalar(name, get(b + 1), 0, get(b + 3))
   let dest = LOC_BASE + id * 8
   put(dest + 7, kind)
+  if owner_count(src) == 2 { loc_add_scalar(0, TY_HANDLE, 0, local_vr(src + 1)) }
   if moving != 0 {
     // Require the current owner's release on top. The successor pops
     // that registration on fallthrough. Both scopes share the same
@@ -2574,43 +2620,35 @@ fn parse_using(owner: i64) -> i64 {
       }
     }
   }
-  if sid >= 0 {
-    chk(struct_field_cnt(sid) == 1 && private_depth(sid) == 1 && struct_field_ty(sid, 0) == TY_HANDLE)
-    next_tok() expect_ch(123)
-    chk(expect_ident() == struct_field_sym(sid, 0))
-    expect_ch(58)
-  }
   let drop = owner_runtime(get(G_R6_FREE_FID), TY_HANDLE, TY_I64)
   put(F_HAS_DEFER, 1)
   put(F_GUARD_ARITH, 1)
-  if token_kind() == TK_STR {
-    let literal = FN_BASE + get(G_STR_RO_FID) * 16
-    chk(get(literal + 1) == 0 && get(literal + 2) != 0)
-    if get(literal + 7) != 0 || get(literal + 5) != 0 {
-      let p = FN_SPARAM_BASE + get(literal + 8)
-      chk(get(literal + 9) == 2 && get(literal + 5) == TY_HANDLE)
-      chk(get(p) == TY_U64 && get(p + 1) == TY_U64)
-    }
-    parse_primary()
-  } else {
-    let alloc = owner_runtime(get(G_R6_ALLOC_FID), TY_U64, TY_HANDLE)
-    let callee = expect_ident()
-    chk(find_fn(callee) == alloc && loc_find(callee) < 0)
-    expect_ch(40)
-    parse_expr()
-    chk(expr_type() == TY_U64)
-    expect_ch(41)
-    mark_ext_used(alloc)
-    ir_argument(TY_U64, expr_vr(), 0)
-    emit_call_finish(0, alloc, 1, TY_HANDLE, -1)
+  let mut first = 0
+  let mut count = 1
+  if sid >= 0 {
+    count = struct_field_cnt(sid)
+    chk(count >= 1 && count <= 2 && private_depth(sid) == 1)
+    chk(struct_field_ty(sid, 0) == TY_HANDLE)
+    if count == 2 { chk(struct_field_ty(sid, 1) == TY_HANDLE) }
+    next_tok() expect_ch(123)
+    first = find_struct_field(sid, expect_ident())
+    chk(first >= 0)
+    expect_ch(58)
   }
-  chk(expr_type() == TY_HANDLE)
-  let h = expr_vr()
-  let saved = get(F_LOC_CNT)
+  let mut h = acquire_buffer(drop)
+  let mut other = -1
+  if count == 2 {
+    expect_ch(44)
+    chk(expect_ident() == struct_field_sym(sid, 1 - first))
+    expect_ch(58)
+    let second = acquire_buffer(drop)
+    if first == 0 { other = second } else { other = h h = second }
+  }
   if sid >= 0 { expect_ch(125) }
+  let saved = get(F_LOC_CNT)
   let id = loc_add_scalar(name, if sid < 0 { TY_HANDLE } else { TY_STRUCT_BASE + sid }, 0, h)
   put(LOC_BASE + id * 8 + 7, if sid < 0 { 1 } else { 2 })
-  push_cleanup(drop, h, TY_HANDLE)
+  if count == 2 { loc_add_scalar(0, TY_HANDLE, 0, other) }
   put(LOC_BASE + id * 8 + 5, get(F_CLEAN_SP))
   parse_block(id)
   put(F_LOC_CNT, saved)
@@ -5045,11 +5083,11 @@ fn parse_primary() -> i64 {
     if get(LOC_BASE + lid * 8 + 7) != 0 {
       let owner = LOC_BASE + lid * 8
       chk(get(owner + 6) < 2)
+      let mut h = get(owner + 3)
       if get(owner + 7) == 2 {
         expect_ch(46)
-        chk(expect_ident() == struct_field_sym(get(owner + 1) - TY_STRUCT_BASE, 0))
+        h = owner_field(owner, expect_ident())
       }
-      let h = get(owner + 3)
       if token_kind() == 91 { return parse_byte_index(h, 0) }
       expect_ch(46)
       chk(short_name(expect_ident()) == 0x6c656e) // len
@@ -5451,7 +5489,7 @@ fn parse_local_value() -> i64 {
 // Only a fresh owner or its direct successor may take over this
 // block's release. Branches, expression blocks and loops pass -1.
 fn parse_block(owner: i64) -> i64 {
-  let cleanup = get(F_CLEAN_SP) - (if owner >= 0 { 1 } else { 0 })
+  let cleanup = get(F_CLEAN_SP) - owner_count(owner)
   let saved_loc = get(F_LOC_CNT)
   let mut tail = 0
   expect_ch(123)
@@ -5814,8 +5852,8 @@ fn parse_one_stmt(owner: i64) -> i64 {
         let lid = loc_find(sym)
         let b = LOC_BASE + lid * 8
         if lid >= 0 && get(b + 7) == 2 {
-          chk(get(b + 6) == 0 && fsym == struct_field_sym(get(b + 1) - TY_STRUCT_BASE, 0))
-          return parse_byte_index(get(b + 3), 1)
+          chk(get(b + 6) == 0)
+          return parse_byte_index(owner_field(b, fsym), 1)
         }
       }
       // Only consume names in lookahead. Calls and other expressions
