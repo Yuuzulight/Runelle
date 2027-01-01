@@ -155,7 +155,10 @@ The optional `runelle2-migrate-core` is built from
 ABI (`r6_file_open`, `r6_stream_read`, `r6_file_close`). It reads one trusted,
 stable UTF-8 file up to 16 MiB. Preview and check follow normal host path
 and symlink rules. Preview prints the transformed bytes without inserting review
-comments. Review hints go to stderr. Direct output to a **different file**
+comments. Review hints on stderr use `REVIEW [symbol] line:column message`.
+Locations refer to the original input, with one-based lines and one-based
+UTF-16 columns. A successful `--check` can still report calls that require
+manual migration. Direct output to a **different file**
 because a shell redirect to the input would truncate it before migration.
 
 ```sh
