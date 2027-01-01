@@ -428,6 +428,14 @@ fn path_join_lit(dir: Handle, name: str) -> Handle {
 fn rmi_to_sibling_obj(rmi_path: Handle) -> Handle {
   if ends_with_lit(rmi_path, ".rmi") != 0i64 {
     let stem: Handle = str_slice(rmi_path, 0u64, r6_len(rmi_path) - 4u64)
+    if host_is("win64-coff") != 0i64 {
+      let obj: Handle = concat_free_r(stem, ".obj")
+      if r6_file_exists(obj) != 0i64 {
+        r6_free(stem)
+        return obj
+      }
+      r6_free(obj)
+    }
     return concat_free_both(stem, ".o")
   }
   return concat_free_r(rmi_path, ".o")
