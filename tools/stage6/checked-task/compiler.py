@@ -40,6 +40,12 @@ review = (here/'pass.runelle').read_text()
 if sys.argv[3:] == ['--socket']:
     # Specialize the closed grammar at compiler build time. No client rewrite.
     hook('0x3176742d2d', '0x3276742d2d')
+    # Factor common fixed-offset stores only for pure local or literal RHS.
+    # No expression with an observable evaluation moves across the index check.
+    for k in range(1, 7):
+        text = re.sub(r'\bput\(([a-z][a-z_0-9]*) \+ '+str(k)+r', ([a-z][a-z_0-9]*|[0-9]+)\)',
+                      rf'tv_store{k}(\1, \2)', text)
+        text += f'\nfn tv_store{k}(i:i64,v:i64)->i64 {{ return put(i+{k},v) }}\n'
     review = (review[:review.index('fn tv_commit(')]
               + review[review.index('fn tv_proof('):review.index('fn tv_check(')]
               + (here/'socket.runelle').read_text())

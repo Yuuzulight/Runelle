@@ -42,23 +42,60 @@ Thereafter only terminal frame cleanup retires the rotated token. The private
 compiler object alone is **not** a complete lowering. Linking it outside the
 pinned launcher omits the refusal obligation.
 
+## Local forwarding contract
+
+The forwarding extension starts at 1d606b28705a9142aaa2f171b76e6d04eff7d12f.
+The integrated tree 4ed520018c35b1e250a4087a97ff9b9ed7a37d9b changes
+registry installation and other independent tools. Its checked-task and
+async provider sources match that predecessor. Apply this delta once and
+retain the exact R12 SDK for this replay. A different installed inventory
+requires separate authentication.
+
+    "$NEW/bin/runelle2" run tests/checked-task/socket-v2/forwarding.runelle --task-profile checked-task-socket-v2
+
+With no helper, admission still takes owner directly. Optionally declare one
+through eight ordinary private functions between the roles and main. Each
+must have a distinct uppercase-initial name and a single Handle argument
+and Handle result. The compiler infers a consuming, returning contract from
+the checked body. The first function returns its parameter exactly once.
+Each later function returns the direct call of the previous function on
+its own parameter. There are no other effects or exits in the chain.
+Inductively, every call consumes one binding and returns exactly the same
+live token without duplication. No runtime generation changes at these
+local moves. After the issuer zero check, main must immediately bind
+`let routed = Last(owner)` and admit routed. The previous binding is
+dead for every subsequent expression. The compiler checks interned symbol
+identity, distinct roles, depth, direct target and return shape before
+ordinary lowering. These are static moves, with no promise of stack erasure.
+
+This proves linear forwarding, including nested calls, only. The signature
+alone conveys no ownership outside this pass. Branch-dependent returns,
+skipped links, earlier exits, scalar side arguments, arbitrary borrows,
+resource operations inside helpers, recursive calls, multiple live owners
+and cross-module transfer require flow-sensitive summaries and separately
+authenticated contracts. The previous ABI and refusal adapter are unchanged.
+
 ## Local receipts
 
 | Artifact | SHA-256 |
 |---|---|
 | R12 SDK inventory | 07f34a4e7e55f07bdc065ea5ab2d6a7179566333d73cfc399ef90c1413ba61f3 |
-| Three identical compiler objects, 379952 bytes | fbb548bcb5e2e2d1f1a39a4b4831500e7c49613115dc5c17022cc9fee01abab5 |
-| Socket compiler, 391728 bytes under 393216 | 9853b7dfbc0b51f483d08be0d3eff3946f9cc46858c761e7596dbb6a4a00785c |
-| Socket contract | 7186cd92f532c888b909a44f9341a1d71efa958ec307dc57f2e3aeabbdac809d |
-| Dual launcher | 45c4de9edec38f53b754c878a533bb81a14b46fa6d6b93abd79e0f57fc28cb2b |
-| Kit SHA256SUMS | 0c5e5d2d0775fab63711a7b55ee40764435a313f11af3dedb6b3c9c5ba306776 |
+| Three identical compiler objects, 379312 bytes | f9e4661813bdc025f47a2991e44c08370ef7204251e3e4981ee2edefb783ba51 |
+| Socket compiler, 392160 bytes under 393216 | 2ce4b607037230a1be76e60ad6fda17696d84fa211073682a4fc840f68358100 |
+| Socket contract | 8a2952aeaee17fc71b2ff8d8b3639b85da362c3a3c91e818b17159c563aa1feb |
+| Dual launcher | 3aebb9c9636d0979f0358c98577ffb253d987a43d1cca94835e7164a0b6ccffd |
+| Kit SHA256SUMS | 906574bae5735e098d20656a420266f6f2beb9c98610ca81b4866862e491532b |
 
 The installed test checks success, step fault, pre-cancel refusal, cancellation
 before dispatch, deadline on unreadable UDP and renamed roles. Each build
 matches a separate byte replay before observer relinking. The observer counts
 close and the fixture's single task_status read per cleanup, requiring close
-first. Six closes and five cleanups. The refused owner never entered a task.
-All 23 invalid clients and two profile swaps are check-only. Ten component
+first. The six existing and five forwarding cases cover
+depths two and eight, including refusal, cancellation and step error at
+depth two. The observer matches the issued token at rekey and the correct
+generation at drop. Eleven drops and closes, nine terminal cleanups.
+Two pre-cancelled admissions dropped the original token in the caller.
+All 23 existing and 23 new invalid clients and two profile swaps are check-only. Ten component
 changes are rejected on a disposable kit. The scalar suite retains nine native
 cases and 13 + 33 + 15 refusals. The wider 11-scenario C fixture is independent
 prior evidence, not checked-source coverage. No external traffic or foreign
