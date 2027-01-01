@@ -29,6 +29,10 @@ if [ -e "$prefix" ] || [ -L "$prefix" ]; then
     echo "refusing to replace existing prefix: $prefix" >&2
     exit 1
 fi
+case ${RUNELLE_INSTALL_REGISTRY:-off} in
+    off|curl|runtime) ;;
+    *) echo 'RUNELLE_INSTALL_REGISTRY must be off, curl or runtime' >&2; exit 2 ;;
+esac
 cc=${CC:-cc}
 cxx=${CXX:-c++}
 parent=$(dirname -- "$prefix")
@@ -65,6 +69,15 @@ cd "$tools/native"
 for tool in build-graph migrate lsp; do
     "$cxx" -std=c++17 -O2 "$tool.cpp" -Wl,-z,noexecstack -o "$bin/runelle2-${tool#build-}"
 done
+if [ "${RUNELLE_INSTALL_REGISTRY:-off}" != off ]; then
+    # Build in staging so errors never publish an incomplete SDK. Select
+    # the transport explicitly even when the caller has a runtime override.
+    tls_src=
+    if [ "$RUNELLE_INSTALL_REGISTRY" = runtime ]; then tls_src=$runtime; fi
+    RUNELLE_RUNTIME_SRC="$tls_src" RUNELLE_RC6="$bin/rc6" OUT="$tmp/registry" \
+        sh "$tools/registry/build.sh"
+    install -m 755 "$tmp/registry/runelle2-registry" "$bin/runelle2-registry"
+fi
 cd "$tmp/image"
 sha256sum bin/* stdlib/stage6/*.runelle > SHA256SUMS
 cd "$parent"
