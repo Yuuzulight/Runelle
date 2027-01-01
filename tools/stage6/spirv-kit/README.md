@@ -93,3 +93,10 @@ both-arm returns, first failure and the guard region. The BigInt oracle
 is shared with the PTX kit. Wasm parity covers lengths within the row.
 Run `node check-flow.js "$RC"` to validate all six inline helper operations
 in loops, reject forward calls and check arity 1, 16 and 17.
+
+Use `--tensor` to check 257 signed squared norms and the guard region.
+The kernel calls an ordered three-argument arithmetic helper inside the
+loop. The count is a logical prefix length and the descriptor stride is
+always 32 bytes. The adapter checks the four-word tensor shape, descriptor
+range and workgroup limits before dispatch. Run check-flow.js for eight
+additional conditional calls that compose two typed helpers.

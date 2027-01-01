@@ -63,6 +63,8 @@ int main(int argc,char **argv) {
     VkPhysicalDeviceFeatures f;
     vkGetPhysicalDeviceProperties(devices[i],&p);
     vkGetPhysicalDeviceFeatures(devices[i],&f);
+    if (p.limits.maxComputeWorkGroupCount[0] < N+1 ||
+        p.limits.maxPerStageDescriptorStorageBuffers < 2) continue;
     if (!f.shaderInt64 || (FLOAT_BITS==64 && !f.shaderFloat64)) continue;
     if (cpu ? p.deviceType!=VK_PHYSICAL_DEVICE_TYPE_CPU :
         (p.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU || p.vendorID!=0x10de ||
@@ -127,7 +129,8 @@ int main(int argc,char **argv) {
     infos[i]=(VkDescriptorBufferInfo){buf[i],views[i].offset_bytes,views[i].binding_bytes};
   }
   // The shader derives the active count from the input descriptor.
-  if (!r6_gpu_layout_ok(views[0],views[1],N,4) || views[0].binding_bytes!=N*32) {
+  R6GpuTensor tensor={N,sizeof(input[0])/sizeof(input[0][0]),views[0],views[1]};
+  if (!r6_gpu_tensor_ok(tensor,R6_VULKAN,4,N+1)) {
     fprintf(stderr,"Invalid Vulkan row shape or aliased allocation\n");
     return 2;
   }

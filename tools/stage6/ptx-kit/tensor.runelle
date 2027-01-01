@@ -1,0 +1,13 @@
+fn accumulate(a:i64,b:i64,c:i64)->i64 { return a + b * c }
+export fn tensor(x:i64,y:i64,z:i64,n:i64)->i64 {
+  geis n >= 0
+  geis n <= 3
+  let mut i = 0
+  let mut acc = 0
+  while i < n {
+    let v = ptr_get64(0u64,i,n)
+    acc = accumulate(acc,v,v)
+    i = i + 1
+  }
+  return acc
+}

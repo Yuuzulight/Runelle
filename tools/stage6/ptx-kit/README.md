@@ -121,3 +121,16 @@ the read, a bad index must fault before addition. A BigInt oracle covers
 257 rows including out-of-range lengths and values wider than 32 bits.
 Pass an absolute compiler path to also check Wasm on lengths 0–4.
 Larger or negative lengths test the GPU-specific row contract.
+
+## Bounded sum of squares
+
+Repeat the same preparation and launch procedure with tensor.runelle,
+tensor.ptx and `node prepare-tensor.js`. The four input words hold three
+signed i64 coordinates and a count. Two `geis` checks reject counts outside
+0–3 before any load. The loop reads the selected prefix of its own row
+and calls a private multiply-add helper with checked i64 arithmetic.
+The independent BigInt oracle covers unused extreme inputs, invalid counts,
+product overflow and overflow from adding individually valid squares.
+An optional absolute compiler path runs all 257 rows through Wasm in V8.
+Wasm checks trap versus success. The GPU verifier also distinguishes guard
+status 2 from arithmetic status 3 and checks all unused output words.

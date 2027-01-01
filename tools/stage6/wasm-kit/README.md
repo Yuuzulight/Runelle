@@ -189,3 +189,41 @@ does it copy the complete staged result to the caller. A failed invocation
 leaves the host output unchanged. The raw guest alone can write a partial
 block before trapping. The test exercises that distinction, stale handles,
 module substitution, grant reuse and overflow across block boundaries.
+
+## A scoped heap shared through a read grant
+
+`withHeap` uses two separately compiled, digest-pinned modules. The arena
+owns its page and imports nothing. The weighted sum receives only
+`runelle.input_at`. The host passes neither memory nor handles to the
+consumer. Run the focused test and example with Node 24 from the repo root.
+
+```sh
+node tools/stage6/wasm-kit/check-heap.js "$RC"
+node - "$RC" <<'JS'
+const {execFileSync}=require('node:child_process');
+const {withHeap}=require('./tools/stage6/wasm-kit/input');
+const build=(name,...flags)=>execFileSync(process.argv[2],
+  ['--target','wasm32',...flags,'tools/stage6/wasm-kit/'+name+'.runelle']);
+const result=withHeap(build('arena'),build('input','--wasm-input'),heap=>{
+  const block=heap.alloc(3n);
+  heap.store(block,1n,4n);
+  heap.store(block,2n,5n);
+  const read=heap.grant(block,1n,2n);
+  return heap.weighted(read);
+});
+console.log(result); // 14n
+JS
+```
+
+Only trusted host code should receive the whole scope. Give a reader just
+`weighted` and its opaque read token. BigInt counts and indices are checked
+before Wasm can truncate them. Values are signed i64. Each block can have
+one active grant, which freezes the entire block. Every `weighted` call
+uses a fresh consumer and reads only the granted range in order, once per
+element. A caught arithmetic trap leaves the block and grant unchanged.
+
+`revoke(read)` permits writes again. `release(block)` revokes and clears
+the slot. Exhaustion throws. Scope exit releases outstanding allocations
+and invalidates all operations, including after an uncaught trap. The host
+body runs synchronously. Returning a promise closes the scope immediately.
+Neither a token copied by shape nor one from another scope is accepted.
