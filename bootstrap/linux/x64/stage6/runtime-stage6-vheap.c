@@ -80,7 +80,45 @@
 #define R6_TLS      _Thread_local
 #endif
 
+/* Optional linker-owned records from -g objects. Match exact native return
+ * addresses only. No user handles, heap locks, paths or environment lookups.
+ * Ordinary builds have no records and never enter the unwinder. */
+#if defined(__GLIBC__) && defined(__ELF__)
+#include <execinfo.h>
+extern const unsigned char __start_r6sites[] __attribute__((weak,visibility("hidden")));
+extern const unsigned char __stop_r6sites[] __attribute__((weak,visibility("hidden")));
+
+static void r6_report_site(int code) {
+    uintptr_t cursor = (uintptr_t)__start_r6sites;
+    const uintptr_t end = (uintptr_t)__stop_r6sites;
+    if (!cursor || end <= cursor) return;
+
+    void *frames[32];
+    const int count = backtrace(frames, 32);
+    for (; end - cursor >= 8;) {
+        int32_t rel;
+        uint32_t size;
+        memcpy(&rel, (const void *)cursor, 4);
+        memcpy(&size, (const void *)(cursor + 4), 4);
+        if (!size || size > end - cursor - 8) return;
+        for (int i = 0; i < count; ++i) {
+            if ((uintptr_t)frames[i] == cursor + (uintptr_t)(intptr_t)rel) {
+                const char *msg = code == 2 ? "trap 2\n  at " : "trap 3\n  at ";
+                ssize_t written = write(STDERR_FILENO, msg, 12);
+                if (written == 12) written = write(STDERR_FILENO, (const void *)(cursor + 8), size);
+                (void)written;
+                return;
+            }
+        }
+        cursor += 8 + size;
+    }
+}
+#else
+#define r6_report_site(code) ((void)0)
+#endif
+
 static R6_NORETURN void r6_trap_safety(void) {
+    r6_report_site(2);
 #ifdef _WIN32
     ExitProcess(2U);
 #else
@@ -89,6 +127,7 @@ static R6_NORETURN void r6_trap_safety(void) {
 }
 
 static R6_NORETURN void r6_trap_fatal(void) {
+    r6_report_site(3);
 #ifdef _WIN32
     ExitProcess(3U);
 #else
