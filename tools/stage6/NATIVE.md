@@ -26,16 +26,40 @@ installer needs no network, JS engine or compiler sources. A completed
 binary image needs neither Python nor a C++ compiler for normal use.
 Keep the system C++ libraries and the host linker toolchain.
 
-For kits incorporating the #385 stream runtime, pass `--with-cores` to
-also build two experimental read-only Runelle programs. The graph planner
-compares explicit RMI and source snapshots. The migration preview processes
-one file up to 16 MiB. Neither replaces the full C++ command.
+## Experimental Runelle commands
+
+Use `--with-cores` during target installation with the Stage-6 stream and
+timed process runtime. This adds two Runelle executables. Keep using the
+C++ commands for manifests, directory migrations and other unsupported modes.
+The ordinary CLI dispatch stays unchanged.
+
+Run this Linux x64 example from a fresh private directory. Put the
+installed bin directory on PATH and set `BIN` to its absolute path.
 
 ```sh
-runelle2-graph-core --module math old.rmi new.rmi --sources old.runelle new.runelle
-runelle2-migrate-core --check legacy.runelle
-runelle2-migrate-core legacy.runelle
+printf '%s\n' 'module base' 'export fn value() -> Int { return 42i64 }' > base.runelle
+printf '%s\n' 'program' 'import base' 'extern fn r6_print_i64(n: i64) -> i64' \
+    'fn main() -> i64 { r6_print_i64(value()) return 0i64 }' > app.runelle
+runelle2-migrate-core base.runelle
+runelle2-migrate-core --write base.runelle
+runelle2-migrate-core --check base.runelle
+runelle2-graph-core build --rc6 "$BIN/rc6_3" --rt6 "$BIN/runtime-stage6-vheap.o" \
+    --cc /usr/bin/cc --cache-dir "$PWD/cache" --entry app \
+    --module app app.runelle --dep base --module base base.runelle
+./cache/app
 ```
+
+The app prints 42. Repeat the build to see both compiles and the link
+skipped. Use a dedicated private cache, trusted sources and tools, a
+stable system toolchain and a single writer. The cache contains copies
+of source and tool bytes. See [graph limits and snapshots](native/GRAPH.md).
+
+Migration defaults to a preview. Explicit writes handle one regular UTF-8
+file up to 16 MiB on Linux and macOS. The tool-only C adapter checks
+path components, file identity, metadata and content before replacing an
+eligible file. It rejects symlink and `..` components. Use a trusted, idle
+directory. A concurrent writer can still race the last check and rename.
+The installed application runtime does not contain this adapter.
 
 ## Linux x64 shell installation
 
@@ -116,8 +140,10 @@ support navigation. Effect diagnostics follow resolved calls transitively
 across open buffers. Open imported modules in the client for resolution.
 Unopened imports can produce MissingModule diagnostics. Clients supporting versioned
 document changes can request rename edits for unambiguous local variables
-and parameters. No cross-file rename or dynamic dispatch inference is provided. The server does not read
-project files, run a compiler or apply edits. It limits JSON messages
+and parameters. The default server reads no project files. To index up to
+eight named startup modules or request versioned rename edits for an
+exported function across open documents, see [workspace options](native/LSP.md).
+The server never runs a compiler or applies edits. It limits JSON messages
 to 1 MiB, open documents to 64 and combined source to 4 MiB. Legacy
 workspace and module resolution remain available through the JS server.
 
