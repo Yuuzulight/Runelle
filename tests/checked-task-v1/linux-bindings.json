@@ -1,0 +1,110 @@
+{
+  "abi": "sysv-x64",
+  "checked": false,
+  "cli": "955ce25e73a1de6897dce7ddb1ad239915421ba9ea83dbd10c090c8884c69d60",
+  "contract": "c8a4193f59234446c701c5982c487373ece3ecf3c1604a4b62b2d8b7e31679fb",
+  "modules": {
+    "s6_async_v1": {
+      "excluded": [
+        "task_block",
+        "task_dial_v1",
+        "task_poll",
+        "task_socket_v1",
+        "task_value"
+      ],
+      "operations": {
+        "loop_add": {
+          "declaration": "export fn loop_add(s: Handle, step: fn(Handle) -> i64, cleanup: fn(Handle) -> i64, ctx: i64, ms: i64) -> i64",
+          "offset": 2231,
+          "rmi": "FN loop_add 5 Handle u64 u64 i64 i64 -> i64"
+        },
+        "loop_new": {
+          "declaration": "export fn loop_new(token: Handle, ms: i64, helpers: i64) -> Handle",
+          "offset": 1415,
+          "rmi": "FN loop_new 3 Handle i64 i64 -> Handle"
+        },
+        "loop_run": {
+          "declaration": "export fn loop_run(s: Handle) -> i64",
+          "offset": 11047,
+          "rmi": "FN loop_run 1 Handle -> i64"
+        },
+        "task_context": {
+          "declaration": "export fn task_context(f: Handle) -> i64",
+          "offset": 3378,
+          "rmi": "FN task_context 1 Handle -> i64"
+        },
+        "task_pc": {
+          "declaration": "export fn task_pc(f: Handle) -> i64",
+          "offset": 3447,
+          "rmi": "FN task_pc 1 Handle -> i64"
+        },
+        "task_sleep": {
+          "declaration": "export fn task_sleep(f: Handle, pc: i64, ms: i64) -> i64",
+          "offset": 3813,
+          "rmi": "FN task_sleep 3 Handle i64 i64 -> i64"
+        },
+        "task_status": {
+          "declaration": "export fn task_status(f: Handle) -> i64",
+          "offset": 3578,
+          "rmi": "FN task_status 1 Handle -> i64"
+        },
+        "task_yield": {
+          "declaration": "export fn task_yield(f: Handle, pc: i64) -> i64",
+          "offset": 3727,
+          "rmi": "FN task_yield 2 Handle i64 -> i64"
+        }
+      },
+      "sha256": "5ad85f25092d86758fb8c2abccff42aed558719974ef950adfc73c8766506aae",
+      "source": "async-v1/async.runelle"
+    },
+    "s6_reactor": {
+      "excluded": [
+        "cancel_is_cancelled",
+        "cb_allow",
+        "cb_free",
+        "cb_new",
+        "cb_record_err",
+        "cb_record_ok",
+        "cb_state",
+        "limiter_free",
+        "limiter_new",
+        "limiter_tokens",
+        "limiter_try_acquire",
+        "reactor_free",
+        "reactor_new",
+        "reactor_now",
+        "reactor_pending",
+        "reactor_schedule_after",
+        "reactor_schedule_at",
+        "reactor_tick"
+      ],
+      "operations": {
+        "cancel": {
+          "declaration": "export fn cancel(tok: Handle) -> i64",
+          "offset": 6200,
+          "rmi": "FN cancel 1 Handle -> i64"
+        },
+        "cancel_free": {
+          "declaration": "export fn cancel_free(tok: Handle) -> i64",
+          "offset": 6403,
+          "rmi": "FN cancel_free 1 Handle -> i64"
+        },
+        "cancel_new": {
+          "declaration": "export fn cancel_new() -> Handle",
+          "offset": 6133,
+          "rmi": "FN cancel_new 0 -> Handle"
+        }
+      },
+      "sha256": "01669443df0b1b04c6aef047dbb7a06bf29192fd31b78b0fec802000c67eb10d",
+      "source": "stdlib/stage6/reactor.runelle"
+    }
+  },
+  "profile": "scalar-snapshot-v1",
+  "provider": "2bc1d091ccf19370ee41cc1a298506098aad17f88eb2ccb39b288f836c499188",
+  "sdk_inventory": "0e55c369c17de3ea3b16d76dc6241a3615e62b1327e23fee66a5f20752099f03",
+  "selector": [
+    "--task-profile",
+    "checked-task-v1"
+  ],
+  "target": "x64-elf"
+}
