@@ -1,0 +1,16 @@
+diff --git a/bootstrap/linux/x64/stage6/runellec6-selfhost.runelle b/bootstrap/linux/x64/stage6/runellec6-selfhost.runelle
+index 163d996..77b2b0e 100644
+--- a/bootstrap/linux/x64/stage6/runellec6-selfhost.runelle
++++ b/bootstrap/linux/x64/stage6/runellec6-selfhost.runelle
+@@ -7180,8 +7180,9 @@ fn regalloc_class(is_xmm: i64, pool_base: i64, pool_cnt: i64, call_cnt: i64) ->
+     // Assign homes before emission. A victim needs a fresh whole-lifetime
+     // slot: a free slot at st may have been occupied earlier in its life.
+     if chosen < 0 && is_xmm == 0 && crosses == 0 && evicted < 4 &&
+-       get(F_HAS_VEC) != 0 && debug_enabled() == 0 && get(D_NOOPT) == 0 &&
+-       vr_read_used(vr) >= 2 {
++       debug_enabled() == 0 && get(D_NOOPT) == 0 &&
++       vr_read_used(vr) >= 2 &&
++       (get(F_HAS_VEC) != 0 || (st >= 0 && ir_op(st) == IR_MEM_LOAD)) {
+       let mut best = vr_read_used(vr)
+       let mut victim = -1
+       k = 0
