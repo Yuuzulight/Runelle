@@ -503,3 +503,17 @@ jobs:
             fs.rmSync(dir, { recursive: true, force: true });
           }
           EOF
+
+      # Diagnostic only for the R9 -> R10 review. Keep the original test result.
+      - name: Check out the frozen incremental timing reference
+        if: ${{ !cancelled() && github.event.pull_request.base.sha == 'bc967165af42896b299926c8bb619f938a198587' && github.head_ref == 'codex/stage6-integration-r10' }}
+        id: reference
+        uses: actions/checkout@v4
+        with:
+          ref: bc967165af42896b299926c8bb619f938a198587
+          path: .incremental-reference
+          persist-credentials: false
+
+      - name: Compare alternating incremental CLI runs on Intel macOS
+        if: ${{ !cancelled() && steps.reference.outcome == 'success' }}
+        run: node tools/ci/compare-incremental.cjs .incremental-reference
