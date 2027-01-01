@@ -1,0 +1,188 @@
+// Runelle Stage-6d Standard Library: Strict RFC 3629 UTF-8 Validation & Decoding
+// Pure Stage-6c Runelle (SROA 2-field Utf8Step, zero heap allocation on scan/decode)
+module s6_utf8
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+
+export struct Utf8Step {
+  cp: i64,
+  next_off: u64,
+}
+
+fn s6u8_is_cont(b: i64) -> i64 {
+  if b >= 128i64 && b <= 191i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn s6u8_decode_ptr(p: u64, n: u64, off: u64) -> Utf8Step {
+  if off >= n {
+    return Utf8Step { cp: -1i64, next_off: off }
+  }
+  let rem: u64 = n - off
+  let b0: i64 = ptr_get8(p, off, n)
+  if b0 <= 127i64 {
+    return Utf8Step { cp: b0, next_off: off + 1u64 }
+  }
+  if b0 >= 194i64 && b0 <= 223i64 {
+    if rem < 2u64 {
+      return Utf8Step { cp: -1i64, next_off: off }
+    }
+    let b1: i64 = ptr_get8(p, off + 1u64, n)
+    if s6u8_is_cont(b1) == 0i64 {
+      return Utf8Step { cp: -1i64, next_off: off }
+    }
+    let cp2: i64 = shl(b0 & 31i64, 6u64) | (b1 & 63i64)
+    return Utf8Step { cp: cp2, next_off: off + 2u64 }
+  }
+  if b0 >= 224i64 && b0 <= 239i64 {
+    if rem < 3u64 {
+      return Utf8Step { cp: -1i64, next_off: off }
+    }
+    let b1: i64 = ptr_get8(p, off + 1u64, n)
+    let b2: i64 = ptr_get8(p, off + 2u64, n)
+    if s6u8_is_cont(b2) == 0i64 {
+      return Utf8Step { cp: -1i64, next_off: off }
+    }
+    if b0 == 224i64 {
+      if b1 < 160i64 || b1 > 191i64 {
+        return Utf8Step { cp: -1i64, next_off: off }
+      }
+    } else if b0 == 237i64 {
+      // Reject UTF-16 surrogates U+D800..U+DFFF (ED A0..BF 80..BF)
+      if b1 < 128i64 || b1 > 159i64 {
+        return Utf8Step { cp: -1i64, next_off: off }
+      }
+    } else {
+      if s6u8_is_cont(b1) == 0i64 {
+        return Utf8Step { cp: -1i64, next_off: off }
+      }
+    }
+    let cp3: i64 = shl(b0 & 15i64, 12u64) | shl(b1 & 63i64, 6u64) | (b2 & 63i64)
+    return Utf8Step { cp: cp3, next_off: off + 3u64 }
+  }
+  if b0 >= 240i64 && b0 <= 244i64 {
+    if rem < 4u64 {
+      return Utf8Step { cp: -1i64, next_off: off }
+    }
+    let b1: i64 = ptr_get8(p, off + 1u64, n)
+    let b2: i64 = ptr_get8(p, off + 2u64, n)
+    let b3: i64 = ptr_get8(p, off + 3u64, n)
+    if s6u8_is_cont(b2) == 0i64 || s6u8_is_cont(b3) == 0i64 {
+      return Utf8Step { cp: -1i64, next_off: off }
+    }
+    if b0 == 240i64 {
+      if b1 < 144i64 || b1 > 191i64 {
+        return Utf8Step { cp: -1i64, next_off: off }
+      }
+    } else if b0 == 244i64 {
+      // Reject scalars > U+10FFFF (F4 90..BF ...)
+      if b1 < 128i64 || b1 > 143i64 {
+        return Utf8Step { cp: -1i64, next_off: off }
+      }
+    } else {
+      if s6u8_is_cont(b1) == 0i64 {
+        return Utf8Step { cp: -1i64, next_off: off }
+      }
+    }
+    let cp4: i64 = shl(b0 & 7i64, 18u64) | shl(b1 & 63i64, 12u64) | shl(b2 & 63i64, 6u64) | (b3 & 63i64)
+    return Utf8Step { cp: cp4, next_off: off + 4u64 }
+  }
+  return Utf8Step { cp: -1i64, next_off: off }
+}
+
+// Returns 1 if `s` is valid RFC 3629 UTF-8 (empty string is valid), else 0.
+export fn utf8_valid(s: str) -> i64 {
+  if r6_len(s) == 0u64 {
+    return 1i64
+  }
+  tether s as p, n {
+    let mut off: u64 = 0u64
+    while off < n {
+      let step: Utf8Step = s6u8_decode_ptr(p, n, off)
+      if step.cp < 0i64 {
+        return 0i64
+      }
+      off = step.next_off
+    }
+  }
+  return 1i64
+}
+
+// Returns the number of Unicode scalar values in `s`, or -1 if `s` contains invalid UTF-8.
+export fn utf8_codepoint_count(s: str) -> i64 {
+  if r6_len(s) == 0u64 {
+    return 0i64
+  }
+  let mut cnt: i64 = 0i64
+  tether s as p, n {
+    let mut off: u64 = 0u64
+    while off < n {
+      let step: Utf8Step = s6u8_decode_ptr(p, n, off)
+      if step.cp < 0i64 {
+        return -1i64
+      }
+      off = step.next_off
+      cnt = cnt + 1i64
+    }
+  }
+  return cnt
+}
+
+// Decodes one RFC 3629 UTF-8 scalar starting at byte offset `off`.
+// Returns Utf8Step { cp: -1, next_off: off } on invalid, truncated, or out-of-bounds offset.
+export fn utf8_decode_at(s: str, off: u64) -> Utf8Step {
+  if r6_len(s) == 0u64 {
+    return Utf8Step { cp: -1i64, next_off: off }
+  }
+  tether s as p, n {
+    return s6u8_decode_ptr(p, n, off)
+  }
+  return Utf8Step { cp: -1i64, next_off: off }
+}
+
+// Encodes Unicode scalar value `cp` into a 1..4 byte UTF-8 String.
+// Returns an empty String (len 0) if `cp` is negative, > U+10FFFF, or a UTF-16 surrogate.
+export fn utf8_encode_cp(cp: i64) -> String {
+  if cp < 0i64 || cp > 1114111i64 {
+    return r6_alloc(0u64)
+  }
+  if cp >= 55296i64 && cp <= 57343i64 {
+    return r6_alloc(0u64)
+  }
+  let u: u64 = u64(cp)
+  if u <= 127u64 {
+    let out: Handle = r6_alloc(1u64)
+    tether out as p, n {
+      ptr_set8(p, 0u64, n, cp)
+    }
+    return out
+  }
+  if u <= 2047u64 {
+    let out: Handle = r6_alloc(2u64)
+    tether out as p, n {
+      ptr_set8(p, 0u64, n, i64(192u64 | shr(u, 6u64)))
+      ptr_set8(p, 1u64, n, i64(128u64 | (u & 63u64)))
+    }
+    return out
+  }
+  if u <= 65535u64 {
+    let out: Handle = r6_alloc(3u64)
+    tether out as p, n {
+      ptr_set8(p, 0u64, n, i64(224u64 | shr(u, 12u64)))
+      ptr_set8(p, 1u64, n, i64(128u64 | (shr(u, 6u64) & 63u64)))
+      ptr_set8(p, 2u64, n, i64(128u64 | (u & 63u64)))
+    }
+    return out
+  }
+  let out: Handle = r6_alloc(4u64)
+  tether out as p, n {
+    ptr_set8(p, 0u64, n, i64(240u64 | shr(u, 18u64)))
+    ptr_set8(p, 1u64, n, i64(128u64 | (shr(u, 12u64) & 63u64)))
+    ptr_set8(p, 2u64, n, i64(128u64 | (shr(u, 6u64) & 63u64)))
+    ptr_set8(p, 3u64, n, i64(128u64 | (u & 63u64)))
+  }
+  return out
+}

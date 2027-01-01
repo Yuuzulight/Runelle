@@ -1,0 +1,72 @@
+// Runelle Stage-6d Standard Library: Native OS Threads & Parallel Dispatch
+// Built on the portable C11 Stage-6d runtime (POSIX pthreads / Win32 threads).
+module s6_thread
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+
+extern fn r6_thread_spawn(fn_ptr: u64, arg: i64) -> Handle
+extern fn r6_thread_join(th: Handle) -> i64
+extern fn r6_thread_id() -> u64
+extern fn r6_cpu_count() -> i64
+extern fn r6_sleep_ms(ms: i64) -> i64
+extern fn r6_yield() -> i64
+
+// Spawns a new OS thread running f(arg) and returns its generational thread handle.
+export fn thread_spawn(f: fn(i64) -> i64, arg: i64) -> Handle {
+  return r6_thread_spawn(u64(f), arg)
+}
+
+// Joins thread handle th, cleans up runtime state, and returns the thread's i64 result.
+// Traps exit 2 on invalid, double-join, or self-join.
+export fn thread_join(th: Handle) -> i64 {
+  return r6_thread_join(th)
+}
+
+// Returns the calling thread's monotonic positive ID (main thread == 1).
+export fn thread_id() -> u64 {
+  return r6_thread_id()
+}
+
+// Returns the available hardware CPU count clamped to 1..1024.
+export fn cpu_count() -> i64 {
+  return r6_cpu_count()
+}
+
+// Sleeps the calling thread for ms milliseconds; traps exit 2 if ms < 0.
+export fn sleep_ms(ms: i64) -> i64 {
+  return r6_sleep_ms(ms)
+}
+
+// Hints the OS scheduler to yield the current thread's time slice.
+export fn yield_now() -> i64 {
+  return r6_yield()
+}
+
+// Spawns n threads calling f(0)..f(n-1), joins all of them, and returns the sum of their results.
+// Traps exit 2 if n < 0.
+export fn parallel_run_n(n: i64, f: fn(i64) -> i64) -> i64 {
+  geis n >= 0i64
+  if n == 0i64 {
+    return 0i64
+  }
+  let fp: u64 = u64(f)
+  let handles: Handle = r6_alloc(u64(n) * 8u64)
+  let mut i: i64 = 0i64
+  while i < n {
+    let th: Handle = r6_thread_spawn(fp, i)
+    r6_set64(handles, u64(i), i64(u64(th)))
+    i = i + 1i64
+  }
+  let mut total: i64 = 0i64
+  let mut j: i64 = 0i64
+  while j < n {
+    let th: Handle = Handle(u64(r6_get64(handles, u64(j))))
+    total = total + r6_thread_join(th)
+    j = j + 1i64
+  }
+  r6_free(handles)
+  return total
+}

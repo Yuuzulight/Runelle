@@ -1,0 +1,325 @@
+// Runelle Stage-6d Standard Library: Native 64-Bit Hashing & Hex Encoding
+// Pure Stage-6c Runelle (FNV-1a64, IEEE 802.3 CRC32, FIPS 180-4 SHA-256, Hex)
+module s6_hash
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+fn s6h_hex_char(v: u64) -> i64 {
+  if v < 10u64 {
+    return 48i64 + i64(v)
+  }
+  return 87i64 + i64(v)
+}
+
+fn s6h_u32_add(a: u64, b: u64) -> u64 {
+  return (a + b) & 0xFFFFFFFFu64
+}
+
+fn s6h_u32_rotr(x: u64, n: u64) -> u64 {
+  let v: u64 = x & 0xFFFFFFFFu64
+  return (shr(v, n) | shl(v, 32u64 - n)) & 0xFFFFFFFFu64
+}
+
+// 64-bit FNV-1a hash over byte slice [off .. off + len) of handle `h`.
+export fn fnv1a64_slice(h: Handle, off: u64, len: u64) -> u64 {
+  let total: u64 = r6_len(h)
+  geis off <= total && len <= total - off
+  let mut acc: u64 = 14695981039346656037u64
+  if len == 0u64 {
+    return acc
+  }
+  tether h as p, n {
+    let mut i: u64 = 0u64
+    while i < len {
+      let b: i64 = ptr_get8(p, off + i, n)
+      acc = (acc ^ u64(b)) * 1099511628211u64
+      i = i + 1u64
+    }
+  }
+  return acc
+}
+
+// 64-bit FNV-1a hash over all bytes of handle `h`.
+export fn fnv1a64(h: Handle) -> u64 {
+  return fnv1a64_slice(h, 0u64, r6_len(h))
+}
+
+// IEEE 802.3 CRC-32 (reflected polynomial 0xEDB88320) over all bytes of `h`.
+export fn crc32(h: Handle) -> u64 {
+  let mut crc: u64 = 0xFFFFFFFFu64
+  let total: u64 = r6_len(h)
+  if total > 0u64 {
+    tether h as p, n {
+      let mut i: u64 = 0u64
+      while i < n {
+        let b: i64 = ptr_get8(p, i, n)
+        crc = crc ^ u64(b)
+        let mut bit: i64 = 0i64
+        while bit < 8i64 {
+          if (crc & 1u64) != 0u64 {
+            crc = shr(crc, 1u64) ^ 0xEDB88320u64
+          } else {
+            crc = shr(crc, 1u64)
+          }
+          bit = bit + 1i64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return (crc ^ 0xFFFFFFFFu64) & 0xFFFFFFFFu64
+}
+
+// Lowercase hexadecimal encoding of all bytes in handle `h`.
+export fn hex_encode(h: Handle) -> String {
+  let total: u64 = r6_len(h)
+  let out: Handle = r6_alloc(total * 2u64)
+  if total > 0u64 {
+    tether h as sp, sn {
+      tether out as dp, dn {
+        let mut i: u64 = 0u64
+        while i < sn {
+          let b: u64 = u64(ptr_get8(sp, i, sn)) & 255u64
+          let hi: u64 = shr(b, 4u64) & 15u64
+          let lo: u64 = b & 15u64
+          ptr_set8(dp, i * 2u64, dn, s6h_hex_char(hi))
+          ptr_set8(dp, i * 2u64 + 1u64, dn, s6h_hex_char(lo))
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+// FIPS 180-4 Section 4.2.2 SHA-256 round constants K[0..63] stored as 64-bit words.
+fn s6h_init_k() -> Handle {
+  let kh: Handle = r6_alloc(512u64)
+  tether kh as kp, kn {
+    let kw: u64 = kn / 8u64
+    ptr_set64(kp, 0u64, kw, i64(0x428a2f98u64))
+    ptr_set64(kp, 1u64, kw, i64(0x71374491u64))
+    ptr_set64(kp, 2u64, kw, i64(0xb5c0fbcfu64))
+    ptr_set64(kp, 3u64, kw, i64(0xe9b5dba5u64))
+    ptr_set64(kp, 4u64, kw, i64(0x3956c25bu64))
+    ptr_set64(kp, 5u64, kw, i64(0x59f111f1u64))
+    ptr_set64(kp, 6u64, kw, i64(0x923f82a4u64))
+    ptr_set64(kp, 7u64, kw, i64(0xab1c5ed5u64))
+    ptr_set64(kp, 8u64, kw, i64(0xd807aa98u64))
+    ptr_set64(kp, 9u64, kw, i64(0x12835b01u64))
+    ptr_set64(kp, 10u64, kw, i64(0x243185beu64))
+    ptr_set64(kp, 11u64, kw, i64(0x550c7dc3u64))
+    ptr_set64(kp, 12u64, kw, i64(0x72be5d74u64))
+    ptr_set64(kp, 13u64, kw, i64(0x80deb1feu64))
+    ptr_set64(kp, 14u64, kw, i64(0x9bdc06a7u64))
+    ptr_set64(kp, 15u64, kw, i64(0xc19bf174u64))
+    ptr_set64(kp, 16u64, kw, i64(0xe49b69c1u64))
+    ptr_set64(kp, 17u64, kw, i64(0xefbe4786u64))
+    ptr_set64(kp, 18u64, kw, i64(0x0fc19dc6u64))
+    ptr_set64(kp, 19u64, kw, i64(0x240ca1ccu64))
+    ptr_set64(kp, 20u64, kw, i64(0x2de92c6fu64))
+    ptr_set64(kp, 21u64, kw, i64(0x4a7484aau64))
+    ptr_set64(kp, 22u64, kw, i64(0x5cb0a9dcu64))
+    ptr_set64(kp, 23u64, kw, i64(0x76f988dau64))
+    ptr_set64(kp, 24u64, kw, i64(0x983e5152u64))
+    ptr_set64(kp, 25u64, kw, i64(0xa831c66du64))
+    ptr_set64(kp, 26u64, kw, i64(0xb00327c8u64))
+    ptr_set64(kp, 27u64, kw, i64(0xbf597fc7u64))
+    ptr_set64(kp, 28u64, kw, i64(0xc6e00bf3u64))
+    ptr_set64(kp, 29u64, kw, i64(0xd5a79147u64))
+    ptr_set64(kp, 30u64, kw, i64(0x06ca6351u64))
+    ptr_set64(kp, 31u64, kw, i64(0x14292967u64))
+    ptr_set64(kp, 32u64, kw, i64(0x27b70a85u64))
+    ptr_set64(kp, 33u64, kw, i64(0x2e1b2138u64))
+    ptr_set64(kp, 34u64, kw, i64(0x4d2c6dfcu64))
+    ptr_set64(kp, 35u64, kw, i64(0x53380d13u64))
+    ptr_set64(kp, 36u64, kw, i64(0x650a7354u64))
+    ptr_set64(kp, 37u64, kw, i64(0x766a0abbu64))
+    ptr_set64(kp, 38u64, kw, i64(0x81c2c92eu64))
+    ptr_set64(kp, 39u64, kw, i64(0x92722c85u64))
+    ptr_set64(kp, 40u64, kw, i64(0xa2bfe8a1u64))
+    ptr_set64(kp, 41u64, kw, i64(0xa81a664bu64))
+    ptr_set64(kp, 42u64, kw, i64(0xc24b8b70u64))
+    ptr_set64(kp, 43u64, kw, i64(0xc76c51a3u64))
+    ptr_set64(kp, 44u64, kw, i64(0xd192e819u64))
+    ptr_set64(kp, 45u64, kw, i64(0xd6990624u64))
+    ptr_set64(kp, 46u64, kw, i64(0xf40e3585u64))
+    ptr_set64(kp, 47u64, kw, i64(0x106aa070u64))
+    ptr_set64(kp, 48u64, kw, i64(0x19a4c116u64))
+    ptr_set64(kp, 49u64, kw, i64(0x1e376c08u64))
+    ptr_set64(kp, 50u64, kw, i64(0x2748774cu64))
+    ptr_set64(kp, 51u64, kw, i64(0x34b0bcb5u64))
+    ptr_set64(kp, 52u64, kw, i64(0x391c0cb3u64))
+    ptr_set64(kp, 53u64, kw, i64(0x4ed8aa4au64))
+    ptr_set64(kp, 54u64, kw, i64(0x5b9cca4fu64))
+    ptr_set64(kp, 55u64, kw, i64(0x682e6ff3u64))
+    ptr_set64(kp, 56u64, kw, i64(0x748f82eeu64))
+    ptr_set64(kp, 57u64, kw, i64(0x78a5636fu64))
+    ptr_set64(kp, 58u64, kw, i64(0x84c87814u64))
+    ptr_set64(kp, 59u64, kw, i64(0x8cc70208u64))
+    ptr_set64(kp, 60u64, kw, i64(0x90befffau64))
+    ptr_set64(kp, 61u64, kw, i64(0xa4506cebu64))
+    ptr_set64(kp, 62u64, kw, i64(0xbef9a3f7u64))
+    ptr_set64(kp, 63u64, kw, i64(0xc67178f2u64))
+  }
+  return kh
+}
+
+fn s6h_sha256_compress(src_p: u64, src_n: u64, src_off: u64, st_p: u64, k_p: u64, w_p: u64) -> i64 {
+  let mut i: u64 = 0u64
+  while i < 16u64 {
+    let off: u64 = src_off + i * 4u64
+    let b0: u64 = u64(ptr_get8(src_p, off, src_n)) & 255u64
+    let b1: u64 = u64(ptr_get8(src_p, off + 1u64, src_n)) & 255u64
+    let b2: u64 = u64(ptr_get8(src_p, off + 2u64, src_n)) & 255u64
+    let b3: u64 = u64(ptr_get8(src_p, off + 3u64, src_n)) & 255u64
+    let word: u64 = shl(b0, 24u64) | shl(b1, 16u64) | shl(b2, 8u64) | b3
+    ptr_set64(w_p, i, 64u64, i64(word))
+    i = i + 1u64
+  }
+  while i < 64u64 {
+    let w15: u64 = u64(ptr_get64(w_p, i - 15u64, 64u64))
+    let w2: u64 = u64(ptr_get64(w_p, i - 2u64, 64u64))
+    let w16: u64 = u64(ptr_get64(w_p, i - 16u64, 64u64))
+    let w7: u64 = u64(ptr_get64(w_p, i - 7u64, 64u64))
+    let s0: u64 = s6h_u32_rotr(w15, 7u64) ^ s6h_u32_rotr(w15, 18u64) ^ shr(w15, 3u64)
+    let s1: u64 = s6h_u32_rotr(w2, 17u64) ^ s6h_u32_rotr(w2, 19u64) ^ shr(w2, 10u64)
+    let wv: u64 = s6h_u32_add(s6h_u32_add(w16, s0), s6h_u32_add(w7, s1))
+    ptr_set64(w_p, i, 64u64, i64(wv))
+    i = i + 1u64
+  }
+
+  let mut a: u64 = u64(ptr_get64(st_p, 0u64, 8u64))
+  let mut b: u64 = u64(ptr_get64(st_p, 1u64, 8u64))
+  let mut c: u64 = u64(ptr_get64(st_p, 2u64, 8u64))
+  let mut d: u64 = u64(ptr_get64(st_p, 3u64, 8u64))
+  let mut e: u64 = u64(ptr_get64(st_p, 4u64, 8u64))
+  let mut f: u64 = u64(ptr_get64(st_p, 5u64, 8u64))
+  let mut g: u64 = u64(ptr_get64(st_p, 6u64, 8u64))
+  let mut hv: u64 = u64(ptr_get64(st_p, 7u64, 8u64))
+
+  i = 0u64
+  while i < 64u64 {
+    let sig1: u64 = s6h_u32_rotr(e, 6u64) ^ s6h_u32_rotr(e, 11u64) ^ s6h_u32_rotr(e, 25u64)
+    let ch: u64 = (e & f) ^ ((e ^ 0xFFFFFFFFu64) & g)
+    let ki: u64 = u64(ptr_get64(k_p, i, 64u64))
+    let wi: u64 = u64(ptr_get64(w_p, i, 64u64))
+    let t1: u64 = s6h_u32_add(s6h_u32_add(s6h_u32_add(hv, sig1), ch), s6h_u32_add(ki, wi))
+    let sig0: u64 = s6h_u32_rotr(a, 2u64) ^ s6h_u32_rotr(a, 13u64) ^ s6h_u32_rotr(a, 22u64)
+    let maj: u64 = (a & b) ^ (a & c) ^ (b & c)
+    let t2: u64 = s6h_u32_add(sig0, maj)
+
+    hv = g
+    g = f
+    f = e
+    e = s6h_u32_add(d, t1)
+    d = c
+    c = b
+    b = a
+    a = s6h_u32_add(t1, t2)
+    i = i + 1u64
+  }
+
+  ptr_set64(st_p, 0u64, 8u64, i64(s6h_u32_add(u64(ptr_get64(st_p, 0u64, 8u64)), a)))
+  ptr_set64(st_p, 1u64, 8u64, i64(s6h_u32_add(u64(ptr_get64(st_p, 1u64, 8u64)), b)))
+  ptr_set64(st_p, 2u64, 8u64, i64(s6h_u32_add(u64(ptr_get64(st_p, 2u64, 8u64)), c)))
+  ptr_set64(st_p, 3u64, 8u64, i64(s6h_u32_add(u64(ptr_get64(st_p, 3u64, 8u64)), d)))
+  ptr_set64(st_p, 4u64, 8u64, i64(s6h_u32_add(u64(ptr_get64(st_p, 4u64, 8u64)), e)))
+  ptr_set64(st_p, 5u64, 8u64, i64(s6h_u32_add(u64(ptr_get64(st_p, 5u64, 8u64)), f)))
+  ptr_set64(st_p, 6u64, 8u64, i64(s6h_u32_add(u64(ptr_get64(st_p, 6u64, 8u64)), g)))
+  ptr_set64(st_p, 7u64, 8u64, i64(s6h_u32_add(u64(ptr_get64(st_p, 7u64, 8u64)), hv)))
+  return 0i64
+}
+
+// Compute raw 32-byte big-endian FIPS 180-4 SHA-256 digest handle.
+export fn sha256_bytes(h: Handle) -> Handle {
+  let n: u64 = r6_len(h)
+  let st: Handle = r6_alloc(64u64)
+  let kh: Handle = s6h_init_k()
+  let wh: Handle = r6_alloc(512u64)
+  let blk: Handle = r6_alloc(64u64)
+  let out: Handle = r6_alloc(32u64)
+
+  tether st as st_p, st_n {
+    ptr_set64(st_p, 0u64, 8u64, i64(0x6a09e667u64))
+    ptr_set64(st_p, 1u64, 8u64, i64(0xbb67ae85u64))
+    ptr_set64(st_p, 2u64, 8u64, i64(0x3c6ef372u64))
+    ptr_set64(st_p, 3u64, 8u64, i64(0xa54ff53au64))
+    ptr_set64(st_p, 4u64, 8u64, i64(0x510e527fu64))
+    ptr_set64(st_p, 5u64, 8u64, i64(0x9b05688cu64))
+    ptr_set64(st_p, 6u64, 8u64, i64(0x1f83d9abu64))
+    ptr_set64(st_p, 7u64, 8u64, i64(0x5be0cd19u64))
+
+    tether kh as k_p, k_n {
+      tether wh as w_p, w_n {
+        tether blk as blk_p, blk_n {
+          let full_blocks: u64 = n / 64u64
+          let rem: u64 = n % 64u64
+          if n > 0u64 {
+            tether h as sp, sn {
+              let mut bi: u64 = 0u64
+              while bi < full_blocks {
+                s6h_sha256_compress(sp, sn, bi * 64u64, st_p, k_p, w_p)
+                bi = bi + 1u64
+              }
+              let base_rem: u64 = full_blocks * 64u64
+              let mut ri: u64 = 0u64
+              while ri < rem {
+                ptr_set8(blk_p, ri, blk_n, ptr_get8(sp, base_rem + ri, sn))
+                ri = ri + 1u64
+              }
+            }
+          }
+          ptr_set8(blk_p, rem, blk_n, 128i64)
+          if rem >= 56u64 {
+            s6h_sha256_compress(blk_p, blk_n, 0u64, st_p, k_p, w_p)
+            let mut z: u64 = 0u64
+            while z < 64u64 {
+              ptr_set8(blk_p, z, blk_n, 0i64)
+              z = z + 1u64
+            }
+          }
+          let bit_len: u64 = shl(n, 3u64)
+          ptr_set8(blk_p, 56u64, blk_n, i64(shr(bit_len, 56u64) & 255u64))
+          ptr_set8(blk_p, 57u64, blk_n, i64(shr(bit_len, 48u64) & 255u64))
+          ptr_set8(blk_p, 58u64, blk_n, i64(shr(bit_len, 40u64) & 255u64))
+          ptr_set8(blk_p, 59u64, blk_n, i64(shr(bit_len, 32u64) & 255u64))
+          ptr_set8(blk_p, 60u64, blk_n, i64(shr(bit_len, 24u64) & 255u64))
+          ptr_set8(blk_p, 61u64, blk_n, i64(shr(bit_len, 16u64) & 255u64))
+          ptr_set8(blk_p, 62u64, blk_n, i64(shr(bit_len, 8u64) & 255u64))
+          ptr_set8(blk_p, 63u64, blk_n, i64(bit_len & 255u64))
+          s6h_sha256_compress(blk_p, blk_n, 0u64, st_p, k_p, w_p)
+        }
+      }
+    }
+
+    tether out as op, on {
+      let mut wi: u64 = 0u64
+      while wi < 8u64 {
+        let wval: u64 = u64(ptr_get64(st_p, wi, 8u64))
+        let boff: u64 = wi * 4u64
+        ptr_set8(op, boff, on, i64(shr(wval, 24u64) & 255u64))
+        ptr_set8(op, boff + 1u64, on, i64(shr(wval, 16u64) & 255u64))
+        ptr_set8(op, boff + 2u64, on, i64(shr(wval, 8u64) & 255u64))
+        ptr_set8(op, boff + 3u64, on, i64(wval & 255u64))
+        wi = wi + 1u64
+      }
+    }
+  }
+
+  r6_free(blk)
+  r6_free(wh)
+  r6_free(kh)
+  r6_free(st)
+  return out
+}
+
+// Compute 64-character lowercase hex FIPS 180-4 SHA-256 digest String.
+export fn sha256_hex(h: Handle) -> String {
+  let dig: Handle = sha256_bytes(h)
+  let out: String = hex_encode(dig)
+  r6_free(dig)
+  return out
+}

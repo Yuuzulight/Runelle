@@ -1,0 +1,187 @@
+// Runelle Stage-6d Standard Library: Synchronization Primitives
+// Typed wrappers over the 64-shard multithreaded C11 Stage-6d runtime:
+//   - Atomic64: seq_cst 64-bit atomics with checked signed overflow (exit 3)
+//   - Mutex: non-recursive checked mutexes (re-lock / foreign-unlock / locked-free -> exit 2)
+//   - Chan64: bounded MPMC ring-buffer channels with typed ChanRecv enum
+//   - WaitGroup: coordination barrier layered cleanly on Atomic64 + yield/sleep backoff
+module s6_sync
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_yield() -> i64
+extern fn r6_sleep_ms(ms: i64) -> i64
+
+extern fn r6_atomic_new(init: i64) -> Handle
+extern fn r6_atomic_free(h: Handle) -> i64
+extern fn r6_atomic_load(h: Handle) -> i64
+extern fn r6_atomic_store(h: Handle, v: i64) -> i64
+extern fn r6_atomic_add(h: Handle, delta: i64) -> i64
+extern fn r6_atomic_cas(h: Handle, expected: i64, desired: i64) -> i64
+
+extern fn r6_mutex_new() -> Handle
+extern fn r6_mutex_lock(h: Handle) -> i64
+extern fn r6_mutex_unlock(h: Handle) -> i64
+extern fn r6_mutex_free(h: Handle) -> i64
+
+extern fn r6_chan_new(cap: i64) -> Handle
+extern fn r6_chan_send(h: Handle, val: i64) -> i64
+extern fn r6_chan_recv(h: Handle) -> i64
+extern fn r6_chan_recv_ok(h: Handle, out_h: Handle) -> i64
+extern fn r6_chan_close(h: Handle) -> i64
+extern fn r6_chan_free(h: Handle) -> i64
+
+// --- Atomic64 ---
+
+export struct Atomic64 {
+  h: Handle,
+}
+
+export fn atomic_new(init: i64) -> Atomic64 {
+  return Atomic64 { h: r6_atomic_new(init) }
+}
+
+export fn atomic_load(a: Atomic64) -> i64 {
+  return r6_atomic_load(a.h)
+}
+
+export fn atomic_store(a: Atomic64, v: i64) -> i64 {
+  return r6_atomic_store(a.h, v)
+}
+
+// Atomically adds delta and returns the previous value; traps exit 3 on signed i64 overflow.
+export fn atomic_add(a: Atomic64, delta: i64) -> i64 {
+  return r6_atomic_add(a.h, delta)
+}
+
+// Compare-and-swap: returns 1 if swapped, 0 otherwise.
+export fn atomic_cas(a: Atomic64, expected: i64, desired: i64) -> i64 {
+  return r6_atomic_cas(a.h, expected, desired)
+}
+
+export fn atomic_free(a: Atomic64) -> i64 {
+  return r6_atomic_free(a.h)
+}
+
+// --- Mutex ---
+
+export struct Mutex {
+  h: Handle,
+}
+
+export fn mutex_new() -> Mutex {
+  return Mutex { h: r6_mutex_new() }
+}
+
+// Acquires the mutex; traps exit 2 on self re-lock.
+export fn mutex_lock(m: Mutex) -> i64 {
+  return r6_mutex_lock(m.h)
+}
+
+// Releases the mutex; traps exit 2 if unlocked or owned by another thread.
+export fn mutex_unlock(m: Mutex) -> i64 {
+  return r6_mutex_unlock(m.h)
+}
+
+// Frees the mutex; traps exit 2 if currently locked.
+export fn mutex_free(m: Mutex) -> i64 {
+  return r6_mutex_free(m.h)
+}
+
+// --- Chan64 (Bounded MPMC Channel) ---
+
+export struct Chan64 {
+  h: Handle,
+}
+
+export enum ChanRecv {
+  Val(i64),
+  Closed,
+}
+
+// Creates a bounded channel with capacity in 1..65536 (traps exit 2 otherwise).
+export fn chan_new(cap: i64) -> Chan64 {
+  geis cap >= 1i64 && cap <= 65536i64
+  return Chan64 { h: r6_chan_new(cap) }
+}
+
+// Sends val (blocks while full); returns 1 if sent, 0 if channel is closed.
+export fn chan_send(c: Chan64, val: i64) -> i64 {
+  return r6_chan_send(c.h, val)
+}
+
+// Receives the next i64 value; traps exit 2 if channel is closed and empty.
+export fn chan_recv(c: Chan64) -> i64 {
+  return r6_chan_recv(c.h)
+}
+
+// Receives the next value as ChanRecv::Val(v), or ChanRecv::Closed if closed and empty.
+export fn chan_recv_opt(c: Chan64) -> ChanRecv {
+  let out_h: Handle = r6_alloc(8u64)
+  let ok: i64 = r6_chan_recv_ok(c.h, out_h)
+  let val: i64 = r6_get64(out_h, 0u64)
+  r6_free(out_h)
+  if ok != 0i64 {
+    return ChanRecv::Val(val)
+  }
+  return ChanRecv::Closed
+}
+
+export fn chan_close(c: Chan64) -> i64 {
+  return r6_chan_close(c.h)
+}
+
+export fn chan_free(c: Chan64) -> i64 {
+  return r6_chan_free(c.h)
+}
+
+// --- WaitGroup (Layered on Atomic64 + yield/sleep backoff) ---
+
+export struct WaitGroup {
+  h: Handle,
+}
+
+export fn wg_new() -> WaitGroup {
+  let a: Atomic64 = atomic_new(0i64)
+  return WaitGroup { h: a.h }
+}
+
+// Adjusts the pending task count by delta and returns the new count; traps exit 2 if negative.
+export fn wg_add(wg: WaitGroup, delta: i64) -> i64 {
+  let a: Atomic64 = Atomic64 { h: wg.h }
+  let prev: i64 = atomic_add(a, delta)
+  let next: i64 = prev + delta
+  geis next >= 0i64
+  return next
+}
+
+// Marks one task complete (equivalent to wg_add(wg, -1)); traps exit 2 on underflow.
+export fn wg_done(wg: WaitGroup) -> i64 {
+  return wg_add(wg, -1i64)
+}
+
+// Returns the current pending task count.
+export fn wg_count(wg: WaitGroup) -> i64 {
+  let a: Atomic64 = Atomic64 { h: wg.h }
+  return atomic_load(a)
+}
+
+// Blocks until the pending task count reaches 0.
+export fn wg_wait(wg: WaitGroup) -> i64 {
+  let a: Atomic64 = Atomic64 { h: wg.h }
+  let mut spins: i64 = 0i64
+  while atomic_load(a) > 0i64 {
+    if spins < 64i64 {
+      r6_yield()
+      spins = spins + 1i64
+    } else {
+      r6_sleep_ms(1i64)
+    }
+  }
+  return 0i64
+}
+
+export fn wg_free(wg: WaitGroup) -> i64 {
+  let a: Atomic64 = Atomic64 { h: wg.h }
+  return atomic_free(a)
+}

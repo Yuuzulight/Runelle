@@ -1,0 +1,95 @@
+// Runelle Stage-6d Standard Library: Checked Byte-Buffer Memory Operations
+module s6_mem
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+
+// Zero every byte in handle buffer `h` using pinned 64-bit word and byte writes.
+export fn mem_zero(h: Handle) -> i64 {
+  tether h as p, n {
+    let n64: u64 = n / 8u64
+    let mut i: u64 = 0u64
+    while i < n64 {
+      ptr_set64(p, i, n64, 0i64)
+      i = i + 1u64
+    }
+    let mut b: u64 = n64 * 8u64
+    while b < n {
+      ptr_set8(p, b, n, 0i64)
+      b = b + 1u64
+    }
+  }
+  return 0i64
+}
+
+// Byte-for-byte equality between two vheap buffers (returns 1 if equal, 0 otherwise).
+export fn mem_eq(a: Handle, b: Handle) -> i64 {
+  let la: u64 = r6_len(a)
+  let lb: u64 = r6_len(b)
+  if la != lb {
+    return 0i64
+  }
+  if la == 0u64 || u64(a) == u64(b) {
+    return 1i64
+  }
+  tether a as pa, na {
+    tether b as pb, nb {
+      let na64: u64 = na / 8u64
+      let nb64: u64 = nb / 8u64
+      let mut i: u64 = 0u64
+      while i < na64 {
+        if ptr_get64(pa, i, na64) != ptr_get64(pb, i, nb64) {
+          return 0i64
+        }
+        i = i + 1u64
+      }
+      let mut j: u64 = na64 * 8u64
+      while j < na {
+        if ptr_get8(pa, j, na) != ptr_get8(pb, j, nb) {
+          return 0i64
+        }
+        j = j + 1u64
+      }
+    }
+  }
+  return 1i64
+}
+
+// Return index of the first occurrence of `target` (0..255) in `h`, or -1 if absent.
+export fn mem_find_byte(h: Handle, target: i64) -> i64 {
+  if target < 0i64 || target > 255i64 {
+    return -1i64
+  }
+  tether h as p, n {
+    let mut i: u64 = 0u64
+    while i < n {
+      if ptr_get8(p, i, n) == target {
+        return i64(i)
+      }
+      i = i + 1u64
+    }
+  }
+  return -1i64
+}
+
+// Allocate a new buffer containing bytes [off .. off + len) from `h`.
+export fn mem_slice(h: Handle, off: u64, len: u64) -> Handle {
+  let total: u64 = r6_len(h)
+  geis off <= total && len <= total - off
+  let out: Handle = r6_alloc(len)
+  if len > 0u64 {
+    r6_copy(out, 0u64, h, off, len)
+  }
+  return out
+}
+
+// Allocate an exact copy of buffer `h`.
+export fn mem_clone(h: Handle) -> Handle {
+  let n: u64 = r6_len(h)
+  let out: Handle = r6_alloc(n)
+  if n > 0u64 {
+    r6_copy(out, 0u64, h, 0u64, n)
+  }
+  return out
+}

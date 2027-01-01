@@ -1,0 +1,287 @@
+// Runelle Stage-6d Standard Library: RFC 4180 CSV Parser Helpers
+// Zero-copy tethered byte scanning supporting CRLF/LF records, quoted fields,
+// embedded commas/newlines inside quotes, and doubled-quote ("") escapes.
+module s6_csv
+
+extern fn r6_alloc(bytes: u64) -> Handle
+
+// Internal helper: returns byte offset of 0-based target_row in tethered buffer (p, n),
+// or -1 if target_row is negative or out of bounds.
+fn csv_priv_seek_row(p: u64, n: u64, target_row: i64) -> i64 {
+  if target_row < 0i64 || n == 0u64 {
+    return -1i64
+  }
+  let mut pos: u64 = 0u64
+  let mut cur_row: i64 = 0i64
+  while pos < n {
+    if cur_row == target_row {
+      return i64(pos)
+    }
+    let mut in_quote: i64 = 0i64
+    let mut at_field_start: i64 = 1i64
+    while pos < n {
+      let b: i64 = ptr_get8(p, pos, n)
+      if in_quote != 0i64 {
+        if b == 34i64 {
+          if pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 34i64 {
+            pos = pos + 2u64
+          } else {
+            in_quote = 0i64
+            pos = pos + 1u64
+          }
+        } else {
+          pos = pos + 1u64
+        }
+      } else {
+        if b == 34i64 && at_field_start != 0i64 {
+          in_quote = 1i64
+          at_field_start = 0i64
+          pos = pos + 1u64
+        } else if b == 44i64 {
+          at_field_start = 1i64
+          pos = pos + 1u64
+        } else if b == 13i64 {
+          pos = pos + 1u64
+          if pos < n && ptr_get8(p, pos, n) == 10i64 {
+            pos = pos + 1u64
+          }
+          break
+        } else if b == 10i64 {
+          pos = pos + 1u64
+          break
+        } else {
+          at_field_start = 0i64
+          pos = pos + 1u64
+        }
+      }
+    }
+    cur_row = cur_row + 1i64
+  }
+  return -1i64
+}
+
+// Counts RFC 4180 records (rows) in csv. Returns 0 for an empty string;
+// a trailing CRLF or LF does not create an extra phantom row.
+export fn csv_count_rows(csv: str) -> i64 {
+  let mut rows: i64 = 0i64
+  tether csv as p, n {
+    let mut pos: u64 = 0u64
+    while pos < n {
+      rows = rows + 1i64
+      let mut in_quote: i64 = 0i64
+      let mut at_field_start: i64 = 1i64
+      while pos < n {
+        let b: i64 = ptr_get8(p, pos, n)
+        if in_quote != 0i64 {
+          if b == 34i64 {
+            if pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 34i64 {
+              pos = pos + 2u64
+            } else {
+              in_quote = 0i64
+              pos = pos + 1u64
+            }
+          } else {
+            pos = pos + 1u64
+          }
+        } else {
+          if b == 34i64 && at_field_start != 0i64 {
+            in_quote = 1i64
+            at_field_start = 0i64
+            pos = pos + 1u64
+          } else if b == 44i64 {
+            at_field_start = 1i64
+            pos = pos + 1u64
+          } else if b == 13i64 {
+            pos = pos + 1u64
+            if pos < n && ptr_get8(p, pos, n) == 10i64 {
+              pos = pos + 1u64
+            }
+            break
+          } else if b == 10i64 {
+            pos = pos + 1u64
+            break
+          } else {
+            at_field_start = 0i64
+            pos = pos + 1u64
+          }
+        }
+      }
+    }
+  }
+  return rows
+}
+
+// Counts RFC 4180 fields (columns) in the 0-based row of csv.
+// Returns 0 if row is negative or out of bounds.
+export fn csv_count_cols(csv: str, row: i64) -> i64 {
+  let mut cols: i64 = 0i64
+  tether csv as p, n {
+    let start: i64 = csv_priv_seek_row(p, n, row)
+    if start >= 0i64 {
+      let mut pos: u64 = u64(start)
+      let mut in_quote: i64 = 0i64
+      let mut at_field_start: i64 = 1i64
+      cols = 1i64
+      while pos < n {
+        let b: i64 = ptr_get8(p, pos, n)
+        if in_quote != 0i64 {
+          if b == 34i64 {
+            if pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 34i64 {
+              pos = pos + 2u64
+            } else {
+              in_quote = 0i64
+              pos = pos + 1u64
+            }
+          } else {
+            pos = pos + 1u64
+          }
+        } else {
+          if b == 34i64 && at_field_start != 0i64 {
+            in_quote = 1i64
+            at_field_start = 0i64
+            pos = pos + 1u64
+          } else if b == 44i64 {
+            cols = cols + 1i64
+            at_field_start = 1i64
+            pos = pos + 1u64
+          } else if b == 13i64 || b == 10i64 {
+            break
+          } else {
+            at_field_start = 0i64
+            pos = pos + 1u64
+          }
+        }
+      }
+    }
+  }
+  return cols
+}
+
+// Extracts the 0-based (row, col) cell as a freshly allocated String,
+// stripping enclosing quotes and unescaping "" -> ".
+// Returns an empty String (0 bytes) if row or col is out of bounds.
+export fn csv_get_cell(csv: str, row: i64, col: i64) -> String {
+  if row < 0i64 || col < 0i64 {
+    return r6_alloc(0u64)
+  }
+  let mut result: Handle = Handle(0u64)
+  tether csv as p, n {
+    let start: i64 = csv_priv_seek_row(p, n, row)
+    if start >= 0i64 {
+      let mut pos: u64 = u64(start)
+      let mut cur_col: i64 = 0i64
+      let mut found: i64 = 1i64
+      while cur_col < col {
+        let mut in_quote: i64 = 0i64
+        let mut at_field_start: i64 = 1i64
+        let mut hit_comma: i64 = 0i64
+        while pos < n {
+          let b: i64 = ptr_get8(p, pos, n)
+          if in_quote != 0i64 {
+            if b == 34i64 {
+              if pos + 1u64 < n && ptr_get8(p, pos + 1u64, n) == 34i64 {
+                pos = pos + 2u64
+              } else {
+                in_quote = 0i64
+                pos = pos + 1u64
+              }
+            } else {
+              pos = pos + 1u64
+            }
+          } else {
+            if b == 34i64 && at_field_start != 0i64 {
+              in_quote = 1i64
+              at_field_start = 0i64
+              pos = pos + 1u64
+            } else if b == 44i64 {
+              pos = pos + 1u64
+              hit_comma = 1i64
+              break
+            } else if b == 13i64 || b == 10i64 {
+              break
+            } else {
+              at_field_start = 0i64
+              pos = pos + 1u64
+            }
+          }
+        }
+        if hit_comma == 0i64 {
+          found = 0i64
+          break
+        }
+        cur_col = cur_col + 1i64
+      }
+      if found != 0i64 {
+        if pos < n && ptr_get8(p, pos, n) == 34i64 {
+          // Quoted field: pass 1 computes decoded byte length
+          let mut q: u64 = pos + 1u64
+          let mut out_len: u64 = 0u64
+          while q < n {
+            let b: i64 = ptr_get8(p, q, n)
+            if b == 34i64 {
+              if q + 1u64 < n && ptr_get8(p, q + 1u64, n) == 34i64 {
+                out_len = out_len + 1u64
+                q = q + 2u64
+              } else {
+                break
+              }
+            } else {
+              out_len = out_len + 1u64
+              q = q + 1u64
+            }
+          }
+          let out: Handle = r6_alloc(out_len)
+          if out_len > 0u64 {
+            tether out as op, on {
+              let mut q2: u64 = pos + 1u64
+              let mut wi: u64 = 0u64
+              while q2 < n && wi < on {
+                let b2: i64 = ptr_get8(p, q2, n)
+                if b2 == 34i64 {
+                  if q2 + 1u64 < n && ptr_get8(p, q2 + 1u64, n) == 34i64 {
+                    ptr_set8(op, wi, on, 34i64)
+                    wi = wi + 1u64
+                    q2 = q2 + 2u64
+                  } else {
+                    break
+                  }
+                } else {
+                  ptr_set8(op, wi, on, b2)
+                  wi = wi + 1u64
+                  q2 = q2 + 1u64
+                }
+              }
+            }
+          }
+          result = out
+        } else {
+          // Unquoted field: scan to comma, CR, LF, or EOF
+          let mut end: u64 = pos
+          while end < n {
+            let b: i64 = ptr_get8(p, end, n)
+            if b == 44i64 || b == 13i64 || b == 10i64 {
+              break
+            }
+            end = end + 1u64
+          }
+          let out_len: u64 = end - pos
+          let out: Handle = r6_alloc(out_len)
+          if out_len > 0u64 {
+            tether out as op, on {
+              let mut k: u64 = 0u64
+              while k < on {
+                ptr_set8(op, k, on, ptr_get8(p, pos + k, n))
+                k = k + 1u64
+              }
+            }
+          }
+          result = out
+        }
+      }
+    }
+  }
+  if u64(result) == 0u64 {
+    return r6_alloc(0u64)
+  }
+  return result
+}

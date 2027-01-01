@@ -1,0 +1,170 @@
+// Runelle Stage-6d Standard Library: CLI Argument Helpers
+// Pure Stage-6c Runelle using r6_argc/r6_argv/r6_str_eq with zero-leak handle hygiene
+module s6_args
+
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+fn s6a_is_double_dash(arg: str) -> i64 {
+  if r6_len(arg) != 2u64 {
+    return 0i64
+  }
+  tether arg as p, n {
+    if ptr_get8(p, 0u64, n) == 45i64 && ptr_get8(p, 1u64, n) == 45i64 {
+      return 1i64
+    }
+  }
+  return 0i64
+}
+
+fn s6a_is_flag_like(arg: str) -> i64 {
+  let alen: u64 = r6_len(arg)
+  if alen <= 1u64 {
+    return 0i64
+  }
+  tether arg as p, n {
+    if ptr_get8(p, 0u64, n) == 45i64 {
+      return 1i64
+    }
+  }
+  return 0i64
+}
+
+// Checks if `arg` begins with `<flag>=`; if so returns newly allocated slice after `=`, else Handle(0u64).
+fn s6a_extract_eq_opt(arg: str, flag: str) -> String {
+  let alen: u64 = r6_len(arg)
+  let flen: u64 = r6_len(flag)
+  if flen == 0u64 || alen <= flen {
+    return Handle(0u64)
+  }
+  let mut matched: i64 = 0i64
+  tether arg as ap, an {
+    if ptr_get8(ap, flen, an) == 61i64 {
+      tether flag as fp, fn_len {
+        matched = 1i64
+        let mut i: u64 = 0u64
+        while i < fn_len {
+          if ptr_get8(ap, i, an) != ptr_get8(fp, i, fn_len) {
+            matched = 0i64
+            break
+          }
+          i = i + 1u64
+        }
+      }
+    }
+  }
+  if matched == 0i64 {
+    return Handle(0u64)
+  }
+  let vlen: u64 = alen - flen - 1u64
+  let out: Handle = r6_alloc(vlen)
+  if vlen > 0u64 {
+    let voff: u64 = flen + 1u64
+    tether arg as ap, an {
+      tether out as dp, dn {
+        let mut j: u64 = 0u64
+        while j < vlen {
+          ptr_set8(dp, j, dn, ptr_get8(ap, voff + j, an))
+          j = j + 1u64
+        }
+      }
+    }
+  }
+  return out
+}
+
+// Returns total process argument count (including argv[0]).
+export fn args_count() -> i64 {
+  return r6_argc()
+}
+
+// Returns a newly allocated String copy of argv[i], or Handle(0u64) if i is out of bounds.
+export fn args_get(i: i64) -> String {
+  let argc: i64 = r6_argc()
+  if i < 0i64 || i >= argc {
+    return Handle(0u64)
+  }
+  return r6_argv(i)
+}
+
+// Returns 1 if `flag` appears in argv[1..argc-1] (before `--`), else 0.
+export fn args_has_flag(flag: str) -> i64 {
+  let argc: i64 = r6_argc()
+  let mut i: i64 = 1i64
+  while i < argc {
+    let arg: Handle = r6_argv(i)
+    let hit: i64 = r6_str_eq(arg, flag)
+    let stop: i64 = s6a_is_double_dash(arg)
+    r6_free(arg)
+    if hit != 0i64 {
+      return 1i64
+    }
+    if stop != 0i64 {
+      return 0i64
+    }
+    i = i + 1i64
+  }
+  return 0i64
+}
+
+// Returns the value for option `flag` (`--opt value` or `--opt=value`) in argv[1..argc-1],
+// or Handle(0u64) if absent.
+export fn args_get_opt(flag: str) -> String {
+  let argc: i64 = r6_argc()
+  let mut i: i64 = 1i64
+  while i < argc {
+    let arg: Handle = r6_argv(i)
+    if s6a_is_double_dash(arg) != 0i64 {
+      r6_free(arg)
+      return Handle(0u64)
+    }
+    if r6_str_eq(arg, flag) != 0i64 {
+      r6_free(arg)
+      if i + 1i64 < argc {
+        return r6_argv(i + 1i64)
+      }
+      return Handle(0u64)
+    }
+    let eq_val: String = s6a_extract_eq_opt(arg, flag)
+    r6_free(arg)
+    if u64(eq_val) != 0u64 {
+      return eq_val
+    }
+    i = i + 1i64
+  }
+  return Handle(0u64)
+}
+
+// Returns the `idx`-th (0-based) positional argument from argv[1..argc-1]
+// (non-flag args, bare `-`, and all args following `--`), or Handle(0u64) if absent.
+export fn args_positional(idx: i64) -> String {
+  if idx < 0i64 {
+    return Handle(0u64)
+  }
+  let argc: i64 = r6_argc()
+  let mut pos_seen: i64 = 0i64
+  let mut after_dd: i64 = 0i64
+  let mut i: i64 = 1i64
+  while i < argc {
+    let arg: Handle = r6_argv(i)
+    if after_dd == 0i64 && s6a_is_double_dash(arg) != 0i64 {
+      r6_free(arg)
+      after_dd = 1i64
+      i = i + 1i64
+      continue
+    }
+    if after_dd != 0i64 || s6a_is_flag_like(arg) == 0i64 {
+      if pos_seen == idx {
+        return arg
+      }
+      pos_seen = pos_seen + 1i64
+    }
+    r6_free(arg)
+    i = i + 1i64
+  }
+  return Handle(0u64)
+}

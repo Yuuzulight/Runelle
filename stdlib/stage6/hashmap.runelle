@@ -1,0 +1,424 @@
+// Runelle Stage-6d Standard Library: Open-Addressing 64-Bit HashMaps (Map64 & StrMap)
+// Header layout (48 bytes = 6 x 64-bit words):
+//   [0]=cap (power of 2), [1]=len (live), [2]=used (live + tombstones),
+//   [3]=states_h (1 byte/slot: 0=empty, 1=occupied, 2=tombstone),
+//   [4]=keys_h (8 bytes/slot), [5]=vals_h (8 bytes/slot)
+module s6_hashmap
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+
+// SplitMix64 mixer over full 64-bit wrapping u64 arithmetic.
+fn _s6map_hash_i64(k: i64) -> u64 {
+  let mut z: u64 = u64(k) + 0x9E3779B97F4A7C15u64
+  z = (z ^ (z >> 30u64)) * 0xBF58476D1CE4E5B9u64
+  z = (z ^ (z >> 27u64)) * 0x94D049BB133111EBu64
+  z = z ^ (z >> 31u64)
+  return z
+}
+
+// 64-bit FNV-1a hash over UTF-8/byte string using pinned tether reads.
+fn _s6map_hash_str(s: str) -> u64 {
+  let mut h: u64 = 0xCBF29CE484222325u64
+  tether s as p, n {
+    let mut i: u64 = 0u64
+    while i < n {
+      h = h ^ u64(ptr_get8(p, i, n))
+      h = h * 0x100000001B3u64
+      i = i + 1u64
+    }
+  }
+  return h
+}
+
+fn _s6map_alloc_cap(cap: i64) -> Handle {
+  let m: Handle = r6_alloc(48u64)
+  let states: Handle = r6_alloc(u64(cap))
+  let keys: Handle = r6_alloc(u64(cap) * 8u64)
+  let vals: Handle = r6_alloc(u64(cap) * 8u64)
+  r6_set64(m, 0u64, cap)
+  r6_set64(m, 1u64, 0i64)
+  r6_set64(m, 2u64, 0i64)
+  r6_set64(m, 3u64, i64(u64(states)))
+  r6_set64(m, 4u64, i64(u64(keys)))
+  r6_set64(m, 5u64, i64(u64(vals)))
+  return m
+}
+
+fn _s6map_clone_str(s: str) -> Handle {
+  let n: u64 = r6_len(s)
+  let out: Handle = r6_alloc(n)
+  if n > 0u64 {
+    r6_copy(out, 0u64, s, 0u64, n)
+  }
+  return out
+}
+
+// ============================================================================
+// Map64: Open-Addressing Linear-Probing i64 -> i64 HashMap
+// ============================================================================
+
+export fn map64_new() -> Handle {
+  return _s6map_alloc_cap(16i64)
+}
+
+export fn map64_free(m: Handle) -> i64 {
+  r6_free(Handle(u64(r6_get64(m, 3u64))))
+  r6_free(Handle(u64(r6_get64(m, 4u64))))
+  r6_free(Handle(u64(r6_get64(m, 5u64))))
+  return r6_free(m)
+}
+
+export fn map64_len(m: Handle) -> i64 {
+  return r6_get64(m, 1u64)
+}
+
+fn _s6map64_insert_raw(m: Handle, key: i64, val: i64) -> i64 {
+  let cap: i64 = r6_get64(m, 0u64)
+  let mask: u64 = u64(cap - 1i64)
+  let states: Handle = Handle(u64(r6_get64(m, 3u64)))
+  let keys: Handle = Handle(u64(r6_get64(m, 4u64)))
+  let vals: Handle = Handle(u64(r6_get64(m, 5u64)))
+  let mut idx: u64 = _s6map_hash_i64(key) & mask
+  let mut first_tomb: i64 = -1i64
+  let mut steps: i64 = 0i64
+  let mut found_dst: i64 = -1i64
+  let mut is_update: i64 = 0i64
+  tether states as ps, ns {
+    tether keys as pk, nk {
+      let nk64: u64 = nk / 8u64
+      while steps < cap {
+        let st: i64 = ptr_get8(ps, idx, ns)
+        if st == 0i64 {
+          found_dst = if first_tomb >= 0i64 { first_tomb } else { i64(idx) }
+          break
+        }
+        if st == 1i64 && ptr_get64(pk, idx, nk64) == key {
+          found_dst = i64(idx)
+          is_update = 1i64
+          break
+        }
+        if st == 2i64 && first_tomb < 0i64 {
+          first_tomb = i64(idx)
+        }
+        idx = (idx + 1u64) & mask
+        steps = steps + 1i64
+      }
+    }
+  }
+  if is_update != 0i64 {
+    r6_set64(vals, u64(found_dst), val)
+    return 0i64
+  }
+  if found_dst < 0i64 {
+    geis first_tomb >= 0i64
+    found_dst = first_tomb
+  }
+  let dst_u: u64 = u64(found_dst)
+  let was_empty: i64 = if r6_get8(states, dst_u) == 0i64 { 1i64 } else { 0i64 }
+  r6_set8(states, dst_u, 1i64)
+  r6_set64(keys, dst_u, key)
+  r6_set64(vals, dst_u, val)
+  r6_set64(m, 1u64, r6_get64(m, 1u64) + 1i64)
+  if was_empty != 0i64 {
+    r6_set64(m, 2u64, r6_get64(m, 2u64) + 1i64)
+  }
+  return 1i64
+}
+
+fn _s6map64_rehash(m: Handle, new_cap: i64) -> i64 {
+  let old_cap: i64 = r6_get64(m, 0u64)
+  let old_states: Handle = Handle(u64(r6_get64(m, 3u64)))
+  let old_keys: Handle = Handle(u64(r6_get64(m, 4u64)))
+  let old_vals: Handle = Handle(u64(r6_get64(m, 5u64)))
+  let new_states: Handle = r6_alloc(u64(new_cap))
+  let new_keys: Handle = r6_alloc(u64(new_cap) * 8u64)
+  let new_vals: Handle = r6_alloc(u64(new_cap) * 8u64)
+  r6_set64(m, 0u64, new_cap)
+  r6_set64(m, 1u64, 0i64)
+  r6_set64(m, 2u64, 0i64)
+  r6_set64(m, 3u64, i64(u64(new_states)))
+  r6_set64(m, 4u64, i64(u64(new_keys)))
+  r6_set64(m, 5u64, i64(u64(new_vals)))
+  let mut i: i64 = 0i64
+  while i < old_cap {
+    if r6_get8(old_states, u64(i)) == 1i64 {
+      _s6map64_insert_raw(m, r6_get64(old_keys, u64(i)), r6_get64(old_vals, u64(i)))
+    }
+    i = i + 1i64
+  }
+  r6_free(old_states)
+  r6_free(old_keys)
+  r6_free(old_vals)
+  return 0i64
+}
+
+export fn map64_set(m: Handle, key: i64, val: i64) -> i64 {
+  let cap: i64 = r6_get64(m, 0u64)
+  let used: i64 = r6_get64(m, 2u64)
+  if (used + 1i64) * 10i64 > cap * 7i64 {
+    let live: i64 = r6_get64(m, 1u64)
+    let next_cap: i64 = if live * 2i64 < cap { cap } else { cap * 2i64 }
+    _s6map64_rehash(m, next_cap)
+  }
+  return _s6map64_insert_raw(m, key, val)
+}
+
+fn _s6map64_find_slot(m: Handle, key: i64) -> i64 {
+  let cap: i64 = r6_get64(m, 0u64)
+  let mask: u64 = u64(cap - 1i64)
+  let states: Handle = Handle(u64(r6_get64(m, 3u64)))
+  let keys: Handle = Handle(u64(r6_get64(m, 4u64)))
+  let mut idx: u64 = _s6map_hash_i64(key) & mask
+  let mut steps: i64 = 0i64
+  tether states as ps, ns {
+    tether keys as pk, nk {
+      let nk64: u64 = nk / 8u64
+      while steps < cap {
+        let st: i64 = ptr_get8(ps, idx, ns)
+        if st == 0i64 {
+          return -1i64
+        }
+        if st == 1i64 && ptr_get64(pk, idx, nk64) == key {
+          return i64(idx)
+        }
+        idx = (idx + 1u64) & mask
+        steps = steps + 1i64
+      }
+    }
+  }
+  return -1i64
+}
+
+export fn map64_has(m: Handle, key: i64) -> i64 {
+  if _s6map64_find_slot(m, key) >= 0i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+export fn map64_get(m: Handle, key: i64) -> i64 {
+  let slot: i64 = _s6map64_find_slot(m, key)
+  geis slot >= 0i64
+  let vals: Handle = Handle(u64(r6_get64(m, 5u64)))
+  return r6_get64(vals, u64(slot))
+}
+
+export fn map64_get_or(m: Handle, key: i64, def_val: i64) -> i64 {
+  let slot: i64 = _s6map64_find_slot(m, key)
+  if slot < 0i64 {
+    return def_val
+  }
+  let vals: Handle = Handle(u64(r6_get64(m, 5u64)))
+  return r6_get64(vals, u64(slot))
+}
+
+export fn map64_del(m: Handle, key: i64) -> i64 {
+  let slot: i64 = _s6map64_find_slot(m, key)
+  if slot < 0i64 {
+    return 0i64
+  }
+  let states: Handle = Handle(u64(r6_get64(m, 3u64)))
+  r6_set8(states, u64(slot), 2i64)
+  r6_set64(m, 1u64, r6_get64(m, 1u64) - 1i64)
+  return 1i64
+}
+
+// ============================================================================
+// StrMap: Open-Addressing Linear-Probing str -> i64 HashMap (Owned String Keys)
+// ============================================================================
+
+export fn strmap_new() -> Handle {
+  return _s6map_alloc_cap(16i64)
+}
+
+export fn strmap_free(m: Handle) -> i64 {
+  let cap: i64 = r6_get64(m, 0u64)
+  let states: Handle = Handle(u64(r6_get64(m, 3u64)))
+  let keys: Handle = Handle(u64(r6_get64(m, 4u64)))
+  let mut i: i64 = 0i64
+  while i < cap {
+    if r6_get8(states, u64(i)) == 1i64 {
+      r6_free(Handle(u64(r6_get64(keys, u64(i)))))
+    }
+    i = i + 1i64
+  }
+  r6_free(states)
+  r6_free(keys)
+  r6_free(Handle(u64(r6_get64(m, 5u64))))
+  return r6_free(m)
+}
+
+export fn strmap_len(m: Handle) -> i64 {
+  return r6_get64(m, 1u64)
+}
+
+fn _s6smap_insert_raw(m: Handle, key: str, val: i64, clone_key: i64) -> i64 {
+  let cap: i64 = r6_get64(m, 0u64)
+  let mask: u64 = u64(cap - 1i64)
+  let states: Handle = Handle(u64(r6_get64(m, 3u64)))
+  let keys: Handle = Handle(u64(r6_get64(m, 4u64)))
+  let vals: Handle = Handle(u64(r6_get64(m, 5u64)))
+  let mut idx: u64 = _s6map_hash_str(key) & mask
+  let mut first_tomb: i64 = -1i64
+  let mut steps: i64 = 0i64
+  let mut found_dst: i64 = -1i64
+  let mut is_update: i64 = 0i64
+  tether states as ps, ns {
+    tether keys as pk, nk {
+      let nk64: u64 = nk / 8u64
+      while steps < cap {
+        let st: i64 = ptr_get8(ps, idx, ns)
+        if st == 0i64 {
+          found_dst = if first_tomb >= 0i64 { first_tomb } else { i64(idx) }
+          break
+        }
+        if st == 1i64 {
+          let stored_k: Handle = Handle(u64(ptr_get64(pk, idx, nk64)))
+          if r6_str_eq(stored_k, key) != 0i64 {
+            found_dst = i64(idx)
+            is_update = 1i64
+            break
+          }
+        }
+        if st == 2i64 && first_tomb < 0i64 {
+          first_tomb = i64(idx)
+        }
+        idx = (idx + 1u64) & mask
+        steps = steps + 1i64
+      }
+    }
+  }
+  if is_update != 0i64 {
+    r6_set64(vals, u64(found_dst), val)
+    return 0i64
+  }
+  if found_dst < 0i64 {
+    geis first_tomb >= 0i64
+    found_dst = first_tomb
+  }
+  let dst_u: u64 = u64(found_dst)
+  let was_empty: i64 = if r6_get8(states, dst_u) == 0i64 { 1i64 } else { 0i64 }
+  let owned_k: Handle = if clone_key != 0i64 { _s6map_clone_str(key) } else { key }
+  r6_set8(states, dst_u, 1i64)
+  r6_set64(keys, dst_u, i64(u64(owned_k)))
+  r6_set64(vals, dst_u, val)
+  r6_set64(m, 1u64, r6_get64(m, 1u64) + 1i64)
+  if was_empty != 0i64 {
+    r6_set64(m, 2u64, r6_get64(m, 2u64) + 1i64)
+  }
+  return 1i64
+}
+
+fn _s6smap_rehash(m: Handle, new_cap: i64) -> i64 {
+  let old_cap: i64 = r6_get64(m, 0u64)
+  let old_states: Handle = Handle(u64(r6_get64(m, 3u64)))
+  let old_keys: Handle = Handle(u64(r6_get64(m, 4u64)))
+  let old_vals: Handle = Handle(u64(r6_get64(m, 5u64)))
+  let new_states: Handle = r6_alloc(u64(new_cap))
+  let new_keys: Handle = r6_alloc(u64(new_cap) * 8u64)
+  let new_vals: Handle = r6_alloc(u64(new_cap) * 8u64)
+  r6_set64(m, 0u64, new_cap)
+  r6_set64(m, 1u64, 0i64)
+  r6_set64(m, 2u64, 0i64)
+  r6_set64(m, 3u64, i64(u64(new_states)))
+  r6_set64(m, 4u64, i64(u64(new_keys)))
+  r6_set64(m, 5u64, i64(u64(new_vals)))
+  let mut i: i64 = 0i64
+  while i < old_cap {
+    if r6_get8(old_states, u64(i)) == 1i64 {
+      let existing_k: Handle = Handle(u64(r6_get64(old_keys, u64(i))))
+      _s6smap_insert_raw(m, existing_k, r6_get64(old_vals, u64(i)), 0i64)
+    }
+    i = i + 1i64
+  }
+  r6_free(old_states)
+  r6_free(old_keys)
+  r6_free(old_vals)
+  return 0i64
+}
+
+export fn strmap_set(m: Handle, key: str, val: i64) -> i64 {
+  let cap: i64 = r6_get64(m, 0u64)
+  let used: i64 = r6_get64(m, 2u64)
+  if (used + 1i64) * 10i64 > cap * 7i64 {
+    let live: i64 = r6_get64(m, 1u64)
+    let next_cap: i64 = if live * 2i64 < cap { cap } else { cap * 2i64 }
+    _s6smap_rehash(m, next_cap)
+  }
+  return _s6smap_insert_raw(m, key, val, 1i64)
+}
+
+fn _s6smap_find_slot(m: Handle, key: str) -> i64 {
+  let cap: i64 = r6_get64(m, 0u64)
+  let mask: u64 = u64(cap - 1i64)
+  let states: Handle = Handle(u64(r6_get64(m, 3u64)))
+  let keys: Handle = Handle(u64(r6_get64(m, 4u64)))
+  let mut idx: u64 = _s6map_hash_str(key) & mask
+  let mut steps: i64 = 0i64
+  tether states as ps, ns {
+    tether keys as pk, nk {
+      let nk64: u64 = nk / 8u64
+      while steps < cap {
+        let st: i64 = ptr_get8(ps, idx, ns)
+        if st == 0i64 {
+          return -1i64
+        }
+        if st == 1i64 {
+          let stored_k: Handle = Handle(u64(ptr_get64(pk, idx, nk64)))
+          if r6_str_eq(stored_k, key) != 0i64 {
+            return i64(idx)
+          }
+        }
+        idx = (idx + 1u64) & mask
+        steps = steps + 1i64
+      }
+    }
+  }
+  return -1i64
+}
+
+export fn strmap_has(m: Handle, key: str) -> i64 {
+  if _s6smap_find_slot(m, key) >= 0i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+export fn strmap_get(m: Handle, key: str) -> i64 {
+  let slot: i64 = _s6smap_find_slot(m, key)
+  geis slot >= 0i64
+  let vals: Handle = Handle(u64(r6_get64(m, 5u64)))
+  return r6_get64(vals, u64(slot))
+}
+
+export fn strmap_get_or(m: Handle, key: str, def_val: i64) -> i64 {
+  let slot: i64 = _s6smap_find_slot(m, key)
+  if slot < 0i64 {
+    return def_val
+  }
+  let vals: Handle = Handle(u64(r6_get64(m, 5u64)))
+  return r6_get64(vals, u64(slot))
+}
+
+export fn strmap_del(m: Handle, key: str) -> i64 {
+  let slot: i64 = _s6smap_find_slot(m, key)
+  if slot < 0i64 {
+    return 0i64
+  }
+  let slot_u: u64 = u64(slot)
+  let states: Handle = Handle(u64(r6_get64(m, 3u64)))
+  let keys: Handle = Handle(u64(r6_get64(m, 4u64)))
+  r6_free(Handle(u64(r6_get64(keys, slot_u))))
+  r6_set64(keys, slot_u, 0i64)
+  r6_set8(states, slot_u, 2i64)
+  r6_set64(m, 1u64, r6_get64(m, 1u64) - 1i64)
+  return 1i64
+}

@@ -1,6 +1,6 @@
 # Runelle Stage-6 / 2.0 Architecture Specification
 
-> **Status:** Stage-6b Full Foundation Implemented (`bootstrap/linux/x64/stage6/`: pure Stage-6b 3-stage self-hosted `rc6_3`, block-param SSA CFG, native 128-bit SIMD, lexical services, 4 cross-OS direct object backends)  
+> **Status:** Stage-6d MT 64-Shard Runtime & Pure Stage-6 `stdlib/stage6/` Implemented (`bootstrap/linux/x64/stage6/`: pure Stage-6c 3-stage self-hosted `rc6_3`, 64-shard MT generational vheap, TLS regions/services, 29 OS/thread/sync C11 APIs, 14-module `stdlib/stage6/`, 4 cross-OS direct object backends)  
 > **Scope:** Strictly additive alongside frozen Stage-4/5 contracts (`v1.2` / `v1.3`).  
 > **Guiding Principle:** Zero LLVM, zero Node.js, zero Rust in compiled binaries; `< 200 KiB` Stage-6a compiler (`179.7 KiB`) and `< 256 KiB` checked-`i64` 4-target pure Stage-6b self-hosted compiler (`239.0 KiB`); `< 4 ms` startup; 100% deterministic memory and arithmetic safety traps (`exit 2` / `exit 3`).
 
@@ -247,6 +247,37 @@ General-purpose cross-platform linkers (PE/COFF + PDB on Windows, Mach-O + `dyld
 | **Large-struct `sret` ABI** | `3..8`-field structs (incl. mixed int/float) | Callee hidden `__sret: u64` param 0; caller stack-frame slot via `IR_STACK_ADDR` + `IR_MEM_LOAD` reload; works across `.rmi` separate compilation |
 | **Escape-to-region & refinement** | `opt_escape_to_region()`, `opt_refinement()` | Non-escaping constant `r6_alloc(1..65536)` + matched `r6_free` lower to `r6_region_enter`/`r6_region_alloc_u64`/`r6_region_exit` (`0` vheap allocs); interval & counted-loop refinement elides proven-safe `IR_MEM_BOUNDS` and checked overflow/div traps (`IR_NO_TRAP`) |
 
+### Stage-6d Multithreaded 64-Shard Runtime & `stdlib/stage6/`
+
+Stage-6d upgrades `bootstrap/linux/x64/stage6/runtime-stage6-vheap.c` to a portable C11 multithreaded runtime (zero `-lpthread` `NEEDED` on Linux glibc 2.34+, `SRWLOCK`/`CONDITION_VARIABLE`/`_beginthreadex`/`CreateProcessA` on Windows x64 MSVC, and POSIX `pthread` on macOS/Linux ARM64) and ships the 14-module pure Stage-6 standard library under `stdlib/stage6/`:
+
+#### 64-Shard Generational Virtual Heap & TLS Isolation
+
+- **Sharded handle directory (`64` independent shards):** The 40-bit slot index is partitioned as `shard = slot_idx & 63` and `local_idx = slot_idx >> 6` (`16` demand-paged `65,536`-slot segments per shard = `67,108,864` total slots; slot `0` permanently invalid; 24-bit generation in bits `40..63`).
+- **Low-contention parallel allocation:** Each thread prefers shard `tid & 63` with cross-shard fallback if a shard fills, per-shard mutexes (`SRWLOCK` / `pthread_mutex_t`), lock-free atomic telemetry (`g_live_bytes`, `g_live_handles`, `g_alloc_count`), atomic root handle (`g_root_h`), and strict ascending shard lock ordering for two-handle operations (`r6_copy`, `r6_str_eq`, `r6_str_concat`) to prevent deadlock.
+- **Thread-local regions & lexical services:** Scratch region frames (`r6_region_enter`/`alloc`/`alloc_u64`/`exit`) and lexical `service`/`provide` handler stacks (`r6_svc_push`/`pop`/`get`) live in thread-local storage (`_Thread_local` / `__declspec(thread)`) with automatic `r6_tls_cleanup()` when spawned OS threads exit.
+- **Disjoint generational sync handle table:** Sync handles (`Thread`, `Atomic64`, `Mutex`, `Chan64`) carry bit `39` set (`1ULL << 39`), ensuring any cross-kind misuse against vheap APIs traps deterministically with `exit 2`.
+
+#### Stage-6d OS, Threading & Sync Runtime APIs (29 Exports)
+
+| Category | Runtime Exports | Semantics / Trap Guarantees |
+| --- | --- | --- |
+| **Memory & OS I/O** | `r6_copy`, `r6_eprint_str`, `r6_env`, `r6_file_exists`, `r6_mkdir`, `r6_file_mtime_ns`, `r6_sleep_ms`, `r6_spawn_wait` | Bounds-checked `memmove` (`exit 2` on OOB/overflow), stderr line write, env lookup, POSIX/Win32 stat/mkdir/mtime_ns, negative sleep -> `exit 2`, NUL-delimited argv child process execution |
+| **OS Threads** | `r6_thread_spawn`, `r6_thread_join`, `r6_thread_id`, `r6_cpu_count`, `r6_yield` | Monotonic positive thread IDs (`main == 1`), `fn_ptr == 0` / double-join / self-join -> `exit 2`, automatic `r6_tls_cleanup()` on thread exit |
+| **Atomics** | `r6_atomic_new`, `r6_atomic_free`, `r6_atomic_load`, `r6_atomic_store`, `r6_atomic_add`, `r6_atomic_cas` | Sequentially consistent 64-bit atomics; `r6_atomic_add` returns previous value and traps `exit 3` on signed `i64` overflow |
+| **Mutexes** | `r6_mutex_new`, `r6_mutex_lock`, `r6_mutex_unlock`, `r6_mutex_free` | Non-recursive checked mutexes: self re-lock, unlocked/foreign unlock, and freeing a locked mutex trap `exit 2` |
+| **Channels (`Chan64`)** | `r6_chan_new`, `r6_chan_send`, `r6_chan_recv`, `r6_chan_recv_ok`, `r6_chan_close`, `r6_chan_free` | Bounded MPMC ring buffer (`cap` in `1..65536`, else `exit 2`); `send` returns `0` after close; `recv` on closed+empty traps `exit 2`; `recv_ok` returns `0` |
+
+#### Pure Stage-6 Standard Library (`stdlib/stage6/`, 14 Core Modules)
+
+All 14 modules compile independently via `rc6_3 --lib --emit-rmi` across all 4 targets (`x64-elf`, `win64-coff`, `arm64-elf`, `arm64-macho` with bit-identical AArch64 `.text`), reference zero `r4_*` Stage-4 APIs, and link with `NEEDED: [libc.so.6]` only:
+
+| Group | Modules | Key Capabilities |
+| --- | --- | --- |
+| **Core (`stdlib-core`)** | `mem`, `str`, `vec`, `hashmap`, `math` | Pinned `tether` byte slices/clones; UTF-8/ASCII strings & `i64` parse/format; growable `Vec64` & `v2f64` SIMD `VecF64.dot`; open-addressing `Map64` (splitmix64, 70% rehash) & `StrMap` (FNV-1a64); `Vec2`/`Vec3`/`Vec4` (`sret` + `v2f64`) & `v4f32` SIMD `dot_f32_simd` |
+| **Data (`stdlib-data`)** | `hash`, `utf8`, `json`, `path`, `args` | FIPS 180-4 SHA-256 (`sha256_bytes`/`sha256_hex`), IEEE CRC32, FNV-1a64, hex; RFC 3629 UTF-8 validation/decode/encode; RFC 8259 JSON scanner/unescaper/escaper; POSIX path normalize/join/dirname/basename/ext; CLI flag/option/positional parsing |
+| **Concurrency & Systems (`stdlib-sys`)** | `sync`, `thread`, `io`, `csv` | Typed `Atomic64`, `Mutex`, `Chan64` (`enum ChanRecv { Val(i64), Closed }`), `WaitGroup`; OS `thread_spawn`/`join`/`parallel_run_n`; file/dir/env/clock/spawn I/O wrappers; RFC 4180 CSV parser with quoted fields and `""` escapes |
+
 ---
 
 ## Phased Migration Roadmap
@@ -256,5 +287,6 @@ General-purpose cross-platform linkers (PE/COFF + PDB on Windows, Mach-O + `dyld
 | **v1.3 (`rc4opt_3` / `rc5opt_3`)** | Dynamic buffers, 32-param ABI, `i64_fast.runelle`, Wasm 64K/256MiB, 4-OS prebuilt releases | Merged (`main`) |
 | **Stage-6a Prototype** | `docs/STAGE6_ARCHITECTURE.md`, `runtime-stage6-vheap.c` (64-bit gen handles, `>200 MiB`, `200K+` handles, tethering, regions), `runellec6-ssa.runelle`, `.o` + `RMI1` `.rmi`, zero-linker `--emit-exe`, `tests/stage6-prototype.test.js` | Merged (`main`, PR `#376`) |
 | **Stage-6b Full Foundation** | Block-param multi-block SSA CFG + nested `if`-expressions, `const`/`rune`, `>6`-arg SysV calls, native 128-bit SIMD (`v2f64`/`v4f32`), lexical `service`/`provide` (`foundation`/`channel`), 4 cross-OS emitters (`x64-elf`, `win64-coff`, `arm64-elf`, `arm64-macho`), pure Stage-6b 3-stage self-hosting (`rc6_2.o === rc6_3.o`), `tests/stage6b-full-foundation.test.js`, real 4-OS native CI matrix | Merged (`main`, PRs `#377`, `#378`) |
-| **Stage-6c Language Parity** | `enum`/`element` + exhaustive `match` + `?`, strings + `tether`/`anchor` + `ptr_*`, monomorphized generics + `trait`/`impl`/`grant`, fn-ptrs + closures, `3..8`-field `sret` ABI (`.rmi`), `opt_escape_to_region()` + `opt_refinement()`, `tests/stage6c-lang-parity.test.js`, `s6c_lang` cross-OS workload | Implemented on `feat/stage6c-lang-parity` |
-| **Stage-6d / Runelle 2.0** | MT 64-shard generational vheap + threads/atomics + `stdlib/stage6/` port, native CLI + `.rmi`-hash incremental build graph + LSP/formatter/migrate + 4-OS release packaging, ecosystem rollout | Planned |
+| **Stage-6c Language Parity** | `enum`/`element` + exhaustive `match` + `?`, strings + `tether`/`anchor` + `ptr_*`, monomorphized generics + `trait`/`impl`/`grant`, fn-ptrs + closures, `3..8`-field `sret` ABI (`.rmi`), `opt_escape_to_region()` + `opt_refinement()`, `tests/stage6c-lang-parity.test.js`, `s6c_lang` cross-OS workload | Merged (`main`) |
+| **Stage-6d MT Runtime & Stdlib** | 64-shard MT generational vheap, TLS regions & lexical services, 29 OS/thread/sync C11 APIs (`libc.so.6` only), 14-module pure Stage-6 `stdlib/stage6/`, `tests/stage6d-mt-stdlib.test.js`, `s6d_mt` 4-OS cross-verify workload | Implemented on `feat/stage6d-mt-stdlib` |
+| **Runelle 2.0 Tooling & Ecosystem** | Native Stage-6 CLI (`runelle2`), `.rmi`-hash incremental build graph, LSP/formatter/v1->v2 migration, 4-OS release packaging, ecosystem Stage-6 rollout | In progress |

@@ -1,0 +1,606 @@
+// Runelle Stage-6d Standard Library: Fast Raw RFC 8259 JSON Scanner & Builder
+// Pure Stage-6c Runelle (pinned tether scanning, zero-leak ownership, depth-bounded)
+module s6_json
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+
+const S6J_MAX_DEPTH: i64 = 64i64
+
+fn s6j_is_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn s6j_is_digit(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+fn s6j_hex_val(c: i64) -> i64 {
+  if c >= 48i64 && c <= 57i64 { return c - 48i64 }
+  if c >= 65i64 && c <= 70i64 { return c - 55i64 }
+  if c >= 97i64 && c <= 102i64 { return c - 87i64 }
+  return -1i64
+}
+
+fn s6j_hex_char(v: u64) -> i64 {
+  if v < 10u64 { return 48i64 + i64(v) }
+  return 87i64 + i64(v)
+}
+
+fn s6j_skip_ws(p: u64, n: u64, start: u64) -> u64 {
+  let mut i: u64 = start
+  while i < n && s6j_is_ws(ptr_get8(p, i, n)) != 0i64 {
+    i = i + 1u64
+  }
+  return i
+}
+
+fn s6j_parse_hex4(p: u64, n: u64, pos: u64) -> i64 {
+  if pos >= n || n - pos < 4u64 {
+    return -1i64
+  }
+  let h0: i64 = s6j_hex_val(ptr_get8(p, pos, n))
+  let h1: i64 = s6j_hex_val(ptr_get8(p, pos + 1u64, n))
+  let h2: i64 = s6j_hex_val(ptr_get8(p, pos + 2u64, n))
+  let h3: i64 = s6j_hex_val(ptr_get8(p, pos + 3u64, n))
+  if h0 < 0i64 || h1 < 0i64 || h2 < 0i64 || h3 < 0i64 {
+    return -1i64
+  }
+  return shl(h0, 12u64) | shl(h1, 8u64) | shl(h2, 4u64) | h3
+}
+
+fn s6j_scan_string(p: u64, n: u64, start: u64) -> i64 {
+  if start >= n || ptr_get8(p, start, n) != 34i64 {
+    return -1i64
+  }
+  let mut i: u64 = start + 1u64
+  while i < n {
+    let c: i64 = ptr_get8(p, i, n)
+    if c == 34i64 {
+      return i64(i + 1u64)
+    }
+    if c < 32i64 {
+      return -1i64
+    }
+    if c == 92i64 {
+      if n - i < 2u64 {
+        return -1i64
+      }
+      let esc: i64 = ptr_get8(p, i + 1u64, n)
+      if esc == 34i64 || esc == 92i64 || esc == 47i64 || esc == 98i64 || esc == 102i64 || esc == 110i64 || esc == 114i64 || esc == 116i64 {
+        i = i + 2u64
+      } else if esc == 117i64 {
+        if s6j_parse_hex4(p, n, i + 2u64) < 0i64 {
+          return -1i64
+        }
+        i = i + 6u64
+      } else {
+        return -1i64
+      }
+    } else {
+      i = i + 1u64
+    }
+  }
+  return -1i64
+}
+
+fn s6j_scan_number(p: u64, n: u64, start: u64) -> i64 {
+  let mut i: u64 = start
+  if i >= n { return -1i64 }
+  if ptr_get8(p, i, n) == 45i64 {
+    i = i + 1u64
+    if i >= n { return -1i64 }
+  }
+  let d0: i64 = ptr_get8(p, i, n)
+  if d0 == 48i64 {
+    i = i + 1u64
+    if i < n && s6j_is_digit(ptr_get8(p, i, n)) != 0i64 {
+      return -1i64
+    }
+  } else if d0 >= 49i64 && d0 <= 57i64 {
+    i = i + 1u64
+    while i < n && s6j_is_digit(ptr_get8(p, i, n)) != 0i64 {
+      i = i + 1u64
+    }
+  } else {
+    return -1i64
+  }
+  if i < n && ptr_get8(p, i, n) == 46i64 {
+    i = i + 1u64
+    if i >= n || s6j_is_digit(ptr_get8(p, i, n)) == 0i64 {
+      return -1i64
+    }
+    while i < n && s6j_is_digit(ptr_get8(p, i, n)) != 0i64 {
+      i = i + 1u64
+    }
+  }
+  if i < n && (ptr_get8(p, i, n) == 101i64 || ptr_get8(p, i, n) == 69i64) {
+    i = i + 1u64
+    if i < n && (ptr_get8(p, i, n) == 43i64 || ptr_get8(p, i, n) == 45i64) {
+      i = i + 1u64
+    }
+    if i >= n || s6j_is_digit(ptr_get8(p, i, n)) == 0i64 {
+      return -1i64
+    }
+    while i < n && s6j_is_digit(ptr_get8(p, i, n)) != 0i64 {
+      i = i + 1u64
+    }
+  }
+  return i64(i)
+}
+
+fn s6j_scan_value(p: u64, n: u64, start: u64, depth: i64) -> i64 {
+  if start >= n {
+    return -1i64
+  }
+  let c: i64 = ptr_get8(p, start, n)
+  if c == 34i64 {
+    return s6j_scan_string(p, n, start)
+  }
+  if c == 123i64 {
+    if depth >= S6J_MAX_DEPTH { return -1i64 }
+    let mut pos: u64 = s6j_skip_ws(p, n, start + 1u64)
+    if pos >= n { return -1i64 }
+    if ptr_get8(p, pos, n) == 125i64 {
+      return i64(pos + 1u64)
+    }
+    while pos < n {
+      let kend: i64 = s6j_scan_string(p, n, pos)
+      if kend < 0i64 { return -1i64 }
+      pos = s6j_skip_ws(p, n, u64(kend))
+      if pos >= n || ptr_get8(p, pos, n) != 58i64 { return -1i64 }
+      pos = s6j_skip_ws(p, n, pos + 1u64)
+      let vend: i64 = s6j_scan_value(p, n, pos, depth + 1i64)
+      if vend < 0i64 { return -1i64 }
+      pos = s6j_skip_ws(p, n, u64(vend))
+      if pos >= n { return -1i64 }
+      let sep: i64 = ptr_get8(p, pos, n)
+      if sep == 125i64 {
+        return i64(pos + 1u64)
+      }
+      if sep != 44i64 {
+        return -1i64
+      }
+      pos = s6j_skip_ws(p, n, pos + 1u64)
+    }
+    return -1i64
+  }
+  if c == 91i64 {
+    if depth >= S6J_MAX_DEPTH { return -1i64 }
+    let mut pos: u64 = s6j_skip_ws(p, n, start + 1u64)
+    if pos >= n { return -1i64 }
+    if ptr_get8(p, pos, n) == 93i64 {
+      return i64(pos + 1u64)
+    }
+    while pos < n {
+      let vend: i64 = s6j_scan_value(p, n, pos, depth + 1i64)
+      if vend < 0i64 { return -1i64 }
+      pos = s6j_skip_ws(p, n, u64(vend))
+      if pos >= n { return -1i64 }
+      let sep: i64 = ptr_get8(p, pos, n)
+      if sep == 93i64 {
+        return i64(pos + 1u64)
+      }
+      if sep != 44i64 {
+        return -1i64
+      }
+      pos = s6j_skip_ws(p, n, pos + 1u64)
+    }
+    return -1i64
+  }
+  if c == 116i64 {
+    if n - start >= 4u64 && ptr_get8(p, start + 1u64, n) == 114i64 && ptr_get8(p, start + 2u64, n) == 117i64 && ptr_get8(p, start + 3u64, n) == 101i64 {
+      return i64(start + 4u64)
+    }
+    return -1i64
+  }
+  if c == 102i64 {
+    if n - start >= 5u64 && ptr_get8(p, start + 1u64, n) == 97i64 && ptr_get8(p, start + 2u64, n) == 108i64 && ptr_get8(p, start + 3u64, n) == 115i64 && ptr_get8(p, start + 4u64, n) == 101i64 {
+      return i64(start + 5u64)
+    }
+    return -1i64
+  }
+  if c == 110i64 {
+    if n - start >= 4u64 && ptr_get8(p, start + 1u64, n) == 117i64 && ptr_get8(p, start + 2u64, n) == 108i64 && ptr_get8(p, start + 3u64, n) == 108i64 {
+      return i64(start + 4u64)
+    }
+    return -1i64
+  }
+  if c == 45i64 || s6j_is_digit(c) != 0i64 {
+    return s6j_scan_number(p, n, start)
+  }
+  return -1i64
+}
+
+fn s6j_utf8_len_cp(cp: u64) -> u64 {
+  if cp <= 127u64 { return 1u64 }
+  if cp <= 2047u64 { return 2u64 }
+  if cp <= 65535u64 { return 3u64 }
+  return 4u64
+}
+
+fn s6j_write_utf8_cp(dp: u64, dn: u64, pos: u64, cp: u64) -> u64 {
+  if cp <= 127u64 {
+    ptr_set8(dp, pos, dn, i64(cp))
+    return pos + 1u64
+  }
+  if cp <= 2047u64 {
+    ptr_set8(dp, pos, dn, i64(192u64 | shr(cp, 6u64)))
+    ptr_set8(dp, pos + 1u64, dn, i64(128u64 | (cp & 63u64)))
+    return pos + 2u64
+  }
+  if cp <= 65535u64 {
+    ptr_set8(dp, pos, dn, i64(224u64 | shr(cp, 12u64)))
+    ptr_set8(dp, pos + 1u64, dn, i64(128u64 | (shr(cp, 6u64) & 63u64)))
+    ptr_set8(dp, pos + 2u64, dn, i64(128u64 | (cp & 63u64)))
+    return pos + 3u64
+  }
+  ptr_set8(dp, pos, dn, i64(240u64 | shr(cp, 18u64)))
+  ptr_set8(dp, pos + 1u64, dn, i64(128u64 | (shr(cp, 12u64) & 63u64)))
+  ptr_set8(dp, pos + 2u64, dn, i64(128u64 | (shr(cp, 6u64) & 63u64)))
+  ptr_set8(dp, pos + 3u64, dn, i64(128u64 | (cp & 63u64)))
+  return pos + 4u64
+}
+
+// Two-pass unescape of JSON string starting at `start` (pointing at opening `"`).
+// Returns newly allocated String (or empty String if malformed).
+fn s6j_unescape_string(p: u64, n: u64, start: u64) -> String {
+  let end_i: i64 = s6j_scan_string(p, n, start)
+  if end_i < 0i64 {
+    return r6_alloc(0u64)
+  }
+  let end: u64 = u64(end_i) - 1u64
+  let mut out_len: u64 = 0u64
+  let mut i: u64 = start + 1u64
+  while i < end {
+    let c: i64 = ptr_get8(p, i, n)
+    if c == 92i64 {
+      let esc: i64 = ptr_get8(p, i + 1u64, n)
+      if esc == 117i64 {
+        let u1: i64 = s6j_parse_hex4(p, n, i + 2u64)
+        if u1 < 0i64 { return r6_alloc(0u64) }
+        i = i + 6u64
+        let mut cp: u64 = u64(u1)
+        if u1 >= 55296i64 && u1 <= 56319i64 {
+          if i + 6u64 <= end && ptr_get8(p, i, n) == 92i64 && ptr_get8(p, i + 1u64, n) == 117i64 {
+            let u2: i64 = s6j_parse_hex4(p, n, i + 2u64)
+            if u2 >= 56320i64 && u2 <= 57343i64 {
+              cp = 65536u64 + shl(u64(u1 - 55296i64), 10u64) + u64(u2 - 56320i64)
+              i = i + 6u64
+            } else {
+              return r6_alloc(0u64)
+            }
+          } else {
+            return r6_alloc(0u64)
+          }
+        } else if u1 >= 56320i64 && u1 <= 57343i64 {
+          return r6_alloc(0u64)
+        }
+        out_len = out_len + s6j_utf8_len_cp(cp)
+      } else {
+        out_len = out_len + 1u64
+        i = i + 2u64
+      }
+    } else {
+      out_len = out_len + 1u64
+      i = i + 1u64
+    }
+  }
+
+  let out: Handle = r6_alloc(out_len)
+  if out_len == 0u64 {
+    return out
+  }
+  tether out as dp, dn {
+    let mut wp: u64 = 0u64
+    i = start + 1u64
+    while i < end {
+      let c: i64 = ptr_get8(p, i, n)
+      if c == 92i64 {
+        let esc: i64 = ptr_get8(p, i + 1u64, n)
+        if esc == 34i64 { ptr_set8(dp, wp, dn, 34i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 92i64 { ptr_set8(dp, wp, dn, 92i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 47i64 { ptr_set8(dp, wp, dn, 47i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 98i64 { ptr_set8(dp, wp, dn, 8i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 102i64 { ptr_set8(dp, wp, dn, 12i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 110i64 { ptr_set8(dp, wp, dn, 10i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 114i64 { ptr_set8(dp, wp, dn, 13i64) wp = wp + 1u64 i = i + 2u64 }
+        else if esc == 116i64 { ptr_set8(dp, wp, dn, 9i64) wp = wp + 1u64 i = i + 2u64 }
+        else {
+          let u1: i64 = s6j_parse_hex4(p, n, i + 2u64)
+          i = i + 6u64
+          let mut cp: u64 = u64(u1)
+          if u1 >= 55296i64 && u1 <= 56319i64 {
+            let u2: i64 = s6j_parse_hex4(p, n, i + 2u64)
+            cp = 65536u64 + shl(u64(u1 - 55296i64), 10u64) + u64(u2 - 56320i64)
+            i = i + 6u64
+          }
+          wp = s6j_write_utf8_cp(dp, dn, wp, cp)
+        }
+      } else {
+        ptr_set8(dp, wp, dn, c)
+        wp = wp + 1u64
+        i = i + 1u64
+      }
+    }
+  }
+  return out
+}
+
+fn s6j_key_matches(p: u64, n: u64, kstart: u64, kend: u64, kp: u64, kn: u64) -> i64 {
+  let raw_start: u64 = kstart + 1u64
+  let raw_end: u64 = kend - 1u64
+  let mut has_esc: i64 = 0i64
+  let mut i: u64 = raw_start
+  while i < raw_end {
+    if ptr_get8(p, i, n) == 92i64 {
+      has_esc = 1i64
+      break
+    }
+    i = i + 1u64
+  }
+  if has_esc == 0i64 {
+    if raw_end - raw_start != kn {
+      return 0i64
+    }
+    let mut j: u64 = 0u64
+    while j < kn {
+      if ptr_get8(p, raw_start + j, n) != ptr_get8(kp, j, kn) {
+        return 0i64
+      }
+      j = j + 1u64
+    }
+    return 1i64
+  }
+  let dec: String = s6j_unescape_string(p, n, kstart)
+  let dlen: u64 = r6_len(dec)
+  let mut eq: i64 = 0i64
+  if dlen == kn {
+    eq = 1i64
+    if dlen > 0u64 {
+      tether dec as dp, dn {
+        let mut j: u64 = 0u64
+        while j < dn {
+          if ptr_get8(dp, j, dn) != ptr_get8(kp, j, kn) {
+            eq = 0i64
+            break
+          }
+          j = j + 1u64
+        }
+      }
+    }
+  }
+  r6_free(dec)
+  return eq
+}
+
+// Scans top-level JSON object for `key` and returns byte offset of its value, or -1 if absent.
+fn s6j_find_key_val_pos(p: u64, n: u64, kp: u64, kn: u64) -> i64 {
+  let mut pos: u64 = s6j_skip_ws(p, n, 0u64)
+  if pos >= n || ptr_get8(p, pos, n) != 123i64 {
+    return -1i64
+  }
+  pos = s6j_skip_ws(p, n, pos + 1u64)
+  if pos >= n || ptr_get8(p, pos, n) == 125i64 {
+    return -1i64
+  }
+  while pos < n {
+    let kstart: u64 = pos
+    let kend_i: i64 = s6j_scan_string(p, n, kstart)
+    if kend_i < 0i64 { return -1i64 }
+    let kend: u64 = u64(kend_i)
+    pos = s6j_skip_ws(p, n, kend)
+    if pos >= n || ptr_get8(p, pos, n) != 58i64 { return -1i64 }
+    let val_pos: u64 = s6j_skip_ws(p, n, pos + 1u64)
+    if val_pos >= n { return -1i64 }
+    if s6j_key_matches(p, n, kstart, kend, kp, kn) != 0i64 {
+      return i64(val_pos)
+    }
+    let vend: i64 = s6j_scan_value(p, n, val_pos, 0i64)
+    if vend < 0i64 { return -1i64 }
+    pos = s6j_skip_ws(p, n, u64(vend))
+    if pos >= n { return -1i64 }
+    let sep: i64 = ptr_get8(p, pos, n)
+    if sep == 125i64 {
+      return -1i64
+    }
+    if sep != 44i64 {
+      return -1i64
+    }
+    pos = s6j_skip_ws(p, n, pos + 1u64)
+  }
+  return -1i64
+}
+
+// Returns 1 if `s` is a valid RFC 8259 JSON document, else 0.
+export fn json_validate(s: str) -> i64 {
+  if r6_len(s) == 0u64 {
+    return 0i64
+  }
+  tether s as p, n {
+    let start: u64 = s6j_skip_ws(p, n, 0u64)
+    if start >= n {
+      return 0i64
+    }
+    let end_i: i64 = s6j_scan_value(p, n, start, 0i64)
+    if end_i < 0i64 {
+      return 0i64
+    }
+    let tail: u64 = s6j_skip_ws(p, n, u64(end_i))
+    if tail != n {
+      return 0i64
+    }
+    return 1i64
+  }
+  return 0i64
+}
+
+// Returns 1 if top-level JSON object `s` contains `key` with a valid JSON value, else 0.
+export fn json_has_key(s: str, key: str) -> i64 {
+  if r6_len(s) == 0u64 {
+    return 0i64
+  }
+  tether s as p, n {
+    tether key as kp, kn {
+      let vpos: i64 = s6j_find_key_val_pos(p, n, kp, kn)
+      if vpos < 0i64 {
+        return 0i64
+      }
+      if s6j_scan_value(p, n, u64(vpos), 0i64) < 0i64 {
+        return 0i64
+      }
+      return 1i64
+    }
+  }
+  return 0i64
+}
+
+// Extracts top-level string field `key` from JSON object `s` (unescaping \", \\, \n, \t, \r, \b, \f, \/, \uXXXX).
+// Returns an empty String (len 0) if missing or not a JSON string.
+export fn json_get_str(s: str, key: str) -> String {
+  if r6_len(s) == 0u64 {
+    return r6_alloc(0u64)
+  }
+  tether s as p, n {
+    tether key as kp, kn {
+      let vpos: i64 = s6j_find_key_val_pos(p, n, kp, kn)
+      if vpos < 0i64 {
+        return r6_alloc(0u64)
+      }
+      let vp: u64 = u64(vpos)
+      if vp >= n || ptr_get8(p, vp, n) != 34i64 {
+        return r6_alloc(0u64)
+      }
+      return s6j_unescape_string(p, n, vp)
+    }
+  }
+  return r6_alloc(0u64)
+}
+
+// Extracts top-level signed 64-bit integer field `key` from JSON object `s`.
+// Returns 0 if missing, non-integer, or out of signed i64 range.
+export fn json_get_i64(s: str, key: str) -> i64 {
+  if r6_len(s) == 0u64 {
+    return 0i64
+  }
+  tether s as p, n {
+    tether key as kp, kn {
+      let vpos: i64 = s6j_find_key_val_pos(p, n, kp, kn)
+      if vpos < 0i64 {
+        return 0i64
+      }
+      let mut i: u64 = u64(vpos)
+      if i >= n { return 0i64 }
+      let mut neg: i64 = 0i64
+      if ptr_get8(p, i, n) == 45i64 {
+        neg = 1i64
+        i = i + 1u64
+        if i >= n { return 0i64 }
+      }
+      let d0: i64 = ptr_get8(p, i, n)
+      if s6j_is_digit(d0) == 0i64 {
+        return 0i64
+      }
+      if d0 == 48i64 && i + 1u64 < n && s6j_is_digit(ptr_get8(p, i + 1u64, n)) != 0i64 {
+        return 0i64
+      }
+      let limit: u64 = if neg != 0i64 { 9223372036854775808u64 } else { 9223372036854775807u64 }
+      let mut acc: u64 = 0u64
+      while i < n && s6j_is_digit(ptr_get8(p, i, n)) != 0i64 {
+        let dig: u64 = u64(ptr_get8(p, i, n) - 48i64)
+        if acc > (limit - dig) / 10u64 {
+          return 0i64
+        }
+        acc = acc * 10u64 + dig
+        i = i + 1u64
+      }
+      if i < n {
+        let next_c: i64 = ptr_get8(p, i, n)
+        if s6j_is_ws(next_c) == 0i64 && next_c != 44i64 && next_c != 125i64 && next_c != 93i64 {
+          return 0i64
+        }
+      }
+      if neg != 0i64 {
+        if acc == 9223372036854775808u64 {
+          return i64(0x8000000000000000u64)
+        }
+        return -i64(acc)
+      }
+      return i64(acc)
+    }
+  }
+  return 0i64
+}
+
+// Encodes `s` as an RFC 8259 quoted JSON string literal (wrapped in `"` quotes,
+// escaping `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, and control bytes < 0x20 as `\u00xx`).
+export fn json_escape_str(s: str) -> String {
+  let slen: u64 = r6_len(s)
+  let mut out_len: u64 = 2u64
+  if slen > 0u64 {
+    tether s as p, n {
+      let mut i: u64 = 0u64
+      while i < n {
+        let c: i64 = ptr_get8(p, i, n)
+        if c == 34i64 || c == 92i64 || c == 8i64 || c == 12i64 || c == 10i64 || c == 13i64 || c == 9i64 {
+          out_len = out_len + 2u64
+        } else if c < 32i64 {
+          out_len = out_len + 6u64
+        } else {
+          out_len = out_len + 1u64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  let out: Handle = r6_alloc(out_len)
+  tether out as dp, dn {
+    ptr_set8(dp, 0u64, dn, 34i64)
+    let mut wp: u64 = 1u64
+    if slen > 0u64 {
+      tether s as sp, sn {
+        let mut i: u64 = 0u64
+        while i < sn {
+          let c: i64 = ptr_get8(sp, i, sn)
+          if c == 34i64 {
+            ptr_set8(dp, wp, dn, 92i64) ptr_set8(dp, wp + 1u64, dn, 34i64) wp = wp + 2u64
+          } else if c == 92i64 {
+            ptr_set8(dp, wp, dn, 92i64) ptr_set8(dp, wp + 1u64, dn, 92i64) wp = wp + 2u64
+          } else if c == 8i64 {
+            ptr_set8(dp, wp, dn, 92i64) ptr_set8(dp, wp + 1u64, dn, 98i64) wp = wp + 2u64
+          } else if c == 12i64 {
+            ptr_set8(dp, wp, dn, 92i64) ptr_set8(dp, wp + 1u64, dn, 102i64) wp = wp + 2u64
+          } else if c == 10i64 {
+            ptr_set8(dp, wp, dn, 92i64) ptr_set8(dp, wp + 1u64, dn, 110i64) wp = wp + 2u64
+          } else if c == 13i64 {
+            ptr_set8(dp, wp, dn, 92i64) ptr_set8(dp, wp + 1u64, dn, 114i64) wp = wp + 2u64
+          } else if c == 9i64 {
+            ptr_set8(dp, wp, dn, 92i64) ptr_set8(dp, wp + 1u64, dn, 116i64) wp = wp + 2u64
+          } else if c < 32i64 {
+            let cu: u64 = u64(c)
+            ptr_set8(dp, wp, dn, 92i64)
+            ptr_set8(dp, wp + 1u64, dn, 117i64)
+            ptr_set8(dp, wp + 2u64, dn, 48i64)
+            ptr_set8(dp, wp + 3u64, dn, 48i64)
+            ptr_set8(dp, wp + 4u64, dn, s6j_hex_char(shr(cu, 4u64) & 15u64))
+            ptr_set8(dp, wp + 5u64, dn, s6j_hex_char(cu & 15u64))
+            wp = wp + 6u64
+          } else {
+            ptr_set8(dp, wp, dn, c)
+            wp = wp + 1u64
+          }
+          i = i + 1u64
+        }
+      }
+    }
+    ptr_set8(dp, wp, dn, 34i64)
+  }
+  return out
+}

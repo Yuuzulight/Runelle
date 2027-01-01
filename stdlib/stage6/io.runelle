@@ -1,0 +1,65 @@
+// Runelle Stage-6d Standard Library: File System, Environment, Clock, Console & Process I/O
+// Pure Stage-6c/d wrappers over the portable C11 Stage-6d runtime.
+module s6_io
+
+extern fn r6_file_read(path: str) -> Handle
+extern fn r6_file_write(path: str, data: Handle) -> i64
+extern fn r6_file_exists(path: str) -> i64
+extern fn r6_mkdir(path: str) -> i64
+extern fn r6_file_mtime_ns(path: str) -> u64
+extern fn r6_env(name: str) -> Handle
+extern fn r6_print_str(s: str) -> i64
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_clock_ns() -> u64
+extern fn r6_spawn_wait(argv_nul: Handle) -> i64
+
+// Reads the entire file at path into a new vheap buffer, or returns Handle(0u64) on failure.
+export fn io_read_file(path: str) -> Handle {
+  return r6_file_read(path)
+}
+
+// Writes all bytes of data to path (creating or truncating it); returns 0 on success, -1 on error.
+export fn io_write_file(path: str, data: Handle) -> i64 {
+  return r6_file_write(path, data)
+}
+
+// Returns 1 if path exists, 0 otherwise.
+export fn io_exists(path: str) -> i64 {
+  return r6_file_exists(path)
+}
+
+// Creates directory path; returns 0 on success or if it already exists, -1 on error.
+export fn io_mkdir(path: str) -> i64 {
+  return r6_mkdir(path)
+}
+
+// Returns the file's modification time in nanoseconds, or 0 if missing.
+export fn io_mtime_ns(path: str) -> u64 {
+  return r6_file_mtime_ns(path)
+}
+
+// Reads environment variable name into a new vheap buffer, or returns Handle(0u64) if unset.
+export fn io_env(name: str) -> Handle {
+  return r6_env(name)
+}
+
+// Writes s followed by a newline to stdout.
+export fn io_println(s: str) -> i64 {
+  return r6_print_str(s)
+}
+
+// Writes s followed by a newline to stderr.
+export fn io_eprintln(s: str) -> i64 {
+  return r6_eprint_str(s)
+}
+
+// Returns monotonic clock time in nanoseconds.
+export fn io_clock_ns() -> u64 {
+  return r6_clock_ns()
+}
+
+// Spawns a subprocess specified by NUL-separated argv bytes and waits for completion.
+// Returns the child exit code (0..255) or -1 on spawn error.
+export fn io_spawn_wait(argv_nul: Handle) -> i64 {
+  return r6_spawn_wait(argv_nul)
+}

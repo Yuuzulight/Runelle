@@ -1,0 +1,229 @@
+// Runelle Stage-6d Standard Library: Native UTF-8 / ASCII String Operations
+module s6_str
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_copy(dst: Handle, dst_off: u64, src: Handle, src_off: u64, n: u64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+
+fn _s6str_is_ascii_ws(c: i64) -> i64 {
+  if c == 32i64 || c == 9i64 || c == 10i64 || c == 13i64 || c == 11i64 || c == 12i64 {
+    return 1i64
+  }
+  return 0i64
+}
+
+export fn str_len(s: str) -> u64 {
+  return r6_len(s)
+}
+
+export fn str_eq(a: str, b: str) -> i64 {
+  return r6_str_eq(a, b)
+}
+
+export fn str_concat(a: str, b: str) -> String {
+  return r6_str_concat(a, b)
+}
+
+export fn str_starts_with(s: str, prefix: str) -> i64 {
+  let sn: u64 = r6_len(s)
+  let pn: u64 = r6_len(prefix)
+  if pn == 0u64 {
+    return 1i64
+  }
+  if pn > sn {
+    return 0i64
+  }
+  tether s as ps, ns {
+    tether prefix as pp, np {
+      let mut i: u64 = 0u64
+      while i < np {
+        if ptr_get8(ps, i, ns) != ptr_get8(pp, i, np) {
+          return 0i64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return 1i64
+}
+
+export fn str_ends_with(s: str, suffix: str) -> i64 {
+  let sn: u64 = r6_len(s)
+  let xn: u64 = r6_len(suffix)
+  if xn == 0u64 {
+    return 1i64
+  }
+  if xn > sn {
+    return 0i64
+  }
+  let base: u64 = sn - xn
+  tether s as ps, ns {
+    tether suffix as px, nx {
+      let mut i: u64 = 0u64
+      while i < nx {
+        if ptr_get8(ps, base + i, ns) != ptr_get8(px, i, nx) {
+          return 0i64
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return 1i64
+}
+
+export fn str_find_byte(s: str, byte_val: i64) -> i64 {
+  if byte_val < 0i64 || byte_val > 255i64 {
+    return -1i64
+  }
+  tether s as p, n {
+    let mut i: u64 = 0u64
+    while i < n {
+      if ptr_get8(p, i, n) == byte_val {
+        return i64(i)
+      }
+      i = i + 1u64
+    }
+  }
+  return -1i64
+}
+
+export fn str_substr(s: str, off: u64, len: u64) -> String {
+  let n: u64 = r6_len(s)
+  if off >= n || len == 0u64 {
+    return r6_alloc(0u64)
+  }
+  let avail: u64 = n - off
+  let take: u64 = if len > avail { avail } else { len }
+  let out: Handle = r6_alloc(take)
+  r6_copy(out, 0u64, s, off, take)
+  return out
+}
+
+export fn str_trim_ascii(s: str) -> String {
+  let mut start: u64 = 0u64
+  let mut end: u64 = 0u64
+  tether s as p, n {
+    end = n
+    while start < end && _s6str_is_ascii_ws(ptr_get8(p, start, n)) != 0i64 {
+      start = start + 1u64
+    }
+    while end > start && _s6str_is_ascii_ws(ptr_get8(p, end - 1u64, n)) != 0i64 {
+      end = end - 1u64
+    }
+  }
+  let sub_len: u64 = end - start
+  let out: Handle = r6_alloc(sub_len)
+  if sub_len > 0u64 {
+    r6_copy(out, 0u64, s, start, sub_len)
+  }
+  return out
+}
+
+export fn str_parse_i64(s: str) -> i64 {
+  let n: u64 = r6_len(s)
+  geis n > 0u64
+  let mut acc: i64 = 0i64
+  let mut neg: i64 = 0i64
+  tether s as p, len {
+    let mut i: u64 = 0u64
+    let first: i64 = ptr_get8(p, 0u64, len)
+    if first == 45i64 {
+      neg = 1i64
+      i = 1u64
+    } else if first == 43i64 {
+      i = 1u64
+    }
+    geis i < len
+    // Accumulate negative magnitude so -9223372036854775808 parses without overflow.
+    while i < len {
+      let c: i64 = ptr_get8(p, i, len)
+      geis c >= 48i64 && c <= 57i64
+      acc = acc * 10i64 - (c - 48i64)
+      i = i + 1u64
+    }
+  }
+  if neg != 0i64 {
+    return acc
+  }
+  return -acc
+}
+
+export fn str_from_i64(val: i64) -> String {
+  if val == 0i64 {
+    let z: Handle = r6_alloc(1u64)
+    r6_set8(z, 0u64, 48i64)
+    return z
+  }
+  let tmp: Handle = r6_alloc(24u64)
+  let mut neg: i64 = 0i64
+  let mut cur: i64 = val
+  if cur < 0i64 {
+    neg = 1i64
+  } else {
+    cur = -cur
+  }
+  let mut cnt: u64 = 0u64
+  while cur < 0i64 {
+    let rem: i64 = cur % 10i64
+    let digit: i64 = -rem
+    r6_set8(tmp, cnt, 48i64 + digit)
+    cnt = cnt + 1u64
+    cur = cur / 10i64
+  }
+  let total: u64 = cnt + u64(neg)
+  let out: Handle = r6_alloc(total)
+  let mut pos: u64 = 0u64
+  if neg != 0i64 {
+    r6_set8(out, 0u64, 45i64)
+    pos = 1u64
+  }
+  let mut k: u64 = cnt
+  while k > 0u64 {
+    k = k - 1u64
+    r6_set8(out, pos, r6_get8(tmp, k))
+    pos = pos + 1u64
+  }
+  r6_free(tmp)
+  return out
+}
+
+export fn str_contains(haystack: str, needle: str) -> i64 {
+  let hn: u64 = r6_len(haystack)
+  let nn: u64 = r6_len(needle)
+  if nn == 0u64 {
+    return 1i64
+  }
+  if nn > hn {
+    return 0i64
+  }
+  let limit: u64 = hn - nn
+  tether haystack as ph, nh {
+    tether needle as pn, nn2 {
+      let first: i64 = ptr_get8(pn, 0u64, nn2)
+      let mut i: u64 = 0u64
+      while i <= limit {
+        if ptr_get8(ph, i, nh) == first {
+          let mut j: u64 = 1u64
+          let mut matched: i64 = 1i64
+          while j < nn2 {
+            if ptr_get8(ph, i + j, nh) != ptr_get8(pn, j, nn2) {
+              matched = 0i64
+              break
+            }
+            j = j + 1u64
+          }
+          if matched != 0i64 {
+            return 1i64
+          }
+        }
+        i = i + 1u64
+      }
+    }
+  }
+  return 0i64
+}
