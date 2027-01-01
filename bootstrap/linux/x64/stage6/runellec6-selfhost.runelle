@@ -410,6 +410,7 @@ const ESC_H_BASE: i64 = 1644000         // 256 * 8
 const TY_ARG_STK_BASE: i64 = 1646200    // 512 type-arg stack slots
 const IR_TMP_BASE: i64 = 1700000        // 16384 * 6 = 98304 rewrite buffer
 const ESC_USE_BASE: i64 = 1800000       // 16384 scratch flags
+const FN_LEAF_BASE: i64 = 1820000       // MAX_FN checked binary leaf opcodes
 const MAX_IR: i64 = 16384
 const MAX_VR: i64 = 8192
 const MAX_LOC: i64 = 2048
@@ -1490,6 +1491,7 @@ fn fn_alloc(sym: i64) -> i64 {
   while i < 16 { put(b + i, 0) i = i + 1 }
   put(b, sym)
   let h = sym & 16383
+  put(FN_LEAF_BASE + id, 0)
   put(FN_NEXT_BASE + id, get(FN_SYM_HASH_BASE + h))
   put(FN_SYM_HASH_BASE + h, id + 1)
   return id
@@ -7455,6 +7457,58 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
   return fid
 }
 
+// Record only a checked, local definition whose complete body is one binary
+// i64 instruction followed by its return. Capture before any dead-code or
+// copy elimination. A source-order forward call has no summary and stays put.
+fn record_binary_leaf(fid: i64) -> i64 {
+  let fb = FN_BASE + fid * 16
+  if get(F_IR_CNT) != 2 || get(F_VR_CNT) != 3 || get(F_PARAM_CNT) != 2 ||
+     get(FN_INST_BASE + fid * 8) != 0 || get(fb + 1) == 0 || get(fb + 2) != 0 ||
+     get(fb + 3) != 0 || get(fb + 4) != 0 || get(fb + 5) != TY_I64 ||
+     get(fb + 7) != 2 || get(PAR_VR_BASE) != 0 || get(PAR_VR_BASE + 1) != 1 { return 0 }
+  let op = ir_op(0)
+  if op != IR_ADD && op != IR_SUB && op != IR_MUL &&
+     op != IR_AND && op != IR_OR && op != IR_XOR { return 0 }
+  if get(PAR_TY_BASE) != TY_I64 || get(PAR_TY_BASE + 1) != TY_I64 ||
+     ir_ty(0) != TY_I64 || ir_aux(0) != 0 || ir_dst(0) != 2 ||
+     ir_a(0) != get(PAR_VR_BASE) || ir_b(0) != get(PAR_VR_BASE + 1) ||
+     ir_op(1) != IR_RET || ir_ty(1) != TY_I64 || ir_a(1) != 2 { return 0 }
+  put(FN_LEAF_BASE + fid, op)
+  return 0
+}
+
+// A lexical loop is a static hotness hint only. Run after range refinement
+// and DCE so even an unused signed result still traps. Adjacent arguments
+// are already evaluated. No memory, branch, argument effect or trap moves.
+// Keep the call's result and instruction index, then allocate registers anew.
+fn opt_loop_leaf_calls() -> i64 {
+  if get(F_LOOP_CNT) == 0 || get(F_HAS_CALL) == 0 { return 0 }
+  let n = get(F_IR_CNT)
+  let mut depth = 0
+  let mut i = 0
+  while i < n {
+    let op = ir_op(i)
+    if op == IR_LOOP_BEGIN { depth = depth + 1 }
+    if op == IR_LOOP_END { depth = depth - 1 }
+    if depth > 0 && op == IR_CALL && i >= 2 && ir_ty(i) == TY_I64 &&
+       ir_b(i) == 2 && ir_aux(i) == 0 && ir_a(i) >= 0 && ir_a(i) < get(G_FN_CNT) {
+      let leaf = get(FN_LEAF_BASE + ir_a(i))
+      if leaf != 0 && ir_op(i - 2) == IR_CALL_ARG && ir_op(i - 1) == IR_CALL_ARG &&
+         ir_b(i - 2) == 0 && ir_b(i - 1) == 1 &&
+         ir_ty(i - 2) == TY_I64 && ir_ty(i - 1) == TY_I64 {
+        let base = IR_BASE + i * 6
+        put(base + 3, ir_a(i - 2))
+        put(base + 4, ir_a(i - 1))
+        put(base, leaf)
+        ir_kill(i - 2)
+        ir_kill(i - 1)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 fn compile_fn_body(fid: i64) -> i64 {
   fn_arena_reset()
   put(F_CUR_FN, fid)
@@ -7639,6 +7693,7 @@ fn compile_fn_body(fid: i64) -> i64 {
   put(G_SELF_TY, saved_self)
   put(G_TYSUB_CNT, saved_sub)
   let bpc = verify_cfg_ssa()
+  record_binary_leaf(fid)
   opt_lower_block_params(bpc)
   opt_copy_prop_and_fold()
   opt_local_cse()
@@ -7646,6 +7701,7 @@ fn compile_fn_body(fid: i64) -> i64 {
   opt_refinement()
   opt_dce()
   opt_coalesce_dst()
+  opt_loop_leaf_calls()
   opt_loop_preheader()
   if get(G_TARGET) == 2 || get(G_TARGET) == 3 {
     run_regalloc_arm64()
