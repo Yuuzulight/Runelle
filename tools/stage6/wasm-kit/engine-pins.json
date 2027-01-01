@@ -1,0 +1,34 @@
+{
+  "arena": {
+    "source": "54c8d59ca5c555dd1bdeabdcabd7ac092329b1f8d800a9745e587eef4142c3a5",
+    "wasm": "3432a82869c4435e45edfbe10853c7593aa1c0e3bfdec54ba715b06a74b47fdc"
+  },
+  "f32": {
+    "source": "b74a7254d40f45e4489cf446e4d89d00e80cab61413adeaa12ce91c21580fcbe",
+    "wasm": "c78655c0385665e32eaaa8b50d1ecdde566adeb5649b27f5d131a1ee9aca0624"
+  },
+  "f64": {
+    "source": "fb758e3b5740cd6ff026383b8224649c16deb5df2e1c7bc37db88c77fec29ec4",
+    "wasm": "8cd36147c262d2f46f5bfe3ec9a58669fa5188e8db3e18d988001184c9f788d3"
+  },
+  "filter": {
+    "source": "e9952c57909aa1ae7ad28e61863c12570fbd92c4b0f1951ddce44dddd822e835",
+    "wasm": "2f6a50610ce2fdf9f5411cd71cec7b768849eb389d75938b199dbc91d3c2f4ea"
+  },
+  "input": {
+    "source": "00df67f47d61ac8f2274363e8bc49639b2dbe13a5eec5626ae1b084cfc488abd",
+    "wasm": "f19cf01522a9cdca2b18f8ecbee9dca6bbe4563ad8628c3499313e0d924354cc"
+  },
+  "matrix": {
+    "source": "387ac7dd4fd258dfc7656e84dda2d33a8d7fd21abdd0fd86df757b645a47c6c0",
+    "wasm": "42418f15166a43dfae6adbd3029809c2191ceebf52145c3e03f034ea504029e4"
+  },
+  "tensor": {
+    "source": "cedcbfec733e20e9836e7732017e1d02dd612b12e623ad6b6091f6968e6185b7",
+    "wasm": "02c33ca03601a9a11e4d3516b4c33b1b9224d08ad1610256ba4007a8f3ca0616"
+  },
+  "window": {
+    "source": "182e8d2743fef1f9be3a681b2efcafbbc72d990f32415d2267e00b99ac84d8c4",
+    "wasm": "0dcb541c7b17f635d80f7dee689bfefddab0e68bab1bb8d78e3ee55edca05a15"
+  }
+}
