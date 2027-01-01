@@ -65,3 +65,12 @@ for (const op of ['+','-','*','/','%','&','|','^']) {
   compile(pair+h+f,true);
 }
 console.log('Validated the squared norm and eight conditional typed calls.');
+// Last legal word at every entry width. Invalid lengths are dynamic
+// faults. The literal displacement itself must fit before emission.
+for (let n=1;n<=16;n++) {
+  const args=Array.from({length:n},(_,i)=>'x'+i+':i64').join(',');
+  const read=off=>'export fn edge('+args+')->i64 { return ptr_get64('+off+'u64,x0,x'+(n-1)+') }';
+  compile(read(8*(n-1)),true);
+  compile(read(8*n),false);
+}
+console.log('Validated final word and one-past-row refusal for all 16 arities.');

@@ -374,6 +374,45 @@ fn main()->i64{return fib(10)}`;
       }
     });
 
+    await t.test('Matrix rows use bounded byte offsets on both GPU backends', () => {
+      const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
+      const source=path.join(kit,'matrix.runelle');
+      const pins={
+        wasm32:'42418f15166a43dfae6adbd3029809c2191ceebf52145c3e03f034ea504029e4',
+        ptx:'4131247af358c20d3dce2bff928070ab0459e4fe5c08d2a7b514e5f3cb5afe98',
+        spirv:'b5554a5a570405f33707398728be23af49c1b812539baa566e1df0f1b20db88d'
+      };
+      for (const [target,pin] of Object.entries(pins)) {
+        const args=['--target',target,source];
+        const bytes=mustRunRc6(rc6,args).stdout;
+        assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),pin);
+        assert.deepEqual(mustRunRc6(rc6,args).stdout,bytes);
+        if (target==='wasm32') continue;
+        if (target==='ptx') assert.deepEqual(bytes,fs.readFileSync(path.join(kit,'matrix.ptx')));
+        for (const opt of [[],['-O0']]) {
+          const run=base=>spawnSync(rc6,[...opt,'--target',target],{
+            input:'export fn readrow(i:i64,n:i64,x:i64)->i64 { return ptr_get64('+base+',i,n) }',
+            env:CLEAN_ENV,timeout:5000
+          });
+          for (const base of ['1u64','15u64','24u64','4294967304u64','18446744073709551616u64',
+              '0x10000000000000008u64','8','u64(x)','8u64+0u64']) {
+            const r=run(base);
+            assert.equal(r.status,2,target+' '+base);
+            assert.equal(r.stdout.length,0);
+          }
+          const last=run('16u64');
+          assert.equal(last.status,0);
+          assert.deepEqual(last.stdout,run('0x10u64').stdout);
+          if (target==='ptx') {
+            assert.match(String(last.stdout),/setp\.gt\.or\.u64 %p,%b,1,%p;/);
+            assert.match(String(last.stdout),/ld\.global\.b64 %r,\[%t\+16\];/);
+          }
+        }
+      }
+      execFileSync(process.execPath,[path.join(kit,'prepare-matrix.js'),rc6],
+        {cwd:fs.mkdtempSync(path.join(tmp,'matrix-')),env:CLEAN_ENV});
+    });
+
     await t.test('Typed GPU calls and squared row norm match the tensor fixture', () => {
       const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
       const source=path.join(kit,'tensor.runelle');
