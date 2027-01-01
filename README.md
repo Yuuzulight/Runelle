@@ -12,6 +12,8 @@
 
 ## Runelle 2.0 (Stage-6) Highlights
 
+[Install native developer tools on Linux x64](tools/stage6/NATIVE.md) from a verified Stage-6 bundle. The seven Runelle commands and the C++17 graph, migration and editor tools work without a Node installation on the command path.
+
 ### Measured Native Performance (`tools/bench/stage6-bench.mjs`)
 
 Measured on Linux x64 comparing **Runelle 2.0 Stage-6 (`rc6_3`)** against **C (`gcc -O2`)** and **Node.js v22** (`5/5` correctness checks passed, `43.5 KiB` stripped binaries, `NEEDED: [libc.so.6]` only, `GNU_STACK RW`):

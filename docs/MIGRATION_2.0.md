@@ -167,7 +167,7 @@ cc -no-pie build/main.o build/engine.o build/grimoire.o runtime-stage6-vheap.o -
 ### Incremental DAG Builds & Native CLI
 
 - **Native CLI (`tools/stage6/runelle2-cli.runelle`):** `runelle2 build`, `runelle2 run`, `runelle2 check`, `runelle2 rmi-hash <file.rmi>`.
-- **Content-Hashed DAG Builder (`tools/stage6/build-graph.js`):** Caches `(source_sha256, dep_rmi_hashes, emitted_rmi_hash)`. Body-only edits that leave `RMI1 HASH` unchanged recompile **only** the edited `.o` and skip all downstream compilations before relinking.
+- **[Native incremental builder](../tools/stage6/native/GRAPH.md) (`runelle2 build-graph`, JS reference in `tools/stage6/build-graph.js`):** Caches `(source_sha256, dep_rmi_hashes, emitted_rmi_hash)`. Body-only edits that leave `RMI1 HASH` unchanged recompile **only** the edited `.o` and skip all downstream compilations before relinking.
 - **4-OS Cross-Compilation:** Pass `--target x64-elf`, `--target win64-coff`, `--target arm64-elf`, or `--target arm64-macho` to any `rc6_3` invocation (AArch64 ELF and Mach-O emit 100% bit-identical `.text` machine code).
 
 ---
