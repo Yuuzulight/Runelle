@@ -42,8 +42,8 @@ operations. Unused declarations or folded expressions may disappear.
 | Target | Accepted computation | Limits |
 | --- | --- | --- |
 | wasm32 | Scalar i32, i64, u64, Bool, f32, f64, direct calls, recursion, branches, loops, mutable locals, checked integer operations, geis and bounded ptr_* memory | Import-free by default. Optional read-only input and guest arena. No host allocator, general I/O, SIMD, indirect calls, multi-value aggregate ABI, float-to-integer or u64-to-float conversion |
-| ptx | One exported function with 1–16 arguments. i64 arithmetic, comparisons, bits, shifts, geis, branches and loops. Straight-line floating arithmetic with explicit f32 and f64 casts | PTX 8.7 sm_120, up to 4096 virtual registers. No helper calls or general runtime |
-| spirv | One export with 1–16 inputs. Straight-line f32 or f64 add/subtract/multiply and explicit widening. For i64, signed arithmetic, bitwise AND/OR/XOR/complement, negation, comparison-based geis, structured if/else and while | Vulkan 1.0 SPIR-V, shaderInt64 required. Final return required. An i64 if arm can end in return or a loop exit. No bare break or continue, short-circuit conditions, shifts, floating division, float control flow or calls |
+| ptx | One exported function with 1–16 arguments. i64 arithmetic, comparisons, bits, shifts, geis, branches and loops. Straight-line floating arithmetic with explicit f32 and f64 casts | PTX 8.7 sm_120, up to 4096 virtual registers. Only inline binary leaves as described below. No general runtime |
+| spirv | One export with 1–16 inputs. Straight-line f32 or f64 add/subtract/multiply and explicit widening. For i64, signed arithmetic, bitwise AND/OR/XOR/complement, negation, comparison-based geis, structured if/else and while | Vulkan 1.0 SPIR-V, shaderInt64 required. Final return or terminal top-level if/else with explicit returns in both arms. An i64 if arm can end in return or a loop exit. No bare break or continue, short-circuit conditions, shifts, floating division, float control flow or general calls |
 
 Wasm exports main when defined and explicitly exported functions. It has
 no automatic start. Pass BigInt for 64-bit integers and 0 or 1 for Bool.
@@ -74,12 +74,31 @@ one page. Neither that module nor AXPY imports any host functions.
 Only `--target wasm32 --wasm-input` permits the exact declaration
 `extern fn input_at(index:i64) -> i64`. The compiler emits one function
 import, `runelle.input_at`. The embedding host decides whether to supply
-it. See the Wasm kit for the pinned read-only snapshot adapter. The runelle2
+it. The pinned prefixSums adapter uses this grant and a reusable arena
+block for up to 4,096 checked prefix results. It commits only on success.
+See the Wasm kit for snapshot ownership and trap handling. The runelle2
 wrapper rejects runtime objects, link objects and RMI for compute builds.
 On compiler exit 2 it prints a profile reminder for the selected target.
 The reminder does not identify a particular failing token.
 
 ## GPU dispatch contract
+
+Both GPU targets inline previously defined private i64 leaves of the form
+`fn pair(a:i64,b:i64)->i64 { return a + b }`. The allowed operators are
+`+`, `-`, `*`, `&`, `|` and `^` with exactly these operands in order.
+The compiler reuses its checked leaf summary after dead code elimination,
+including at -O0. Checked results still fault when discarded. This gives
+no general device call stack, recursion, forward calls or helper effects.
+
+In an i64 kernel, `ptr_get64(0u64,index,count)` reads an immutable input
+word from this invocation's row. The base must be a literal u64 zero.
+Both remaining operands must be i64. The bounds are
+`0 <= index < count <= number of arguments`. Failures have the same
+status as geis. PTX branches before forming the address. Vulkan selects
+lane zero on failure before narrowing the index. No arbitrary device
+addresses, byte operations or stores are admitted. Wasm instead addresses
+its own memory. For the same valid row extent, copy the input words to
+offset zero in little-endian order before invoking the Wasm export.
 
 One invocation computes one row. Supply separate, aligned, sufficiently
 sized buffers. Each input row is a contiguous array of 64-bit words

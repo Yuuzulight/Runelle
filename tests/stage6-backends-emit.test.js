@@ -374,6 +374,31 @@ fn main()->i64{return fib(10)}`;
       }
     });
 
+    await t.test('GPU private leaves, bounded row loads and terminal returns', () => {
+      const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
+      const source=path.join(kit,'gather.runelle');
+      assert.deepEqual(mustRunRc6(rc6,['--target','ptx',source]).stdout,
+        fs.readFileSync(path.join(kit,'gather.ptx')));
+      execFileSync(process.execPath,[path.join(kit,'prepare-gather.js'),rc6],
+        {cwd:fs.mkdtempSync(path.join(tmp,'gather-')),env:CLEAN_ENV});
+      const b=mustRunRc6(rc6,['--target','spirv',source]).stdout;
+      assert.equal(require('node:crypto').createHash('sha256').update(b).digest('hex'),
+        '505ba71fe045bf50b02f9a0e7a4b20d0b533b0a568133e91c34df4972fefdd51');
+      const leaf='fn h(a:i64,b:i64)->i64 { return a+b } ';
+      const call='export fn f(x:i64)->i64 { return h(x,x) }';
+      for (const target of ['ptx','spirv']) {
+        mustRunRc6(rc6,['-O0','--target',target,source]);
+        for (const input of [leaf,call+leaf,leaf.replace('a+b','a+b+b')+call,
+          ...['ptr_get64(8u64,x,1)','ptr_get64(0u64,0u64,1)','ptr_get64(u64(x),x,1)',
+            'ptr_get8(0u64,x,1)','ptr_set64(0u64,x,1,x)'].map(expr =>
+              'export fn f(x:i64)->i64 { '+expr+' return x }')]) {
+          const r=spawnSync(rc6,['--target',target],{input,env:CLEAN_ENV,timeout:5000});
+          assert.equal(r.status,2,target+' '+input);
+          assert.equal(r.stdout.length,0);
+        }
+      }
+    });
+
     await t.test('Conditional loop exits match the independent filter oracle', () => {
       const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
       const source=path.join(kit,'filter.runelle');

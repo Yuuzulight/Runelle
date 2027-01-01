@@ -6,12 +6,13 @@ const {writeFileSync}=require('node:fs');
 const {join}=require('node:path');
 const assert=require('node:assert/strict');
 const mode=process.argv[3];
-assert(process.argv.length===3 || (process.argv.length===4 && ['--loop','--f32','--f64','--early','--mixed','--filter'].includes(mode)),
-  'Usage: node prepare.js /path/to/direct-compiler [--loop|--f32|--f64|--early|--mixed|--filter]');
+assert(process.argv.length===3 || (process.argv.length===4 && ['--loop','--f32','--f64','--early','--mixed','--filter','--gather'].includes(mode)),
+  'Usage: node prepare.js /path/to/direct-compiler [--loop|--f32|--f64|--early|--mixed|--filter|--gather]');
 const name=mode?mode.slice(2):'score';
-const source=join(__dirname,(['score','mixed','filter'].includes(name)?'../ptx-kit/':'')+name+'.runelle');
+const source=join(__dirname,(['score','mixed','filter','gather'].includes(name)?'../ptx-kit/':'')+name+'.runelle');
 const bytes=execFileSync(process.argv[2],[source,'--target','spirv']);
 assert.equal(createHash('sha256').update(bytes).digest('hex'),{
+  gather:'505ba71fe045bf50b02f9a0e7a4b20d0b533b0a568133e91c34df4972fefdd51',
   filter:'3728448579c73bdc5af69696a3d20228037ffc48ff34b3d2a7b7c5ba39fc41b9',
   mixed:'d6767980cb2dd1c63490299e16bf0cfa085fb411b543db7ea1de6ff9fd500c88',
   early:'cf6732272cdc0a5aa77fb0acda3db59eb653c6776c056404858fd6a2048db39f',
@@ -23,7 +24,7 @@ assert.equal(createHash('sha256').update(bytes).digest('hex'),{
 execFileSync('spirv-val',['--target-env','vulkan1.0','-'],{input:bytes});
 let header=name==='loop'?'#define LOOP_CASE 1\n':'';
 if (name==='early') header='#define EARLY_CASE 1\n';
-if (name==='mixed'||name==='filter') {
+if (name==='mixed'||name==='filter'||name==='gather') {
   const {input,expected}=require('../ptx-kit/'+name)(process.argv[2]);
   const table=(id,m)=>'static const uint64_t '+id+'[]['+m[0].length+']={\n'+
     m.map(row=>'{'+row.join(',')+'}').join(',\n')+'\n};\n';

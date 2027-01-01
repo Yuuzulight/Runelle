@@ -8,3 +8,5 @@ mixed.runelle -text
 mixed.ptx -text
 filter.runelle -text
 filter.ptx -text
+gather.runelle -text
+gather.ptx -text
