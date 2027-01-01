@@ -1,10 +1,12 @@
-// Native Stage-6 LSP. Input is restricted to client-supplied open buffers.
+// Native Stage-6 LSP. Requests only see open buffers and explicit startup snapshots.
 #include "json.hpp"
 #include "lsp-catalog.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <iostream>
+#include <filesystem>
+#include <fstream>
 #include <set>
 #include <sstream>
 #ifdef _WIN32
@@ -853,13 +855,56 @@ const J hello=J::parse(R"({
 })");
 
 struct Server {
-    map<string,Document> buffers;
+    map<string,Document> buffers, snapshots;
+    map<string,Document *> active;
+    bool moduleRename=false, incomplete=false;
+
+    // Only startup arguments can grant access. The caller supplies trusted
+    // local files in a stable directory. No URI in a message is a path.
+    void snapshot(const string &arg) {
+        namespace fs=std::filesystem;
+        auto path=fs::u8path(arg);
+        if(snapshots.size()>=8||arg.size()>1024||!path.is_absolute()||
+           path.extension()!=".runelle"||path!=path.lexically_normal())
+            throw invalid_argument("Module path");
+#ifdef _WIN32
+        if(path.root_name().string().size()!=2||arg.find(':',2)!=string::npos)
+            throw invalid_argument("Local drive required");
+#endif
+        for(auto part=path;part!=path.root_path();part=part.parent_path())
+            if(fs::is_symlink(fs::symlink_status(part)))throw invalid_argument("Module link");
+        constexpr size_t limit=262144;
+        if(!fs::is_regular_file(path)||fs::file_size(path)>limit)
+            throw invalid_argument("Module file");
+        ifstream file(path,ios::binary);
+        string source(limit+1,'\0');
+        file.read(source.data(),source.size());
+        if(!file.eof()||file.bad()||file.gcount()>static_cast<streamsize>(limit))
+            throw invalid_argument("Module read");
+        source.resize(file.gcount());
+        if(source.find('\0')!=string::npos)throw invalid_argument("Module bytes");
+        string uri="file://";
+#ifdef _WIN32
+        uri+='/';
+#endif
+        const char *hex="0123456789ABCDEF";
+        for(unsigned char c:path.generic_u8string()) {
+            if(isalnum(c)||c=='-'||c=='_'||c=='.'||c=='~'||c=='/'||c==':')uri+=char(c);
+            else {uri+='%';uri+=hex[c>>4];uri+=hex[c&15];}
+        }
+        Document doc(-1,move(source),uri);
+        if(!doc.valid||doc.module.empty()||doc.exported.empty())
+            throw invalid_argument("Expected an exported module");
+        for(auto &[key,other]:snapshots)
+            if(other.module==doc.module)throw invalid_argument("Duplicate module");
+        snapshots.emplace(uri,move(doc));
+    }
     bool ready=false,shutdown=false,effects=true,rename=false;
     void publish(const string &uri,int version,const J &issues) {
         send(J{{"method","textDocument/publishDiagnostics"},
             {"params",J{{"uri",uri},{"version",version},{"diagnostics",issues}}}});
     }
-    // The workspace is the open buffer set only. No path or URI is opened.
+    // An open URI replaces the entire snapshot, even if its module name changes.
     void refresh(const string &changed) {
         map<string,const Document *> modules;
         for(auto &[uri,doc]:buffers) {
@@ -868,23 +913,29 @@ struct Server {
                 if(!first)it->second=nullptr;
             }
         }
+        active.clear();
+        for(auto &[uri,doc]:buffers)active.emplace(uri,&doc);
+        for(auto &[uri,doc]:snapshots)
+            if(!incomplete&&!buffers.count(uri)&&modules.emplace(doc.module,&doc).second)
+                active.emplace(uri,&doc);
         map<string,string> previous;
-        for(auto &[uri,doc]:buffers) {
-            previous[uri]=doc.diagnostics.dump();
+        for(auto &[uri,unit]:active) {
+            auto &doc=*unit;
+            if(doc.version>=0)previous[uri]=doc.diagnostics.dump();
             doc.link(modules);
             doc.check();
         }
         if(effects) {
             Document::Graph graph;
             Document::Work queue;
-            for(auto &[uri,doc]:buffers)doc.collectEffects(graph,queue);
+            for(auto &[uri,unit]:active)unit->collectEffects(graph,queue);
             for(size_t i=0;i<queue.size();++i) {
                 auto [site,name]=queue[i];
                 auto &callee=graph.at(site);
                 for(auto caller:callee.callers)
                     Document::record(graph,queue,caller,name,callee.origin.at(name));
             }
-            for(auto &[uri,doc]:buffers)doc.checkEffects(graph);
+            for(auto &[uri,unit]:active)unit->checkEffects(graph);
         }
         auto opened=buffers.find(changed);
         if(opened!=buffers.end())publish(changed,opened->second.version,opened->second.diagnostics);
@@ -946,6 +997,9 @@ struct Server {
             if(tokens+next.tokens.size()>131072) throw length_error("DocumentLimit");
             buffers.emplace(uri,move(next));
         } catch(const length_error &) {
+            // An untracked open document could mask a snapshot or reference
+            // an export. Fail closed for these features until restart.
+            incomplete=true;
             refresh(uri);
             publish(uri,version,J::array({J{{"range",rangeOf({},{})},{"code","Limit"},
                 {"message","Native editor document limit exceeded"},{"severity",1}}}));
@@ -953,11 +1007,55 @@ struct Server {
         }
         refresh(uri);
     }
+    // Closed-world opt-in. Only plain exported functions and direct
+    // calls/selectors can participate. Never issue unversioned file edits.
+    J renameExport(const Document &doc,int i,Document::Target ref,const J &p,bool prepare) const {
+        const auto &old=doc.w(i);
+        const auto &next=p["newName"];
+        const auto &name=next.str;
+        if(incomplete||!snapshots.empty()||ref.doc->module.empty()||!ref.symbol->owner.empty()||
+           !ref.doc->exported.count(ref.symbol->token)||!ref.doc->bodies.count(ref.symbol->token)||
+           docs.obj.count(old)||old=="_"||old.find("r6_")==0)
+            throw invalid_argument("Expected open exported function");
+        if(!prepare&&(next.tag!='s'||name.empty()||name.size()>256||!alpha(name[0])||
+           !all_of(name.begin(),name.end(),ident)||docs.obj.count(name)||name=="_"||
+           name.find("r6_")==0||name==old))throw invalid_argument("Invalid function name");
+        J changes=J::array();
+        int count=0;
+        const auto &versions=p["openVersions"];
+        if(p.obj.count("openVersions")&&(versions.tag!='o'||versions.obj.size()!=buffers.size()))
+            throw runtime_error("ContentModified");
+        for(auto &[path,unit]:buffers) {
+            if(p.obj.count("openVersions")&&versions[path].integer()!=unit.version)
+                throw runtime_error("ContentModified");
+            if(!unit.valid||!unit.diagnostics.arr.empty()||
+               (!unit.module.empty()&&!unit.modules.at(unit.module)))
+                throw invalid_argument("Unresolved open workspace");
+            J edits=J::array();
+            for(int j=0;j<unit.n;++j) {
+                auto &word=unit.w(j);
+                if((!prepare&&word==name)||one(word,{"match","|","||","=>","tether","anchor","provide","channel"})||
+                   (unit.at(j).kind==7&&word.find("$")!=string::npos))
+                    throw invalid_argument("Collision or complex binding");
+                if(word!=old)continue;
+                bool declaration=&unit==ref.doc&&j==ref.symbol->token;
+                if(unit.target(j).symbol!=ref.symbol||(!declaration&&!unit.importTokens.count(j)&&
+                   (unit.w(j+1)!="("||one(unit.w(j-1),{".","::"}))))
+                    throw invalid_argument("Ambiguous function reference");
+                if(++count>1024)throw length_error("ResponseLimit");
+                edits.arr.push_back(J{{"range",unit.at(j).range()},{"newText",name}});
+            }
+            if(!edits.arr.empty())changes.arr.push_back(J{
+                {"textDocument",J{{"uri",path},{"version",unit.version}}},{"edits",move(edits)}});
+        }
+        if(prepare)return J{{"range",doc.at(i).range()},{"placeholder",old}};
+        return J{{"documentChanges",move(changes)}};
+    }
     J query(const string &method,const J &p) {
         if(method=="workspace/symbol") {
             J result=J::array();
-            for(auto &[uri,doc]:buffers) {
-                auto names=doc.names(uri,p["query"].str,true);
+            for(auto &[uri,unit]:active) {
+                auto names=unit->names(uri,p["query"].str,true);
                 for(auto &name:names.arr) {
                     if(result.arr.size()>=128)return result;
                     result.arr.push_back(move(name));
@@ -985,13 +1083,18 @@ struct Server {
         }
         int i=doc.tokenAt(line,col);
         if(method=="textDocument/hover")return doc.hover(i);
-        if(one(method,{"textDocument/prepareRename","textDocument/rename"}))
-            return doc.renameLocal(i,uri,p["newName"],method=="textDocument/prepareRename");
         auto ref=doc.target(i);
+        if(one(method,{"textDocument/prepareRename","textDocument/rename"})) {
+            bool prepare=method=="textDocument/prepareRename";
+            if(moduleRename&&ref.symbol&&ref.symbol->kind==1)
+                return renameExport(doc,i,ref,p,prepare);
+            return doc.renameLocal(i,uri,p["newName"],prepare);
+        }
         if(method=="textDocument/definition")
             return ref.symbol?ref.doc->location(ref.doc->uri,ref.symbol->token):J();
         J result=J::array();
-        if(ref.symbol)for(auto &[path,unit]:buffers) {
+        if(ref.symbol)for(auto &[path,ptr]:active) {
+            const auto &unit=*ptr;
             if(&unit!=ref.doc&&ref.doc->module.empty())continue;
             for(int j=0;j<unit.n;j++) {
                 if(unit.w(j)!=doc.w(i)||unit.target(j).symbol!=ref.symbol) continue;
@@ -1040,10 +1143,20 @@ int main(int argc,char **argv) {
     _setmode(_fileno(stdout),_O_BINARY);
 #endif
     if(argc==2&&string(argv[1])=="--version") {cout<<"runelle2-lsp 2.0.0\n";return 0;}
-    if(argc>1&&(argc!=2||string(argv[1])!="--stdio"))return 1;
+
     ios::sync_with_stdio(false);
     cin.tie(nullptr);
     Server server;
+    try {
+        for(int i=1;i<argc;++i) {
+            string arg=argv[i];
+            if(i==1&&arg=="--stdio")continue;
+            if(arg=="--open-module-rename")server.moduleRename=true;
+            else if(arg=="--module"&&i+1<argc)server.snapshot(argv[++i]);
+            else return 1;
+        }
+        server.refresh("");
+    } catch(const exception &) {return 2;}
     string body;
     while(receive(body)) {
         J msg;
