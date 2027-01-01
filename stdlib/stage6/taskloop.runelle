@@ -19,14 +19,23 @@ fn tl_ref(h: Handle, idx: u64) -> Handle {
   return Handle(u64(r6_get64(h,idx)))
 }
 
+// Leave headroom for the largest admitted duration before signed conversion.
+fn tl_now() -> i64 {
+  let ns = r6_clock_ns()
+  if ns == 0u64 || ns > 9223371976854775807u64 { return 0 }
+  return i64(ns)
+}
+
 // Scope slots: count, borrowed cancel token, deadline ns, helper pool,
 // started, first error, then up to 64 frame handles.
 export fn loop_new(token: Handle, ms: i64, helpers: i64) -> Handle {
   geis ms >= 0 && ms <= 60000 && helpers >= 1 && helpers <= 4
+  let now = tl_now()
+  if now == 0 { return Handle(0u64) }
   let s = r6_alloc(560u64)
   r6_set64(s,0u64,0)
   r6_set64(s,1u64,i64(u64(token)))
-  r6_set64(s,2u64,i64(r6_clock_ns()) + ms * 1000000)
+  r6_set64(s,2u64,now + ms * 1000000)
   r6_set64(s,3u64,i64(u64(pool_new(helpers))))
   r6_set64(s,4u64,0)
   r6_set64(s,5u64,0)
@@ -39,6 +48,8 @@ export fn loop_new(token: Handle, ms: i64, helpers: i64) -> Handle {
 export fn loop_add(s: Handle, step: fn(Handle) -> i64, cleanup: fn(Handle) -> i64, ctx: i64, ms: i64) -> i64 {
   let n = r6_get64(s,0u64)
   if n >= 64 || r6_get64(s,4u64) != 0 || ms < 0 || ms > 60000 { return -1 }
+  let now = tl_now()
+  if now == 0 || now >= r6_get64(s,2u64) || cancel_is_cancelled(tl_ref(s,1u64)) != 0 { return -1 }
   let f = r6_alloc(104u64)
   r6_set64(f,0u64,i64(u64(step)))
   r6_set64(f,1u64,i64(u64(cleanup)))
@@ -46,12 +57,19 @@ export fn loop_add(s: Handle, step: fn(Handle) -> i64, cleanup: fn(Handle) -> i6
   r6_set64(f,3u64,0)
   r6_set64(f,4u64,0)
   r6_set64(f,5u64,0)
-  let mut end_ns = i64(r6_clock_ns()) + ms * 1000000
+  let mut end_ns = now + ms * 1000000
   if end_ns > r6_get64(s,2u64) { end_ns = r6_get64(s,2u64) }
   r6_set64(f,6u64,end_ns)
   r6_set64(f,10u64,i64(u64(r6_atomic_new(0))))
   r6_set64(f,11u64,0)
   r6_set64(f,12u64,r6_get64(s,1u64))
+  // Last observation before publication. On refusal the caller still owns ctx.
+  let commit_ns = tl_now()
+  if commit_ns == 0 || commit_ns >= r6_get64(s,2u64) || cancel_is_cancelled(tl_ref(s,1u64)) != 0 {
+    r6_atomic_free(tl_ref(f,10u64))
+    r6_free(f)
+    return -1
+  }
   r6_set64(s,6u64 + u64(n),i64(u64(f)))
   r6_set64(s,0u64,n + 1)
   return n
@@ -70,8 +88,10 @@ export fn task_yield(f: Handle, pc: i64) -> i64 {
 
 export fn task_sleep(f: Handle, pc: i64, ms: i64) -> i64 {
   if ms < 0 || ms > 60000 { return -3 }
+  let now = tl_now()
+  if now == 0 { return -3 }
   r6_set64(f,5u64,1)
-  r6_set64(f,7u64,i64(r6_clock_ns()) + ms * 1000000)
+  r6_set64(f,7u64,now + ms * 1000000)
   return task_yield(f,pc)
 }
 
@@ -102,7 +122,9 @@ fn tl_job(raw: i64) -> i64 {
 
 fn tl_stop(s: Handle, f: Handle) -> i64 {
   if cancel_is_cancelled(tl_ref(s,1u64)) != 0 { return -1 }
-  if i64(r6_clock_ns()) >= r6_get64(f,6u64) { return -2 }
+  let now = tl_now()
+  if now == 0 { return -3 }
+  if now >= r6_get64(f,6u64) { return -2 }
   return 0
 }
 
@@ -137,7 +159,11 @@ fn tl_visit(s: Handle, f: Handle, wait_ms: i64) -> i64 {
   }
   let stop = tl_stop(s,f)
   if stop != 0 { return tl_finish(s,f,stop) }
-  if state == 1 && i64(r6_clock_ns()) < r6_get64(f,7u64) { return 0 }
+  if state == 1 {
+    let tick = tl_now()
+    if tick == 0 { return tl_finish(s,f,-3) }
+    if tick < r6_get64(f,7u64) { return 0 }
+  }
   if state == 2 {
     let events = r6_net_poll(tl_ref(f,7u64),r6_get64(f,8u64),wait_ms)
     let after = tl_stop(s,f)

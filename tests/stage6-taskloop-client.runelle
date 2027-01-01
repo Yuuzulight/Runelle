@@ -37,7 +37,9 @@ fn receive(f: Handle) -> i64 {
     return task_poll(f,1,sock,1)
   }
   geis task_value(f) == 1
+  geis r6_net_begin(1000,0u64) == 0
   let data = r6_udp_recv(sock,1)
+  geis r6_net_end() == 0
   let expected = "x"
   geis r6_str_eq(data,expected) == 1
   r6_free(data)
@@ -50,6 +52,7 @@ fn send_all(f: Handle) -> i64 {
   geis r6_get64(h,2u64) == 32
   if task_pc(f) == 0 { return task_sleep(f,1,4) }
   let host = "127.0.0.1"
+  geis r6_net_begin(1000,0u64) == 0
   let data = "x"
   let mut i = 0u64
   while i < 32u64 {
@@ -57,6 +60,7 @@ fn send_all(f: Handle) -> i64 {
     geis r6_udp_send(sock,host,r6_net_port(sock),data) == 1
     i = i + 1u64
   }
+  geis r6_net_end() == 0
   r6_free(host)
   r6_free(data)
   return 0
@@ -69,7 +73,6 @@ fn sockets() -> i64 {
   let token = cancel_new()
   let scope = loop_new(token,3000,1)
   let host = "127.0.0.1"
-  geis r6_net_begin(4000,0u64) == 0
   let mut i = 0u64
   while i < 32u64 {
     let row = r6_alloc(32u64)
@@ -96,7 +99,7 @@ fn sockets() -> i64 {
   r6_free(h)
   r6_free(host)
   cancel_free(token)
-  return r6_net_end()
+  return 0
 }
 
 fn short_job(arg: i64, token: Handle, deadline: i64) -> i64 {
@@ -191,12 +194,21 @@ fn main() -> i64 {
   geis loop_add(inflight,fail_after_start,cleanup,arg,5000) == 1
   geis loop_run(inflight) == 17 && r6_get64(h,0u64) == 78
   cancel_free(marker)
-  let cancelled = loop_new(token,3000,1)
-  geis loop_add(cancelled,forbidden,cleanup,arg,5000) == 0
-  geis loop_run(cancelled) == -1 && r6_get64(h,1u64) == -1
+  let sealed = loop_new(token,3000,1)
+  geis loop_add(sealed,forbidden,cleanup,arg,5000) == -1
+  geis loop_run(sealed) == 0 && r6_get64(h,0u64) == 78
   cancel_free(token)
+  let fresh = cancel_new()
+  let cancelled = loop_new(fresh,3000,1)
+  geis loop_add(cancelled,forbidden,cleanup,arg,5000) == 0
+  cancel(fresh)
+  geis loop_run(cancelled) == -1 && r6_get64(h,1u64) == -1
+  cancel_free(fresh)
   let timeout = cancel_new()
-  let short = loop_new(timeout,5,1)
+  let expired = loop_new(timeout,0,1)
+  geis loop_add(expired,forbidden,cleanup,arg,5000) == -1
+  geis loop_run(expired) == 0
+  let short = loop_new(timeout,50,1)
   geis loop_add(short,sleeper,cleanup,arg,5000) == 0
   geis loop_run(short) == -2 && r6_get64(h,1u64) == -2
   cancel_free(timeout)

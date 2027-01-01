@@ -21,10 +21,10 @@ and a loopback-only example. The original frozen R11 kit lacks taskloop.
   cleanup, context, ms)` and finally `loop_run(scope)` exactly once, including
   for empty or cancelled scopes. Use a dedicated reactor `cancel_new()` token
   and keep it alive until run returns, then call `cancel_free`. An external
-  owner can signal the token. Never reset it. Failure cancels this entire group.
+  owner can signal the token. Check for a zero scope handle on clock failure. Never reset it. Failure cancels this entire group.
 * Scope construction starts 1–4 pool workers. Admission accepts 64 frames,
-  indexed from zero. A rejection returns -1 and leaves ownership with the
-  caller. A task inherits the earlier of its own and the group's absolute
+  indexed from zero. An already cancelled or expired group refuses admission. A rejection returns -1 and leaves ownership with the
+  caller. Run on an empty group returns zero. A task inherits the earlier of its own and the group's absolute
   monotonic deadlines, measured from admission and construction respectively.
   Budgets are 0–60000 ms. Zero expires before dispatch.
 * Step and cleanup each have type `fn(Handle) -> i64`. Read the borrowed
@@ -38,13 +38,15 @@ and a loopback-only example. The original frozen R11 kit lacks taskloop.
   guarantee an arbitrary subsequent blocking operation will finish.
 * Return 0 for success, 1 is reserved for transitions, and application
   failures should use codes above 1. The first observed failure wins.
-  Cancellation (-1), deadline (-2) and polling/transition failure (-3)
+  Cancellation (-1), deadline (-2) and clock/polling/transition failure (-3)
   use the same terminal path. At checkpoints cancellation takes precedence
   over expiry, then callback result. Siblings still active observe cancellation.
   Cleanup runs once per accepted frame before run returns, receives task_status,
   and its return is ignored. Preserve context until cleanup. No reentrant
   run, frame retention, locks, thread-local regions or undo scopes across
-  transitions. Returned errors are covered. Fatal process traps are outside
+  transitions. Every callback (including helpers) must balance service
+  bindings, region marks and network budgets before returning. Enter the
+  loop with no active network budget. Returned errors are covered. Fatal process traps are outside
   this contract.
 * A helper has type `fn(i64, Handle, i64) -> i64` taking its argument,
   borrowed cancellation token and absolute deadline in ns. Use only bounded
@@ -75,3 +77,18 @@ and a loopback-only example. The original frozen R11 kit lacks taskloop.
 4. Measure bounded local delayed I/O separately from compute, including thread
    counts, idle CPU, tail latency, memory and teardown under repeated cancellation.
    No throughput or release-readiness claim follows from these functional tests.
+
+## Ownership review boundary
+
+Compared with the ownership proposal at
+`92959b8ba55b1279ab1fb0e4b85a6e8cbcc233e7`, this library uses a flat,
+one-shot group with a shared cancellation token. A child timeout fails
+the group. Independent child cancellation, nested scopes and typed ownership
+transfer remain open. No frame slot is reused, timers and readiness are
+queried inline, and each frame has at most one outstanding helper publication.
+There is no deferred readiness ticket. Before adding one, require descriptor
+version checks and a retained (slot, generation, epoch) registration with
+retirement before wrap. Require checked reserve/commit rollback under
+resource exhaustion, verified callbacks with balanced thread-local state and
+separate foreign pinning review before generalizing this interface. Existing
+runtime allocation or thread creation traps remain process-fatal.
