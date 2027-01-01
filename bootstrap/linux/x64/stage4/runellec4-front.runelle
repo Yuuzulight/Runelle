@@ -34,6 +34,8 @@ extern fn r4_read() -> Int
 extern fn r4_print_h(h: Int) -> Int
 extern fn r4_eprint_h(h: Int) -> Int
 extern fn r4_file_read(path_h: Int) -> Int
+extern fn r4_file_exists(path_h: Int) -> Int
+extern fn r4_env(name_h: Int) -> Int
 
 // ============================================================================
 // Context Accessors & Diagnostics
@@ -510,7 +512,8 @@ fn sym_len(ctx: Int, sym: Int) -> Int {
 // Lexer
 // Token kinds: 0=EOF, 1=IDENT, 2=INT, 3=STR, 4=CHAR, 33..126=single ASCII
 // 200='->', 201='=>', 202='::', 203='==', 204='!=', 205='<=', 206='>=',
-// 207='&&', 208='||', 209='<<', 210='>>'
+// 207='&&', 208='||', 209='<<', 210='>>', 211='+%', 212='-%', 213='*%',
+// 214='..', 215='..=', 7=INTERP_STR (a=qstart, b=qlen)
 // ============================================================================
 
 fn is_alpha(c: Int) -> Int {
@@ -520,6 +523,13 @@ fn is_alpha(c: Int) -> Int {
 fn is_dig(c: Int) -> Int { if c >= 48 && c <= 57 { return 1 } return 0 }
 fn is_alnum(c: Int) -> Int { if is_alpha(c) != 0 || is_dig(c) != 0 { return 1 } return 0 }
 fn is_ws(c: Int) -> Int { if c == 32 || c == 9 || c == 10 || c == 13 { return 1 } return 0 }
+
+fn is_interp_prefix(src: Int, st: Int, ed: Int) -> Int {
+  let ln = ed - st
+  if ln == 1 && r4_get8(src, st) == 102 { return 1 } // f
+  if ln == 4 && r4_get8(src, st) == 97 && r4_get8(src, st + 1) == 114 && r4_get8(src, st + 2) == 105 && r4_get8(src, st + 3) == 97 { return 1 } // aria
+  return 0
+}
 
 fn emit_tok(ctx: Int, kind: Int, a: Int, b: Int, line: Int) -> Int {
   let tb = cg(ctx, 7)
@@ -533,11 +543,11 @@ fn emit_tok(ctx: Int, kind: Int, a: Int, b: Int, line: Int) -> Int {
   return n
 }
 
-fn tokenize(ctx: Int) -> Int {
+fn tokenize_range(ctx: Int, start_off: Int, end_off: Int, init_line: Int) -> Int {
   let src = cg(ctx, 0)
-  let slen = cg(ctx, 1)
-  let mut i = 0
-  let mut line = 1
+  let slen = end_off
+  let mut i = start_off
+  let mut line = init_line
   while i < slen {
     let c = r4_get8(src, i)
     if is_ws(c) != 0 {
@@ -564,8 +574,84 @@ fn tokenize(ctx: Int) -> Int {
     } else if is_alpha(c) != 0 {
       let st = i
       while i < slen && is_alnum(r4_get8(src, i)) != 0 { i = i + 1 }
-      let sym = intern_bytes(ctx, src, st, i - st)
-      emit_tok(ctx, 1, sym, 0, line)
+      if i < slen && r4_get8(src, i) == 34 && is_interp_prefix(src, st, i) != 0 {
+        let sline = line
+        let qstart = i + 1
+        i = qstart
+        let mut done = 0
+        let mut bdepth = 0
+        while i < slen && done == 0 {
+          let ch = r4_get8(src, i)
+          if bdepth == 0 {
+            if ch == 92 && i + 1 < slen {
+              if r4_get8(src, i + 1) == 10 { line = line + 1 }
+              i = i + 2
+            } else if ch == 34 {
+              emit_tok(ctx, 7, qstart, i - qstart, sline)
+              i = i + 1
+              done = 1
+            } else if ch == 123 {
+              if i + 1 < slen && r4_get8(src, i + 1) == 123 {
+                i = i + 2
+              } else {
+                bdepth = 1
+                i = i + 1
+              }
+            } else if ch == 125 {
+              if i + 1 < slen && r4_get8(src, i + 1) == 125 {
+                i = i + 2
+              } else {
+                fail_msg(line, "unmatched '}' in interpolated string (use '}}' for literal)")
+              }
+            } else {
+              if ch == 10 { line = line + 1 }
+              i = i + 1
+            }
+          } else {
+            if ch == 34 {
+              i = i + 1
+              let mut sdone = 0
+              while i < slen && sdone == 0 {
+                let sc = r4_get8(src, i)
+                if sc == 92 && i + 1 < slen {
+                  if r4_get8(src, i + 1) == 10 { line = line + 1 }
+                  i = i + 2
+                } else if sc == 34 {
+                  i = i + 1
+                  sdone = 1
+                } else {
+                  if sc == 10 { line = line + 1 }
+                  i = i + 1
+                }
+              }
+              if sdone == 0 { fail_msg(sline, "unterminated nested string in interpolated string") }
+            } else if ch == 39 {
+              i = i + 1
+              let mut cdone = 0
+              while i < slen && cdone == 0 {
+                let cc = r4_get8(src, i)
+                if cc == 92 && i + 1 < slen { i = i + 2 }
+                else if cc == 39 { i = i + 1 cdone = 1 }
+                else { i = i + 1 }
+              }
+              if cdone == 0 { fail_msg(sline, "unterminated char literal in interpolated string") }
+            } else if ch == 123 {
+              bdepth = bdepth + 1
+              i = i + 1
+            } else if ch == 125 {
+              bdepth = bdepth - 1
+              i = i + 1
+            } else {
+              if ch == 10 { line = line + 1 }
+              i = i + 1
+            }
+          }
+        }
+        if done == 0 { fail_msg(sline, "unterminated interpolated string literal") }
+      } else {
+        let sym = intern_bytes(ctx, src, st, i - st)
+        emit_tok(ctx, 1, sym, 0, line)
+      }
     } else if is_dig(c) != 0 {
       let st = i
       if c == 48 && i + 1 < slen && (r4_get8(src, i + 1) == 120 || r4_get8(src, i + 1) == 88) {
@@ -647,32 +733,46 @@ fn tokenize(ctx: Int) -> Int {
     } else {
       let mut c2 = -1
       if i + 1 < slen { c2 = r4_get8(src, i + 1) }
-      let mut two = 0
-      if c == 45 && c2 == 62 { two = 200 }
-      else if c == 61 && c2 == 62 { two = 201 }
-      else if c == 58 && c2 == 58 { two = 202 }
-      else if c == 61 && c2 == 61 { two = 203 }
-      else if c == 33 && c2 == 61 { two = 204 }
-      else if c == 60 && c2 == 61 { two = 205 }
-      else if c == 62 && c2 == 61 { two = 206 }
-      else if c == 38 && c2 == 38 { two = 207 }
-      else if c == 124 && c2 == 124 { two = 208 }
-      else if c == 60 && c2 == 60 { two = 209 }
-      else if c == 62 && c2 == 62 { two = 210 }
-      else if c == 43 && c2 == 37 { two = 211 }
-      else if c == 45 && c2 == 37 { two = 212 }
-      else if c == 42 && c2 == 37 { two = 213 }
-      if two != 0 {
-        emit_tok(ctx, two, 0, 0, line)
-        i = i + 2
+      if c == 46 && c2 == 46 {
+        if i + 2 < slen && r4_get8(src, i + 2) == 61 {
+          emit_tok(ctx, 215, 0, 0, line)
+          i = i + 3
+        } else {
+          emit_tok(ctx, 214, 0, 0, line)
+          i = i + 2
+        }
       } else {
-        emit_tok(ctx, c, 0, 0, line)
-        i = i + 1
+        let mut two = 0
+        if c == 45 && c2 == 62 { two = 200 }
+        else if c == 61 && c2 == 62 { two = 201 }
+        else if c == 58 && c2 == 58 { two = 202 }
+        else if c == 61 && c2 == 61 { two = 203 }
+        else if c == 33 && c2 == 61 { two = 204 }
+        else if c == 60 && c2 == 61 { two = 205 }
+        else if c == 62 && c2 == 61 { two = 206 }
+        else if c == 38 && c2 == 38 { two = 207 }
+        else if c == 124 && c2 == 124 { two = 208 }
+        else if c == 60 && c2 == 60 { two = 209 }
+        else if c == 62 && c2 == 62 { two = 210 }
+        else if c == 43 && c2 == 37 { two = 211 }
+        else if c == 45 && c2 == 37 { two = 212 }
+        else if c == 42 && c2 == 37 { two = 213 }
+        if two != 0 {
+          emit_tok(ctx, two, 0, 0, line)
+          i = i + 2
+        } else {
+          emit_tok(ctx, c, 0, 0, line)
+          i = i + 1
+        }
       }
     }
   }
   emit_tok(ctx, 0, 0, 0, line)
   return 0
+}
+
+fn tokenize(ctx: Int) -> Int {
+  return tokenize_range(ctx, 0, cg(ctx, 1), 1)
 }
 
 fn tok_kind_at(ctx: Int, pos: Int) -> Int { return iv_get(cg(ctx, 7), pos * 5) }
@@ -1056,9 +1156,12 @@ fn parse_type(ctx: Int, tparams: Int) -> Int {
   if is_in_sym_list(ctx, tparams, tname) != 0 {
     return ty_new(ctx, 4, tname, 0)
   }
-  if tname == cg(ctx, 40) { return ty_int(ctx) }
+  if tname == cg(ctx, 163) && cg(ctx, 176) != 0 {
+    return ty_new(ctx, 5, cg(ctx, 176), 0)
+  }
+  if tname == cg(ctx, 40) || tname == cg(ctx, 186) || tname == cg(ctx, 187) { return ty_int(ctx) }
   if tname == cg(ctx, 41) { return ty_str(ctx) }
-  if tname == cg(ctx, 42) { return ty_bool(ctx) }
+  if tname == cg(ctx, 42) || tname == cg(ctx, 188) { return ty_bool(ctx) }
   if tname == cg(ctx, 140) { return ty_u64(ctx) }
   if tname == cg(ctx, 141) { return ty_f32(ctx) }
   if tname == cg(ctx, 142) { return ty_f64(ctx) }
@@ -1140,12 +1243,19 @@ fn parse_turbofish(ctx: Int, tparams: Int) -> Int {
   return lbuf_head(ctx, lb)
 }
 
-// AST node makers: [0]=kind, [1]=line, [2..5]=fields
+// AST node makers: [0]=kind, [1]=line, [2..5]=fields, [6]=src_buf_handle
 fn ex_new(ctx: Int, kind: Int, line: Int) -> Int {
   let p = anew(ctx, 7)
   a_set(ctx, p, 0, kind)
   a_set(ctx, p, 1, line)
+  a_set(ctx, p, 6, cg(ctx, 0))
   return p
+}
+
+fn node_src(ctx: Int, n: Int) -> Int {
+  let s = ag(ctx, n, 6)
+  if s > 0 { return s }
+  return cg(ctx, 0)
 }
 
 // EX kinds:
@@ -1189,6 +1299,126 @@ fn bin_prec(tk: Int) -> Int {
   if tk == 43 || tk == 45 || tk == 211 || tk == 212 { return 9 }
   if tk == 42 || tk == 47 || tk == 37 || tk == 213 { return 10 }
   return 0
+}
+
+fn is_cast_target_sym(ctx: Int, sym: Int) -> Int {
+  if sym == cg(ctx, 40) || sym == cg(ctx, 186) || sym == cg(ctx, 187) { return 1 } // Int, i32, u32
+  if sym == cg(ctx, 42) || sym == cg(ctx, 188) { return 1 } // Bool, bool
+  if sym == cg(ctx, 140) || sym == cg(ctx, 141) || sym == cg(ctx, 142) { return 1 } // u64, f32, f64
+  return 0
+}
+
+// Parse interpolated string contents src[qstart .. qstart + qlen] into parts list
+// Part node: [0]=0 (lit), [1]=decoded_str_h  OR  [0]=1 (expr), [1]=expr_ast
+fn parse_interp_str(ctx: Int, qstart: Int, qlen: Int, line: Int, tparams: Int) -> Int {
+  let src = cg(ctx, 0)
+  let qend = qstart + qlen
+  let plb = lbuf_new(ctx)
+  let lit_b = b_new(64)
+  let mut i = qstart
+  while i < qend {
+    let ch = r4_get8(src, i)
+    if ch == 92 && i + 1 < qend {
+      b_push_byte(lit_b, ch)
+      b_push_byte(lit_b, r4_get8(src, i + 1))
+      i = i + 2
+    } else if ch == 123 {
+      if i + 1 < qend && r4_get8(src, i + 1) == 123 {
+        b_push_byte(lit_b, 123)
+        i = i + 2
+      } else {
+        if b_len(lit_b) > 0 {
+          let pnode = anew(ctx, 2)
+          a_set(ctx, pnode, 0, 0)
+          a_set(ctx, pnode, 1, b_to_str(lit_b))
+          lbuf_push(ctx, plb, pnode)
+          b_clear(lit_b)
+        }
+        i = i + 1
+        let est = i
+        let mut bd = 1
+        while i < qend && bd > 0 {
+          let ec = r4_get8(src, i)
+          if ec == 34 {
+            i = i + 1
+            while i < qend {
+              let sc = r4_get8(src, i)
+              if sc == 92 && i + 1 < qend { i = i + 2 }
+              else if sc == 34 { i = i + 1 break }
+              else { i = i + 1 }
+            }
+          } else if ec == 39 {
+            i = i + 1
+            while i < qend {
+              let cc = r4_get8(src, i)
+              if cc == 92 && i + 1 < qend { i = i + 2 }
+              else if cc == 39 { i = i + 1 break }
+              else { i = i + 1 }
+            }
+          } else if ec == 123 {
+            bd = bd + 1
+            i = i + 1
+          } else if ec == 125 {
+            bd = bd - 1
+            if bd > 0 { i = i + 1 }
+          } else {
+            i = i + 1
+          }
+        }
+        if bd != 0 { fail_msg(line, "unclosed '{' in interpolated string") }
+        let eend = i
+        i = i + 1
+        let mut has_nonws = 0
+        let mut wi = est
+        while wi < eend {
+          if is_ws(r4_get8(src, wi)) == 0 { has_nonws = 1 }
+          wi = wi + 1
+        }
+        if has_nonws == 0 { fail_msg(line, "empty interpolation expression '{}'") }
+        let saved_tb = cg(ctx, 7)
+        let saved_tc = cg(ctx, 8)
+        let saved_tp = cg(ctx, 9)
+        let saved_gt = cg(ctx, 10)
+        cs(ctx, 7, iv_new(64))
+        cs(ctx, 8, 0)
+        cs(ctx, 9, 0)
+        cs(ctx, 10, 0)
+        tokenize_range(ctx, est, eend, line)
+        let e_ast = p_node(ctx, 0, 1, tparams)
+        if cur_k(ctx) != 0 {
+          fail_msg(line, "unexpected trailing token in interpolation expression")
+        }
+        cs(ctx, 7, saved_tb)
+        cs(ctx, 8, saved_tc)
+        cs(ctx, 9, saved_tp)
+        cs(ctx, 10, saved_gt)
+        let enode = anew(ctx, 2)
+        a_set(ctx, enode, 0, 1)
+        a_set(ctx, enode, 1, e_ast)
+        lbuf_push(ctx, plb, enode)
+      }
+    } else if ch == 125 {
+      if i + 1 < qend && r4_get8(src, i + 1) == 125 {
+        b_push_byte(lit_b, 125)
+        i = i + 2
+      } else {
+        fail_msg(line, "unmatched '}' in interpolated string (use '}}' for literal)")
+      }
+    } else {
+      b_push_byte(lit_b, ch)
+      i = i + 1
+    }
+  }
+  if b_len(lit_b) > 0 {
+    let pnode = anew(ctx, 2)
+    a_set(ctx, pnode, 0, 0)
+    a_set(ctx, pnode, 1, b_to_str(lit_b))
+    lbuf_push(ctx, plb, pnode)
+  }
+  b_free(lit_b)
+  let node = ex_new(ctx, 22, line)
+  a_set(ctx, node, 2, lbuf_head(ctx, plb))
+  return node
 }
 
 // Forward-dispatched recursive parser using mode integers (clean define-before-use!)
@@ -1319,6 +1549,13 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
           a_set(ctx, n, 4, -1) // sentinel: value reference, not call!
           e = n
         }
+      } else if k == 1 && (cur_a(ctx) == cg(ctx, 164) || cur_a(ctx) == cg(ctx, 191)) && peek_k(ctx, 1) == 1 && is_cast_target_sym(ctx, peek_a(ctx, 1)) != 0 {
+        bump(ctx)
+        let tgt_ty = parse_type(ctx, tparams)
+        let n = ex_new(ctx, 23, line)
+        a_set(ctx, n, 2, e)
+        a_set(ctx, n, 3, tgt_ty)
+        e = n
       } else {
         cont = 0
       }
@@ -1365,6 +1602,12 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
       bump(ctx)
       return n
     }
+    if k == 7 {
+      let qa = cur_a(ctx)
+      let qb = cur_b(ctx)
+      bump(ctx)
+      return parse_interp_str(ctx, qa, qb, line, tparams)
+    }
     if k == 40 {
       bump(ctx)
       let saved_sl = cg(ctx, 125)
@@ -1378,7 +1621,7 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
       return p_node(ctx, 8, 0, tparams)
     }
     if k == 1 {
-      let sym = cur_a(ctx)
+      let mut sym = cur_a(ctx)
       if sym == cg(ctx, 83) { bump(ctx) let n = ex_new(ctx, 4, line) a_set(ctx, n, 2, 1) return n }
       if sym == cg(ctx, 84) { bump(ctx) let n = ex_new(ctx, 4, line) a_set(ctx, n, 2, 0) return n }
       if sym == cg(ctx, 82) { return p_node(ctx, 6, 0, tparams) }
@@ -1388,6 +1631,71 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
         bump(ctx)
         return p_node(ctx, 8, 0, tparams)
       }
+      if sym == cg(ctx, 161) && peek_k(ctx, 1) == 1 && tok_line_at(ctx, cg(ctx, 9) + 1) == line {
+        let pnm = peek_a(ctx, 1)
+        let pk2 = peek_k(ctx, 2)
+        if (pk2 == 123 || pk2 == 40 || pk2 == 60 || pk2 == 202 || pk2 == 46) && (is_struct_name(ctx, pnm) != 0 || find_enum_decl(ctx, pnm) != 0 || find_enum_by_variant(ctx, pnm) != 0) {
+          bump(ctx)
+          return p_node(ctx, 2, 0, tparams)
+        }
+      }
+      // Spell Projection: `project Type from base { fields... }` or `project base { fields... }`
+      if sym == cg(ctx, 159) && cg(ctx, 125) != 0 && peek_k(ctx, 1) == 1 && tok_line_at(ctx, cg(ctx, 9) + 1) == line {
+        let pk2 = peek_k(ctx, 2)
+        if pk2 == 1 && peek_a(ctx, 2) == cg(ctx, 169) {
+          bump(ctx) // 'project'
+          let sname = expect_ident(ctx)
+          bump(ctx) // 'from'
+          let saved_sl = cg(ctx, 125)
+          cs(ctx, 125, 0)
+          let base_e = p_node(ctx, 0, 1, tparams)
+          cs(ctx, 125, saved_sl)
+          expect_tok(ctx, 123)
+          let flb = lbuf_new(ctx)
+          cs(ctx, 125, 1)
+          while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+            let fnm = expect_ident(ctx)
+            expect_tok(ctx, 58)
+            let fv = p_node(ctx, 0, 1, tparams)
+            pbuf_push(ctx, flb, fnm, fv)
+            if cur_k(ctx) == 44 { bump(ctx) }
+          }
+          cs(ctx, 125, saved_sl)
+          expect_tok(ctx, 125)
+          let n = ex_new(ctx, 12, line)
+          a_set(ctx, n, 2, sname)
+          a_set(ctx, n, 3, 0)
+          a_set(ctx, n, 4, lbuf_head(ctx, flb))
+          a_set(ctx, n, 5, base_e)
+          return n
+        }
+        if pk2 == 123 {
+          bump(ctx) // 'project'
+          let bsym = expect_ident(ctx)
+          let base_e = ex_new(ctx, 5, line)
+          a_set(ctx, base_e, 2, bsym)
+          expect_tok(ctx, 123)
+          let flb = lbuf_new(ctx)
+          let saved_sl = cg(ctx, 125)
+          cs(ctx, 125, 1)
+          while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+            let fnm = expect_ident(ctx)
+            expect_tok(ctx, 58)
+            let fv = p_node(ctx, 0, 1, tparams)
+            pbuf_push(ctx, flb, fnm, fv)
+            if cur_k(ctx) == 44 { bump(ctx) }
+          }
+          cs(ctx, 125, saved_sl)
+          expect_tok(ctx, 125)
+          let n = ex_new(ctx, 12, line)
+          a_set(ctx, n, 2, 0)
+          a_set(ctx, n, 3, 0)
+          a_set(ctx, n, 4, lbuf_head(ctx, flb))
+          a_set(ctx, n, 5, base_e)
+          return n
+        }
+      }
+      if sym == cg(ctx, 163) && cg(ctx, 176) != 0 { sym = cg(ctx, 176) }
       bump(ctx)
       // Check optional generic args <T, ...> after identifier
       let mut targs = 0
@@ -1413,15 +1721,22 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
         // Keep EX_IDENT and let EX_FIELD handle it uniformly in pass 2!
         let _unused = msym
       }
-      // Struct<T> { field: expr, ... }
+      // Struct<T> { field: expr, ..., ..base }
       if cur_k(ctx) == 123 && cg(ctx, 125) != 0 {
         let is_st = if targs != 0 { 1 } else { is_struct_name(ctx, sym) }
         if is_st != 0 {
           bump(ctx)
           let flb = lbuf_new(ctx)
+          let mut base_e = 0
           let saved_sl = cg(ctx, 125)
           cs(ctx, 125, 1)
           while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+            if cur_k(ctx) == 214 {
+              bump(ctx)
+              base_e = p_node(ctx, 0, 1, tparams)
+              if cur_k(ctx) == 44 { bump(ctx) }
+              break
+            }
             let fnm = expect_ident(ctx)
             expect_tok(ctx, 58)
             let fv = p_node(ctx, 0, 1, tparams)
@@ -1434,6 +1749,7 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
           a_set(ctx, n, 2, sym)
           a_set(ctx, n, 3, targs)
           a_set(ctx, n, 4, lbuf_head(ctx, flb))
+          a_set(ctx, n, 5, base_e)
           return n
         }
       }
@@ -1617,6 +1933,36 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
       a_set(ctx, st, 2, ge)
       return st
     }
+    if is_sym2(ctx, 150, 152) != 0 && peek_k(ctx, 1) == 1 && peek_k(ctx, 2) == 1 && peek_a(ctx, 2) == cg(ctx, 151) {
+      bump(ctx)
+      let var_sym = expect_ident(ctx)
+      bump(ctx) // 'in'
+      let saved_sl = cg(ctx, 125)
+      cs(ctx, 125, 0)
+      let start_or_iter = p_node(ctx, 0, 1, tparams)
+      let mut loop_kind = 0
+      let mut end_e = 0
+      if cur_k(ctx) == 214 {
+        loop_kind = 1
+        bump(ctx)
+        end_e = p_node(ctx, 0, 1, tparams)
+      } else if cur_k(ctx) == 215 {
+        loop_kind = 2
+        bump(ctx)
+        end_e = p_node(ctx, 0, 1, tparams)
+      }
+      cs(ctx, 125, saved_sl)
+      let body = p_node(ctx, 4, 0, tparams)
+      let st = anew(ctx, 7)
+      a_set(ctx, st, 0, 11)
+      a_set(ctx, st, 1, line)
+      a_set(ctx, st, 2, var_sym)
+      a_set(ctx, st, 3, loop_kind)
+      a_set(ctx, st, 4, start_or_iter)
+      a_set(ctx, st, 5, end_e)
+      a_set(ctx, st, 6, body)
+      return st
+    }
     let saved_sl = cg(ctx, 125)
     cs(ctx, 125, 1)
     let lhs = p_node(ctx, 0, 1, tparams)
@@ -1652,9 +1998,10 @@ fn p_node(ctx: Int, mode: Int, a: Int, tparams: Int) -> Int {
     while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
       // arm: [0]=pat_kind(0=_, 1=int/char, 2=var/const, 3=qual_enum),
       //      [1]=a (off or enum_sym), [2]=b (len or targs), [3]=c (neg or var_sym),
-      //      [4]=binds_list, [5]=body_is_blk, [6]=body_node, [7]=line
-      let arm = anew(ctx, 8)
+      //      [4]=binds_list, [5]=body_is_blk, [6]=body_node, [7]=line, [8]=src_buf_handle
+      let arm = anew(ctx, 9)
       a_set(ctx, arm, 7, cur_line(ctx))
+      a_set(ctx, arm, 8, cg(ctx, 0))
       if is_sym(ctx, 87) != 0 {
         bump(ctx)
         a_set(ctx, arm, 0, 0)
@@ -1841,20 +2188,27 @@ fn find_variant_in_enum(ctx: Int, edecl: Int, vsym: Int) -> Int {
   return 0
 }
 
+fn resolve_mod_alias(ctx: Int, mod_sym: Int) -> Int {
+  let found = pmap_find(ctx, cg(ctx, 184), mod_sym)
+  if found >= 0 { return found }
+  return mod_sym
+}
+
 fn find_fn_decl(ctx: Int, mod_sym: Int, name: Int) -> Int {
+  let eff_mod = resolve_mod_alias(ctx, mod_sym)
   // Prefer exact module match first
   let mut p = cg(ctx, 20)
   while p != 0 {
     let f = ag(ctx, p, 0)
-    if ag(ctx, f, 0) == mod_sym && ag(ctx, f, 1) == name { return f }
+    if ag(ctx, f, 0) == eff_mod && ag(ctx, f, 1) == name { return f }
     p = ag(ctx, p, 1)
   }
   // Check imports
   let mut ip = cg(ctx, 21)
   while ip != 0 {
     let imp = ag(ctx, ip, 0)
-    if ag(ctx, imp, 0) == mod_sym && ag(ctx, imp, 2) == name {
-      let tmod = ag(ctx, imp, 1)
+    if ag(ctx, imp, 0) == eff_mod && ag(ctx, imp, 2) == name {
+      let tmod = resolve_mod_alias(ctx, ag(ctx, imp, 1))
       let mut q = cg(ctx, 20)
       while q != 0 {
         let f = ag(ctx, q, 0)
@@ -1900,11 +2254,545 @@ fn find_const_decl(ctx: Int, mod_sym: Int, name: Int) -> Int {
   return 0
 }
 
+// ============================================================================
+// Trait / Sigil & Impl / Attune Registry
+//   Trait:  [0]=name_sym, [1]=methods_list, [2]=line
+//     TraitMethod: [0]=method_sym, [1]=has_self, [2]=params_pcons, [3]=ret_ty, [4]=line
+//   Impl:   [0]=type_sym, [1]=trait_sym_or_0, [2]=methods_list, [3]=line
+//   Method: [0]=type_sym, [1]=trait_sym_or_0, [2]=method_sym, [3]=mangled_sym,
+//           [4]=has_self, [5]=fn_decl, [6]=line
+// ============================================================================
+
+fn find_trait_decl(ctx: Int, name: Int) -> Int {
+  let mut p = cg(ctx, 172)
+  while p != 0 {
+    let tr = ag(ctx, p, 0)
+    if ag(ctx, tr, 0) == name { return tr }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn find_method_on_type(ctx: Int, type_sym: Int, msym: Int, line: Int) -> Int {
+  // Prefer inherent impl first
+  let mut p = cg(ctx, 170)
+  while p != 0 {
+    let m = ag(ctx, p, 0)
+    if ag(ctx, m, 0) == type_sym && ag(ctx, m, 1) == 0 && ag(ctx, m, 2) == msym {
+      return m
+    }
+    p = ag(ctx, p, 1)
+  }
+  // Then search trait impls
+  let mut found = 0
+  p = cg(ctx, 170)
+  while p != 0 {
+    let m = ag(ctx, p, 0)
+    if ag(ctx, m, 0) == type_sym && ag(ctx, m, 1) != 0 && ag(ctx, m, 2) == msym {
+      if found != 0 && line > 0 {
+        fail_msg_sym(ctx, line, "ambiguous trait method on type for", msym)
+      }
+      found = m
+    }
+    p = ag(ctx, p, 1)
+  }
+  return found
+}
+
+fn mangle_method_sym(ctx: Int, type_sym: Int, trait_sym: Int, msym: Int) -> Int {
+  let b = b_new(64)
+  b_push_sym(ctx, b, type_sym)
+  if trait_sym == 0 {
+    b_push(b, "__im_")
+  } else {
+    b_push(b, "__tr_")
+    b_push_sym(ctx, b, trait_sym)
+    b_push(b, "_")
+  }
+  b_push_sym(ctx, b, msym)
+  let s = intern_buf(ctx, b)
+  b_free(b)
+  return s
+}
+
+fn ty_subst_self(ctx: Int, t: Int, self_sym: Int, target_sym: Int) -> Int {
+  let k = ty_kind(ctx, t)
+  if k == 5 && ag(ctx, t, 1) == self_sym && ag(ctx, t, 2) == 0 {
+    return ty_new(ctx, 5, target_sym, 0)
+  }
+  return t
+}
+
+fn verify_traits_and_impls(ctx: Int) -> Int {
+  let mut ip = cg(ctx, 174)
+  let self_sym = cg(ctx, 163)
+  while ip != 0 {
+    let imp = ag(ctx, ip, 0)
+    let type_sym = ag(ctx, imp, 0)
+    let trait_sym = ag(ctx, imp, 1)
+    let imethods = ag(ctx, imp, 2)
+    let iline = ag(ctx, imp, 3)
+    if trait_sym != 0 {
+      let tr = find_trait_decl(ctx, trait_sym)
+      if tr == 0 {
+        fail_msg_sym(ctx, iline, "unknown trait/sigil in impl/attune:", trait_sym)
+      }
+      if ag(ctx, tr, 4) != 0 && ag(ctx, imp, 4) != ag(ctx, tr, 3) {
+        fail_msg_sym(ctx, iline, "cannot implement sealed trait/sigil outside its defining module/domain:", trait_sym)
+      }
+      // Check every required method in trait is implemented with matching receiver, arity, and types
+      let mut tmp = ag(ctx, tr, 1)
+      while tmp != 0 {
+        let tm = ag(ctx, tmp, 0)
+        let mname = ag(ctx, tm, 0)
+        let t_self = ag(ctx, tm, 1)
+        let t_params = ag(ctx, tm, 2)
+        let t_ret = ty_subst_self(ctx, ag(ctx, tm, 3), self_sym, type_sym)
+        let mut found = 0
+        let mut mp = imethods
+        while mp != 0 {
+          let im = ag(ctx, mp, 0)
+          if ag(ctx, im, 2) == mname { found = im break }
+          mp = ag(ctx, mp, 1)
+        }
+        if found == 0 {
+          fail_msg_sym(ctx, iline, "missing required trait/sigil method", mname)
+        }
+        let i_self = ag(ctx, found, 4)
+        let i_fn = ag(ctx, found, 5)
+        let i_line = ag(ctx, found, 6)
+        if i_self != t_self {
+          fail_msg_sym(ctx, i_line, "self receiver mismatch implementing trait/sigil method", mname)
+        }
+        let i_params = ag(ctx, i_fn, 3)
+        let np_t = plist_len(ctx, t_params)
+        let np_i = plist_len(ctx, i_params)
+        if np_t != np_i {
+          fail_msg_sym(ctx, i_line, "arity mismatch implementing trait/sigil method", mname)
+        }
+        let mut pt = t_params
+        let mut pi = i_params
+        let mut pidx = 0
+        while pt != 0 && pi != 0 {
+          if !(pidx == 0 && t_self != 0) {
+            let ety = ty_subst_self(ctx, ag(ctx, pt, 1), self_sym, type_sym)
+            let ity = ag(ctx, pi, 1)
+            if ty_strict_compat(ctx, ety, ity) == 0 {
+              fail_msg_sym(ctx, i_line, "parameter type mismatch implementing trait/sigil method", mname)
+            }
+          }
+          pidx = pidx + 1
+          pt = ag(ctx, pt, 2)
+          pi = ag(ctx, pi, 2)
+        }
+        let i_ret = ag(ctx, i_fn, 4)
+        if ty_strict_compat(ctx, t_ret, i_ret) == 0 {
+          fail_msg_sym(ctx, i_line, "return type mismatch implementing trait/sigil method", mname)
+        }
+        tmp = ag(ctx, tmp, 1)
+      }
+      // Reject unknown extra methods not declared on the trait/sigil
+      let mut mp = imethods
+      while mp != 0 {
+        let im = ag(ctx, mp, 0)
+        let mname = ag(ctx, im, 2)
+        let mut in_tr = 0
+        let mut tp2 = ag(ctx, tr, 1)
+        while tp2 != 0 {
+          if ag(ctx, ag(ctx, tp2, 0), 0) == mname { in_tr = 1 break }
+          tp2 = ag(ctx, tp2, 1)
+        }
+        if in_tr == 0 {
+          fail_msg_sym(ctx, ag(ctx, im, 6), "method is not declared in trait/sigil:", mname)
+        }
+        mp = ag(ctx, mp, 1)
+      }
+    }
+    ip = ag(ctx, ip, 1)
+  }
+  return 0
+}
+
+// ============================================================================
+// Path Normalization & Multi-File Import Loader (Dedup + Cycle Guard)
+// ============================================================================
+
+fn path_normalize_str(ctx: Int, raw: Int) -> Int {
+  let n = r4_len(raw)
+  let is_abs = if n > 0 && r4_get8(raw, 0) == 47 { 1 } else { 0 }
+  let segs = iv_new(32)
+  let seg_lens = iv_new(32)
+  let mut i = 0
+  while i < n {
+    while i < n && r4_get8(raw, i) == 47 { i = i + 1 }
+    if i >= n { break }
+    let st = i
+    while i < n && r4_get8(raw, i) != 47 { i = i + 1 }
+    let sl = i - st
+    if sl == 1 && r4_get8(raw, st) == 46 {
+      // skip '.'
+    } else if sl == 2 && r4_get8(raw, st) == 46 && r4_get8(raw, st + 1) == 46 {
+      let sc = iv_len(segs)
+      if sc > 0 {
+        let last_off = iv_get(segs, sc - 1)
+        let last_ln = iv_get(seg_lens, sc - 1)
+        if last_ln == 2 && r4_get8(raw, last_off) == 46 && r4_get8(raw, last_off + 1) == 46 {
+          iv_push(segs, st)
+          iv_push(seg_lens, sl)
+        } else {
+          r4_set32(segs, 1, sc - 1)
+          r4_set32(seg_lens, 1, sc - 1)
+        }
+      } else if is_abs == 0 {
+        iv_push(segs, st)
+        iv_push(seg_lens, sl)
+      }
+    } else {
+      iv_push(segs, st)
+      iv_push(seg_lens, sl)
+    }
+  }
+  let b = b_new(64)
+  if is_abs != 0 { b_push_byte(b, 47) }
+  let sc = iv_len(segs)
+  let mut k = 0
+  while k < sc {
+    if k > 0 { b_push_byte(b, 47) }
+    b_push_slice(b, raw, iv_get(segs, k), iv_get(seg_lens, k))
+    k = k + 1
+  }
+  if b_len(b) == 0 {
+    if is_abs != 0 { b_push_byte(b, 47) } else { b_push_byte(b, 46) }
+  }
+  r4_free(r4_get32(segs, 0))
+  r4_free(segs)
+  r4_free(r4_get32(seg_lens, 0))
+  r4_free(seg_lens)
+  let out = b_take_str(b)
+  return out
+}
+
+fn path_dirname_str(p: Int) -> Int {
+  let n = r4_len(p)
+  let mut last = -1
+  let mut i = 0
+  while i < n {
+    if r4_get8(p, i) == 47 { last = i }
+    i = i + 1
+  }
+  if last < 0 {
+    let b = b_new(4)
+    b_push_byte(b, 46)
+    return b_take_str(b)
+  }
+  if last == 0 {
+    let b = b_new(4)
+    b_push_byte(b, 47)
+    return b_take_str(b)
+  }
+  let b = b_new(last + 4)
+  b_push_slice(b, p, 0, last)
+  return b_take_str(b)
+}
+
+fn path_join_norm(ctx: Int, base_dir: Int, rel: Int) -> Int {
+  if r4_len(rel) > 0 && r4_get8(rel, 0) == 47 {
+    return path_normalize_str(ctx, rel)
+  }
+  let b = b_new(r4_len(base_dir) + r4_len(rel) + 4)
+  b_push(b, base_dir)
+  if r4_len(base_dir) > 0 && r4_get8(base_dir, r4_len(base_dir) - 1) != 47 {
+    b_push_byte(b, 47)
+  }
+  b_push(b, rel)
+  let joined = b_take_str(b)
+  let norm = path_normalize_str(ctx, joined)
+  r4_free(joined)
+  return norm
+}
+
+fn try_stdlib_file(ctx: Int, root: Int, mod_sym: Int, is_stage4: Int) -> Int {
+  if root < 0 || r4_len(root) == 0 { return -1 }
+  let b = b_new(128)
+  b_push(b, root)
+  if r4_get8(root, r4_len(root) - 1) != 47 { b_push_byte(b, 47) }
+  if is_stage4 != 0 { b_push(b, "stage4/") }
+  b_push_sym(ctx, b, mod_sym)
+  b_push(b, ".runelle")
+  let cand = b_take_str(b)
+  if r4_file_exists(cand) != 0 {
+    let norm = path_normalize_str(ctx, cand)
+    r4_free(cand)
+    return norm
+  }
+  r4_free(cand)
+  return -1
+}
+
+fn find_stdlib_mod_file(ctx: Int, mod_sym: Int) -> Int {
+  let e1 = r4_env("RUNELLE_STDLIB_DIR")
+  if e1 >= 0 && r4_len(e1) > 0 {
+    let r = try_stdlib_file(ctx, e1, mod_sym, 1)
+    if r >= 0 { r4_free(e1) return r }
+    let r2 = try_stdlib_file(ctx, e1, mod_sym, 0)
+    r4_free(e1)
+    if r2 >= 0 { return r2 }
+  } else if e1 >= 0 { r4_free(e1) }
+  let e2 = r4_env("RUNELLE_HOME")
+  if e2 >= 0 && r4_len(e2) > 0 {
+    let b = b_new(128)
+    b_push(b, e2)
+    b_push(b, "/stdlib")
+    let root = b_take_str(b)
+    r4_free(e2)
+    let r = try_stdlib_file(ctx, root, mod_sym, 1)
+    if r >= 0 { r4_free(root) return r }
+    let r2 = try_stdlib_file(ctx, root, mod_sym, 0)
+    r4_free(root)
+    if r2 >= 0 { return r2 }
+  } else if e2 >= 0 { r4_free(e2) }
+  let exe_dir = cg(ctx, 185)
+  if exe_dir > 0 && r4_len(exe_dir) > 0 {
+    let parent = path_dirname_str(exe_dir)
+    let b = b_new(128)
+    b_push(b, parent)
+    b_push(b, "/stdlib")
+    let root = b_take_str(b)
+    r4_free(parent)
+    let r = try_stdlib_file(ctx, root, mod_sym, 1)
+    if r >= 0 { r4_free(root) return r }
+    let r2 = try_stdlib_file(ctx, root, mod_sym, 0)
+    r4_free(root)
+    if r2 >= 0 { return r2 }
+  }
+  let r3 = try_stdlib_file(ctx, "stdlib", mod_sym, 1)
+  if r3 >= 0 { return r3 }
+  let r4 = try_stdlib_file(ctx, "stdlib", mod_sym, 0)
+  if r4 >= 0 { return r4 }
+  let cur_dir = cg(ctx, 181)
+  if cur_dir > 0 && r4_len(cur_dir) > 0 {
+    let b = b_new(128)
+    b_push(b, cur_dir)
+    b_push(b, "/stdlib")
+    let root = b_take_str(b)
+    let r = try_stdlib_file(ctx, root, mod_sym, 1)
+    if r >= 0 { r4_free(root) return r }
+    let r2 = try_stdlib_file(ctx, root, mod_sym, 0)
+    r4_free(root)
+    if r2 >= 0 { return r2 }
+  }
+  return -1
+}
+
+fn is_declared_mod_sym(ctx: Int, msym: Int) -> Int {
+  let mut p = cg(ctx, 20)
+  while p != 0 {
+    if ag(ctx, ag(ctx, p, 0), 0) == msym { return 1 }
+    p = ag(ctx, p, 1)
+  }
+  p = cg(ctx, 18)
+  while p != 0 {
+    if ag(ctx, ag(ctx, p, 0), 0) == msym { return 1 }
+    p = ag(ctx, p, 1)
+  }
+  p = cg(ctx, 19)
+  while p != 0 {
+    if ag(ctx, ag(ctx, p, 0), 0) == msym { return 1 }
+    p = ag(ctx, p, 1)
+  }
+  p = cg(ctx, 17)
+  while p != 0 {
+    if ag(ctx, ag(ctx, p, 0), 0) == msym { return 1 }
+    p = ag(ctx, p, 1)
+  }
+  return 0
+}
+
+fn decode_str_tok_raw(ctx: Int, off: Int, ln: Int) -> Int {
+  let src = cg(ctx, 0)
+  let st = off + 1
+  let ed = off + ln - 1
+  let b = b_new(ln)
+  let mut i = st
+  while i < ed {
+    let c = r4_get8(src, i)
+    if c == 92 && i + 1 < ed {
+      let nx = r4_get8(src, i + 1)
+      if nx == 110 { b_push_byte(b, 10) }
+      else if nx == 116 { b_push_byte(b, 9) }
+      else if nx == 114 { b_push_byte(b, 13) }
+      else { b_push_byte(b, nx) }
+      i = i + 2
+    } else {
+      b_push_byte(b, c)
+      i = i + 1
+    }
+  }
+  return b_take_str(b)
+}
+
+fn load_imported_file(ctx: Int, canon_path: Int, line: Int) -> Int {
+  let psym = intern_lit(ctx, canon_path)
+  if is_in_sym_list(ctx, cg(ctx, 183), psym) != 0 {
+    fail_msg_sym(ctx, line, "cyclic import detected:", psym)
+  }
+  let existing = pmap_find(ctx, cg(ctx, 182), psym)
+  if existing >= 0 {
+    return existing
+  }
+  let depth = cg(ctx, 179)
+  if depth >= 32 {
+    fail_msg_sym(ctx, line, "import depth limit exceeded:", psym)
+  }
+  let fsrc = r4_file_read(canon_path)
+  if fsrc < 0 {
+    fail_msg_sym(ctx, line, "unable to read imported file:", psym)
+  }
+  let saved_src = cg(ctx, 0)
+  let saved_slen = cg(ctx, 1)
+  let saved_tb = cg(ctx, 7)
+  let saved_tc = cg(ctx, 8)
+  let saved_tp = cg(ctx, 9)
+  let saved_gt = cg(ctx, 10)
+  let saved_mod = cg(ctx, 15)
+  let saved_itgt = cg(ctx, 176)
+  let saved_file = cg(ctx, 180)
+  let saved_dir = cg(ctx, 181)
+  let saved_stack = cg(ctx, 183)
+
+  cs(ctx, 183, cons(ctx, psym, saved_stack))
+  cs(ctx, 179, depth + 1)
+  cs(ctx, 0, fsrc)
+  cs(ctx, 1, r4_len(fsrc))
+  cs(ctx, 7, iv_new(2048))
+  cs(ctx, 8, 0)
+  cs(ctx, 9, 0)
+  cs(ctx, 10, 0)
+  cs(ctx, 15, 0)
+  cs(ctx, 176, 0)
+  cs(ctx, 180, canon_path)
+  cs(ctx, 181, path_dirname_str(canon_path))
+
+  tokenize(ctx)
+  while cur_k(ctx) != 0 {
+    parse_top_item(ctx)
+  }
+
+  let mut loaded_mod = cg(ctx, 15)
+  if loaded_mod == 0 { loaded_mod = psym }
+  cs(ctx, 182, pcons(ctx, psym, loaded_mod, cg(ctx, 182)))
+
+  cs(ctx, 0, saved_src)
+  cs(ctx, 1, saved_slen)
+  cs(ctx, 7, saved_tb)
+  cs(ctx, 8, saved_tc)
+  cs(ctx, 9, saved_tp)
+  cs(ctx, 10, saved_gt)
+  cs(ctx, 15, saved_mod)
+  cs(ctx, 176, saved_itgt)
+  cs(ctx, 180, saved_file)
+  cs(ctx, 181, saved_dir)
+  cs(ctx, 183, saved_stack)
+  cs(ctx, 179, depth)
+  return loaded_mod
+}
+
+fn try_dot_path_file(ctx: Int, segs: Int, include_mod_rs: Int) -> Int {
+  let nsegs = list_len(ctx, segs)
+  if nsegs == 0 { return -1 }
+  let first_sym = ag(ctx, segs, 0)
+  let rel_b = b_new(64)
+  let mut sp = segs
+  let mut first = 1
+  while sp != 0 {
+    if first == 0 { b_push_byte(rel_b, 47) }
+    first = 0
+    b_push_sym(ctx, rel_b, ag(ctx, sp, 0))
+    sp = ag(ctx, sp, 1)
+  }
+  b_push(rel_b, ".runelle")
+  let rel = b_take_str(rel_b)
+  let cur_cand = path_join_norm(ctx, cg(ctx, 181), rel)
+  r4_free(rel)
+  if r4_file_exists(cur_cand) != 0 { return cur_cand }
+  r4_free(cur_cand)
+
+  if include_mod_rs != 0 {
+    let mb = b_new(64)
+    sp = segs
+    first = 1
+    while sp != 0 {
+      if first == 0 { b_push_byte(mb, 47) }
+      first = 0
+      b_push_sym(ctx, mb, ag(ctx, sp, 0))
+      sp = ag(ctx, sp, 1)
+    }
+    b_push(mb, "/mod.runelle")
+    let mrel = b_take_str(mb)
+    let mcand = path_join_norm(ctx, cg(ctx, 181), mrel)
+    r4_free(mrel)
+    if r4_file_exists(mcand) != 0 { return mcand }
+    r4_free(mcand)
+  }
+
+  let std_sym = intern_lit(ctx, "std")
+  if first_sym == std_sym && nsegs == 2 {
+    let mod_sym = list_at(ctx, segs, 1)
+    let sf = find_stdlib_mod_file(ctx, mod_sym)
+    if sf >= 0 { return sf }
+  }
+  if nsegs == 1 {
+    let sf = find_stdlib_mod_file(ctx, first_sym)
+    if sf >= 0 { return sf }
+  }
+  return -1
+}
+
+fn parse_method_params(ctx: Int, tparams: Int, target_sym: Int, self_out: Int) -> Int {
+  expect_tok(ctx, 40)
+  let plb = lbuf_new(ctx)
+  let mut idx = 0
+  let mut has_self = 0
+  while cur_k(ctx) != 41 && cur_k(ctx) != 0 {
+    let pn = expect_ident(ctx)
+    let mut pt = ty_int(ctx)
+    if idx == 0 && pn == cg(ctx, 162) {
+      has_self = 1
+      if cur_k(ctx) == 58 {
+        bump(ctx)
+        pt = parse_type(ctx, tparams)
+      } else {
+        pt = ty_new(ctx, 5, target_sym, 0)
+      }
+    } else if cur_k(ctx) == 58 {
+      bump(ctx)
+      pt = parse_type(ctx, tparams)
+    }
+    pbuf_push(ctx, plb, pn, pt)
+    idx = idx + 1
+    if cur_k(ctx) == 44 { bump(ctx) }
+  }
+  expect_tok(ctx, 41)
+  a_set(ctx, self_out, 0, has_self)
+  return lbuf_head(ctx, plb)
+}
+
 fn parse_top_item(ctx: Int) -> Int {
+  return parse_top_item_m(ctx, 0)
+}
+
+fn parse_top_item_m(ctx: Int, is_sealed: Int) -> Int {
   if cur_k(ctx) == 59 { bump(ctx) return 0 }
   if is_sym2(ctx, 60, 61) != 0 { // export / grant
     bump(ctx)
-    return parse_top_item(ctx)
+    return parse_top_item_m(ctx, is_sealed)
+  }
+  if is_sym2(ctx, 158, 160) != 0 && peek_k(ctx, 1) == 1 {
+    let nxt = peek_a(ctx, 1)
+    if nxt == cg(ctx, 67) || nxt == cg(ctx, 68) || nxt == cg(ctx, 153) || nxt == cg(ctx, 155) {
+      bump(ctx)
+      return parse_top_item_m(ctx, 1)
+    }
   }
   if is_sym2(ctx, 54, 55) != 0 { // program / system
     bump(ctx)
@@ -1921,19 +2809,238 @@ fn parse_top_item(ctx: Int) -> Int {
   if is_sym2(ctx, 58, 59) != 0 { // import / access
     let line = cur_line(ctx)
     bump(ctx)
-    let m = expect_ident(ctx)
+    if cur_k(ctx) == 3 {
+      let rel = decode_str_tok_raw(ctx, cur_a(ctx), cur_b(ctx))
+      bump(ctx)
+      let mut alias_sym = 0
+      if is_sym(ctx, 164) != 0 {
+        bump(ctx)
+        alias_sym = expect_ident(ctx)
+      }
+      if cur_k(ctx) == 59 { bump(ctx) }
+      let canon = path_join_norm(ctx, cg(ctx, 181), rel)
+      r4_free(rel)
+      let fmod = load_imported_file(ctx, canon, line)
+      if alias_sym != 0 {
+        cs(ctx, 184, pcons(ctx, alias_sym, fmod, cg(ctx, 184)))
+      }
+      let imp = anew(ctx, 4)
+      a_set(ctx, imp, 0, cg(ctx, 15))
+      a_set(ctx, imp, 1, fmod)
+      a_set(ctx, imp, 2, 0)
+      a_set(ctx, imp, 3, line)
+      list_append_ctx(ctx, 21, 114, imp)
+      return 0
+    }
+    let slb = lbuf_new(ctx)
+    lbuf_push(ctx, slb, expect_ident(ctx))
+    while cur_k(ctx) == 46 {
+      bump(ctx)
+      lbuf_push(ctx, slb, expect_ident(ctx))
+    }
+    let segs = lbuf_head(ctx, slb)
+    let nsegs = list_len(ctx, segs)
+    if cur_k(ctx) == 202 && peek_k(ctx, 1) == 123 {
+      // Selective import: import math::{dot, Vec2}
+      bump(ctx)
+      bump(ctx)
+      let symlb = lbuf_new(ctx)
+      while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+        lbuf_push(ctx, symlb, expect_ident(ctx))
+        if cur_k(ctx) == 44 { bump(ctx) }
+      }
+      expect_tok(ctx, 125)
+      if cur_k(ctx) == 59 { bump(ctx) }
+      let last_seg = list_at(ctx, segs, nsegs - 1)
+      let fpath = try_dot_path_file(ctx, segs, 1)
+      let mut fmod = last_seg
+      if fpath >= 0 {
+        fmod = load_imported_file(ctx, fpath, line)
+      } else if is_declared_mod_sym(ctx, last_seg) == 0 {
+        fail_msg_sym(ctx, line, "unable to locate imported module:", last_seg)
+      }
+      let mut sp = lbuf_head(ctx, symlb)
+      while sp != 0 {
+        let imp = anew(ctx, 4)
+        a_set(ctx, imp, 0, cg(ctx, 15))
+        a_set(ctx, imp, 1, fmod)
+        a_set(ctx, imp, 2, ag(ctx, sp, 0))
+        a_set(ctx, imp, 3, line)
+        list_append_ctx(ctx, 21, 114, imp)
+        sp = ag(ctx, sp, 1)
+      }
+      return 0
+    }
     let mut tname = 0
-    if cur_k(ctx) == 46 || cur_k(ctx) == 202 {
+    if cur_k(ctx) == 202 {
       bump(ctx)
       tname = expect_ident(ctx)
     }
+    let mut alias_sym = 0
+    if is_sym(ctx, 164) != 0 {
+      bump(ctx)
+      alias_sym = expect_ident(ctx)
+    }
     if cur_k(ctx) == 59 { bump(ctx) }
+    if tname != 0 {
+      let fpath = try_dot_path_file(ctx, segs, 1)
+      let mut fmod = list_at(ctx, segs, nsegs - 1)
+      if fpath >= 0 { fmod = load_imported_file(ctx, fpath, line) }
+      let imp = anew(ctx, 4)
+      a_set(ctx, imp, 0, cg(ctx, 15))
+      a_set(ctx, imp, 1, fmod)
+      a_set(ctx, imp, 2, tname)
+      a_set(ctx, imp, 3, line)
+      list_append_ctx(ctx, 21, 114, imp)
+      return 0
+    }
+    let fpath = try_dot_path_file(ctx, segs, 0)
+    if fpath >= 0 {
+      let fmod = load_imported_file(ctx, fpath, line)
+      if alias_sym != 0 {
+        cs(ctx, 184, pcons(ctx, alias_sym, fmod, cg(ctx, 184)))
+      }
+      let imp = anew(ctx, 4)
+      a_set(ctx, imp, 0, cg(ctx, 15))
+      a_set(ctx, imp, 1, fmod)
+      a_set(ctx, imp, 2, 0)
+      a_set(ctx, imp, 3, line)
+      list_append_ctx(ctx, 21, 114, imp)
+      return 0
+    }
+    if nsegs == 2 {
+      let s0 = list_at(ctx, segs, 0)
+      let s1 = list_at(ctx, segs, 1)
+      let p1lb = lbuf_new(ctx)
+      lbuf_push(ctx, p1lb, s0)
+      let fpath0 = try_dot_path_file(ctx, lbuf_head(ctx, p1lb), 1)
+      let mut fmod0 = s0
+      if fpath0 >= 0 { fmod0 = load_imported_file(ctx, fpath0, line) }
+      let imp = anew(ctx, 4)
+      a_set(ctx, imp, 0, cg(ctx, 15))
+      a_set(ctx, imp, 1, fmod0)
+      a_set(ctx, imp, 2, s1)
+      a_set(ctx, imp, 3, line)
+      list_append_ctx(ctx, 21, 114, imp)
+      return 0
+    }
+    let m = list_at(ctx, segs, nsegs - 1)
     let imp = anew(ctx, 4)
     a_set(ctx, imp, 0, cg(ctx, 15))
     a_set(ctx, imp, 1, m)
-    a_set(ctx, imp, 2, tname)
+    a_set(ctx, imp, 2, 0)
     a_set(ctx, imp, 3, line)
     list_append_ctx(ctx, 21, 114, imp)
+    return 0
+  }
+  if is_sym2(ctx, 153, 155) != 0 && peek_k(ctx, 1) == 1 { // trait / sigil
+    let line = cur_line(ctx)
+    bump(ctx)
+    let tr_name = expect_ident(ctx)
+    expect_tok(ctx, 123)
+    let mlb = lbuf_new(ctx)
+    while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+      if cur_k(ctx) == 59 { bump(ctx) continue }
+      let mline = cur_line(ctx)
+      if is_sym2(ctx, 62, 63) == 0 {
+        fail_msg(mline, "expected fn/art method signature inside trait/sigil")
+      }
+      bump(ctx)
+      let mname = expect_ident(ctx)
+      let self_box = anew(ctx, 1)
+      let params = parse_method_params(ctx, 0, cg(ctx, 163), self_box)
+      let mut rt = ty_int(ctx)
+      if cur_k(ctx) == 200 { bump(ctx) rt = parse_type(ctx, 0) }
+      if cur_k(ctx) == 59 || cur_k(ctx) == 44 { bump(ctx) }
+      let tm = anew(ctx, 5)
+      a_set(ctx, tm, 0, mname)
+      a_set(ctx, tm, 1, ag(ctx, self_box, 0))
+      a_set(ctx, tm, 2, params)
+      a_set(ctx, tm, 3, rt)
+      a_set(ctx, tm, 4, mline)
+      lbuf_push(ctx, mlb, tm)
+    }
+    expect_tok(ctx, 125)
+    if cur_k(ctx) == 59 { bump(ctx) }
+    let tr = anew(ctx, 5)
+    a_set(ctx, tr, 0, tr_name)
+    a_set(ctx, tr, 1, lbuf_head(ctx, mlb))
+    a_set(ctx, tr, 2, line)
+    a_set(ctx, tr, 3, cg(ctx, 15))
+    a_set(ctx, tr, 4, is_sealed)
+    list_append_ctx(ctx, 172, 173, tr)
+    return 0
+  }
+  if is_sym2(ctx, 154, 156) != 0 && peek_k(ctx, 1) == 1 { // impl / attune
+    let line = cur_line(ctx)
+    let is_attune = if is_sym(ctx, 156) != 0 { 1 } else { 0 }
+    bump(ctx)
+    let first_sym = expect_ident(ctx)
+    let mut target_sym = first_sym
+    let mut trait_sym = 0
+    if is_attune != 0 {
+      if is_sym(ctx, 157) != 0 { // attune Type with Trait
+        bump(ctx)
+        target_sym = first_sym
+        trait_sym = expect_ident(ctx)
+      }
+    } else {
+      if is_sym(ctx, 150) != 0 { // impl Trait for Type
+        bump(ctx)
+        trait_sym = first_sym
+        target_sym = expect_ident(ctx)
+      }
+    }
+    expect_tok(ctx, 123)
+    let saved_itgt = cg(ctx, 176)
+    cs(ctx, 176, target_sym)
+    let mlb = lbuf_new(ctx)
+    while cur_k(ctx) != 125 && cur_k(ctx) != 0 {
+      if cur_k(ctx) == 59 { bump(ctx) continue }
+      if is_sym2(ctx, 60, 61) != 0 { bump(ctx) }
+      let mline = cur_line(ctx)
+      if is_sym2(ctx, 62, 63) == 0 {
+        fail_msg(mline, "expected fn/art method inside impl/attune block")
+      }
+      bump(ctx)
+      let mname = expect_ident(ctx)
+      let tparams = parse_type_params(ctx)
+      let self_box = anew(ctx, 1)
+      let params = parse_method_params(ctx, tparams, target_sym, self_box)
+      let mut rt = ty_int(ctx)
+      if cur_k(ctx) == 200 { bump(ctx) rt = parse_type(ctx, tparams) }
+      let body = p_node(ctx, 4, 0, tparams)
+      let msym = mangle_method_sym(ctx, target_sym, trait_sym, mname)
+      let f = anew(ctx, 7)
+      a_set(ctx, f, 0, cg(ctx, 15))
+      a_set(ctx, f, 1, msym)
+      a_set(ctx, f, 2, tparams)
+      a_set(ctx, f, 3, params)
+      a_set(ctx, f, 4, rt)
+      a_set(ctx, f, 5, body)
+      a_set(ctx, f, 6, mline)
+      list_append_ctx(ctx, 20, 109, f)
+      let mrec = anew(ctx, 7)
+      a_set(ctx, mrec, 0, target_sym)
+      a_set(ctx, mrec, 1, trait_sym)
+      a_set(ctx, mrec, 2, mname)
+      a_set(ctx, mrec, 3, msym)
+      a_set(ctx, mrec, 4, ag(ctx, self_box, 0))
+      a_set(ctx, mrec, 5, f)
+      a_set(ctx, mrec, 6, mline)
+      list_append_ctx(ctx, 170, 171, mrec)
+      lbuf_push(ctx, mlb, mrec)
+    }
+    cs(ctx, 176, saved_itgt)
+    expect_tok(ctx, 125)
+    if cur_k(ctx) == 59 { bump(ctx) }
+    let imp_rec = anew(ctx, 5)
+    a_set(ctx, imp_rec, 0, target_sym)
+    a_set(ctx, imp_rec, 1, trait_sym)
+    a_set(ctx, imp_rec, 2, lbuf_head(ctx, mlb))
+    a_set(ctx, imp_rec, 3, line)
+    a_set(ctx, imp_rec, 4, cg(ctx, 15))
+    list_append_ctx(ctx, 174, 175, imp_rec)
     return 0
   }
   if is_sym(ctx, 64) != 0 { // extern fn / extern art
@@ -2008,17 +3115,18 @@ fn parse_top_item(ctx: Int) -> Int {
     }
     expect_tok(ctx, close_k)
     if cur_k(ctx) == 59 { bump(ctx) }
-    let s = anew(ctx, 6)
+    let s = anew(ctx, 7)
     a_set(ctx, s, 0, cg(ctx, 15))
     a_set(ctx, s, 1, name)
     a_set(ctx, s, 2, tparams)
     a_set(ctx, s, 3, lbuf_head(ctx, flb))
     a_set(ctx, s, 4, pstyle)
     a_set(ctx, s, 5, line)
+    a_set(ctx, s, 6, is_sealed)
     list_append_ctx(ctx, 18, 112, s)
     return 0
   }
-  if is_sym2(ctx, 69, 70) != 0 { // enum / aspect
+  if is_sym2(ctx, 69, 70) != 0 || is_sym(ctx, 190) != 0 { // enum / aspect / element
     let line = cur_line(ctx)
     bump(ctx)
     let name = expect_ident(ctx)
@@ -2429,6 +3537,9 @@ fn fv_scan_expr(ctx: Int, e: Int, outer: Int, bound: Int, caps_box: Int) -> Int 
     return 0
   }
   if k == 12 {
+    if ag(ctx, e, 5) != 0 {
+      fv_scan_expr(ctx, ag(ctx, e, 5), outer, bound, caps_box)
+    }
     let mut fp = ag(ctx, e, 4)
     while fp != 0 {
       fv_scan_expr(ctx, ag(ctx, fp, 1), outer, bound, caps_box)
@@ -2470,6 +3581,20 @@ fn fv_scan_expr(ctx: Int, e: Int, outer: Int, bound: Int, caps_box: Int) -> Int 
     }
     return fv_scan_stmt(ctx, ag(ctx, e, 4), outer, nb, caps_box)
   }
+  if k == 22 {
+    let mut pp = ag(ctx, e, 2)
+    while pp != 0 {
+      let part = ag(ctx, pp, 0)
+      if ag(ctx, part, 0) == 1 {
+        fv_scan_expr(ctx, ag(ctx, part, 1), outer, bound, caps_box)
+      }
+      pp = ag(ctx, pp, 1)
+    }
+    return 0
+  }
+  if k == 23 {
+    return fv_scan_expr(ctx, ag(ctx, e, 2), outer, bound, caps_box)
+  }
   return 0
 }
 
@@ -2488,6 +3613,13 @@ fn fv_scan_stmt(ctx: Int, st: Int, outer: Int, bound: Int, caps_box: Int) -> Int
       p = ag(ctx, p, 1)
     }
     return 0
+  }
+  if k == 11 {
+    fv_scan_expr(ctx, ag(ctx, st, 4), outer, bound, caps_box)
+    if ag(ctx, st, 5) != 0 {
+      fv_scan_expr(ctx, ag(ctx, st, 5), outer, bound, caps_box)
+    }
+    return fv_scan_stmt(ctx, ag(ctx, st, 6), outer, cons(ctx, ag(ctx, st, 2), bound), caps_box)
   }
   if k == 1 { return fv_scan_expr(ctx, ag(ctx, st, 5), outer, bound, caps_box) }
   if k == 2 {
@@ -2698,6 +3830,7 @@ fn expr_has_try(ctx: Int, e: Int) -> Int {
     return 0
   }
   if k == 12 {
+    if ag(ctx, e, 5) != 0 && expr_has_try(ctx, ag(ctx, e, 5)) != 0 { return 1 }
     let mut fp = ag(ctx, e, 4)
     while fp != 0 {
       if expr_has_try(ctx, ag(ctx, fp, 1)) != 0 { return 1 }
@@ -2706,6 +3839,18 @@ fn expr_has_try(ctx: Int, e: Int) -> Int {
     return 0
   }
   if k == 14 { return expr_has_try(ctx, ag(ctx, e, 2)) }
+  if k == 22 {
+    let mut pp = ag(ctx, e, 2)
+    while pp != 0 {
+      let part = ag(ctx, pp, 0)
+      if ag(ctx, part, 0) == 1 && expr_has_try(ctx, ag(ctx, part, 1)) != 0 {
+        return 1
+      }
+      pp = ag(ctx, pp, 1)
+    }
+    return 0
+  }
+  if k == 23 { return expr_has_try(ctx, ag(ctx, e, 2)) }
   return 0
 }
 
@@ -2908,6 +4053,9 @@ fn lower_named_call(ctx: Int, mod_sym: Int, fn_sym: Int, targs_in: Int, args_lis
   if mod_sym < 0 {
     let sd = find_struct_decl(ctx, fn_sym)
     if sd != 0 {
+      if ag(ctx, sd, 6) != 0 && cg(ctx, 37) != ag(ctx, sd, 0) {
+        fail_msg_sym(ctx, line, "cannot construct sealed struct/form outside its defining module/domain:", fn_sym)
+      }
       let sfields = ag(ctx, sd, 3)
       let nf = plist_len(ctx, sfields)
       let na = list_len(ctx, args_list)
@@ -3224,7 +4372,8 @@ fn lower_match_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> In
     } else if pk == 1 {
       let neg = ag(ctx, arm, 3)
       if neg == 1 { b_push(eb, "-") }
-      b_push_slice(eb, cg(ctx, 0), ag(ctx, arm, 1), ag(ctx, arm, 2))
+      let asrc = if ag(ctx, arm, 8) > 0 { ag(ctx, arm, 8) } else { cg(ctx, 0) }
+      b_push_slice(eb, asrc, ag(ctx, arm, 1), ag(ctx, arm, 2))
     } else if pk == 2 || pk == 3 {
       let mut esym = if pk == 3 { ag(ctx, arm, 1) } else { 0 }
       let vsym = ag(ctx, arm, 3)
@@ -3355,6 +4504,244 @@ fn subst_type_list(ctx: Int, list: Int, tmap: Int) -> Int {
   return lbuf_head(ctx, lb)
 }
 
+fn ty_to_method_type_sym(ctx: Int, t: Int) -> Int {
+  let k = ty_kind(ctx, t)
+  if k == 5 { return ag(ctx, t, 1) }
+  if k == 1 { return cg(ctx, 40) }
+  if k == 2 { return cg(ctx, 41) }
+  if k == 3 { return cg(ctx, 42) }
+  if k == 7 { return cg(ctx, 140) }
+  if k == 8 { return cg(ctx, 141) }
+  if k == 9 { return cg(ctx, 142) }
+  return 0
+}
+
+fn lower_method_call(ctx: Int, mrec: Int, self_s_or_0: Int, args_list: Int, tmap: Int, stmt_b: Int, line: Int) -> Int {
+  let has_self = ag(ctx, mrec, 4)
+  let fd = ag(ctx, mrec, 5)
+  let msym = ag(ctx, mrec, 3)
+  let fparams = ag(ctx, fd, 3)
+  let slb = lbuf_new(ctx)
+  let tlb = lbuf_new(ctx)
+  let mut pp = fparams
+  if self_s_or_0 != 0 {
+    if has_self == 0 {
+      fail_msg_sym(ctx, line, "associated function has no self receiver; call via Type::method", ag(ctx, mrec, 2))
+    }
+    lbuf_push(ctx, slb, self_s_or_0)
+    lbuf_push(ctx, tlb, ag(ctx, pp, 1))
+    if pp != 0 { pp = ag(ctx, pp, 2) }
+  }
+  let mut ap = args_list
+  while ap != 0 {
+    let pt = if pp != 0 { ag(ctx, pp, 1) } else { 0 }
+    let s = lower_expr(ctx, ag(ctx, ap, 0), tmap, stmt_b, pt)
+    lbuf_push(ctx, slb, s)
+    lbuf_push(ctx, tlb, cg(ctx, 121))
+    if pp != 0 { pp = ag(ctx, pp, 2) }
+    ap = ag(ctx, ap, 1)
+  }
+  check_call_arg_types(ctx, fparams, lbuf_head(ctx, tlb), line, ag(ctx, mrec, 2))
+  let eb = b_new(64)
+  b_push_sym(ctx, eb, msym)
+  b_push(eb, "(")
+  let mut sp = lbuf_head(ctx, slb)
+  let mut first = 1
+  while sp != 0 {
+    if first == 0 { b_push(eb, ", ") }
+    first = 0
+    b_push_take(eb, ag(ctx, sp, 0))
+    sp = ag(ctx, sp, 1)
+  }
+  b_push(eb, ")")
+  cs(ctx, 121, ag(ctx, fd, 4))
+  return b_take_str(eb)
+}
+
+fn lower_interp_str(ctx: Int, e: Int, tmap: Int, stmt_b: Int) -> Int {
+  let line = ag(ctx, e, 1)
+  let parts = ag(ctx, e, 2)
+  if parts == 0 {
+    cs(ctx, 121, ty_str(ctx))
+    let eb = b_new(4)
+    b_push(eb, "\"\"")
+    return b_take_str(eb)
+  }
+  // Single literal part -> emit directly without helper overhead
+  if ag(ctx, parts, 1) == 0 && ag(ctx, ag(ctx, parts, 0), 0) == 0 {
+    let eb = b_new(32)
+    b_push_byte(eb, 34)
+    b_push(eb, ag(ctx, ag(ctx, parts, 0), 1))
+    b_push_byte(eb, 34)
+    cs(ctx, 121, ty_str(ctx))
+    return b_take_str(eb)
+  }
+  cs(ctx, 177, cg(ctx, 177) | 1)
+  let mut acc_s = 0
+  let mut acc_owned = 0
+  let mut pp = parts
+  while pp != 0 {
+    let part = ag(ctx, pp, 0)
+    let pk = ag(ctx, part, 0)
+    let mut part_s = 0
+    let mut part_owned = 0
+    if pk == 0 {
+      let lb = b_new(32)
+      b_push_byte(lb, 34)
+      b_push(lb, ag(ctx, part, 1))
+      b_push_byte(lb, 34)
+      part_s = b_take_str(lb)
+      part_owned = 0
+    } else {
+      let es = lower_expr(ctx, ag(ctx, part, 1), tmap, stmt_b, 0)
+      let ety = cg(ctx, 121)
+      let ek = ty_kind(ctx, ety)
+      if ek == 2 {
+        part_s = es
+        part_owned = 0
+      } else if ek == 3 {
+        let tid = cg(ctx, 26)
+        cs(ctx, 26, tid + 1)
+        let vb = b_new(24)
+        b_push(vb, "__r4_ip_")
+        b_push_i32(vb, tid)
+        let vname = b_take_str(vb)
+        emit_ind(stmt_b, cg(ctx, 33))
+        b_push(stmt_b, "let ")
+        b_push(stmt_b, vname)
+        b_push(stmt_b, ": Int = __r4_interp_bool(")
+        b_push_take(stmt_b, es)
+        b_push(stmt_b, ")\n")
+        part_s = vname
+        part_owned = 1
+      } else if ek == 9 {
+        cs(ctx, 177, cg(ctx, 177) | 2)
+        let tid = cg(ctx, 26)
+        cs(ctx, 26, tid + 1)
+        let vb = b_new(24)
+        b_push(vb, "__r4_ip_")
+        b_push_i32(vb, tid)
+        let vname = b_take_str(vb)
+        emit_ind(stmt_b, cg(ctx, 33))
+        b_push(stmt_b, "let ")
+        b_push(stmt_b, vname)
+        b_push(stmt_b, ": Int = r4_f64_format(")
+        b_push_take(stmt_b, es)
+        b_push(stmt_b, ")\n")
+        part_s = vname
+        part_owned = 1
+      } else if ek == 8 {
+        cs(ctx, 177, cg(ctx, 177) | 4)
+        let tid = cg(ctx, 26)
+        cs(ctx, 26, tid + 1)
+        let vb = b_new(24)
+        b_push(vb, "__r4_ip_")
+        b_push_i32(vb, tid)
+        let vname = b_take_str(vb)
+        emit_ind(stmt_b, cg(ctx, 33))
+        b_push(stmt_b, "let ")
+        b_push(stmt_b, vname)
+        b_push(stmt_b, ": Int = r4_f32_format_bits(")
+        b_push_take(stmt_b, es)
+        b_push(stmt_b, ")\n")
+        part_s = vname
+        part_owned = 1
+      } else if ek == 7 {
+        cs(ctx, 177, cg(ctx, 177) | 8)
+        let tid = cg(ctx, 26)
+        cs(ctx, 26, tid + 1)
+        let vb = b_new(24)
+        b_push(vb, "__r4_ip_")
+        b_push_i32(vb, tid)
+        let vname = b_take_str(vb)
+        emit_ind(stmt_b, cg(ctx, 33))
+        b_push(stmt_b, "let ")
+        b_push(stmt_b, vname)
+        b_push(stmt_b, ": Int = r4_u64_format(")
+        b_push_take(stmt_b, es)
+        b_push(stmt_b, ")\n")
+        part_s = vname
+        part_owned = 1
+      } else if ek == 5 {
+        let mrec = find_method_on_type(ctx, ag(ctx, ety, 1), cg(ctx, 165), line)
+        if mrec == 0 || ag(ctx, mrec, 4) == 0 {
+          fail_msg(line, "cannot interpolate struct/enum without to_str(self) -> String")
+        }
+        let call_s = lower_method_call(ctx, mrec, es, 0, tmap, stmt_b, line)
+        let tid = cg(ctx, 26)
+        cs(ctx, 26, tid + 1)
+        let vb = b_new(24)
+        b_push(vb, "__r4_ip_")
+        b_push_i32(vb, tid)
+        let vname = b_take_str(vb)
+        emit_ind(stmt_b, cg(ctx, 33))
+        b_push(stmt_b, "let ")
+        b_push(stmt_b, vname)
+        b_push(stmt_b, ": Int = ")
+        b_push_take(stmt_b, call_s)
+        b_push(stmt_b, "\n")
+        part_s = vname
+        part_owned = 0
+      } else if ek == 6 {
+        fail_msg(line, "cannot interpolate function value")
+      } else {
+        let tid = cg(ctx, 26)
+        cs(ctx, 26, tid + 1)
+        let vb = b_new(24)
+        b_push(vb, "__r4_ip_")
+        b_push_i32(vb, tid)
+        let vname = b_take_str(vb)
+        emit_ind(stmt_b, cg(ctx, 33))
+        b_push(stmt_b, "let ")
+        b_push(stmt_b, vname)
+        b_push(stmt_b, ": Int = __r4_interp_i32(")
+        b_push_take(stmt_b, es)
+        b_push(stmt_b, ")\n")
+        part_s = vname
+        part_owned = 1
+      }
+    }
+    if acc_s == 0 {
+      acc_s = part_s
+      acc_owned = part_owned
+    } else {
+      let tid = cg(ctx, 26)
+      cs(ctx, 26, tid + 1)
+      let vb = b_new(24)
+      b_push(vb, "__r4_ic_")
+      b_push_i32(vb, tid)
+      let next_acc = b_take_str(vb)
+      emit_ind(stmt_b, cg(ctx, 33))
+      b_push(stmt_b, "let ")
+      b_push(stmt_b, next_acc)
+      b_push(stmt_b, ": Int = __r4_interp_cat(")
+      b_push(stmt_b, acc_s)
+      b_push(stmt_b, ", ")
+      b_push(stmt_b, part_s)
+      b_push(stmt_b, ")\n")
+      if acc_owned != 0 {
+        emit_ind(stmt_b, cg(ctx, 33))
+        b_push(stmt_b, "r4_free(")
+        b_push(stmt_b, acc_s)
+        b_push(stmt_b, ")\n")
+      }
+      if part_owned != 0 {
+        emit_ind(stmt_b, cg(ctx, 33))
+        b_push(stmt_b, "r4_free(")
+        b_push(stmt_b, part_s)
+        b_push(stmt_b, ")\n")
+      }
+      r4_free(acc_s)
+      r4_free(part_s)
+      acc_s = next_acc
+      acc_owned = 1
+    }
+    pp = ag(ctx, pp, 1)
+  }
+  cs(ctx, 121, ty_str(ctx))
+  return acc_s
+}
+
 fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
   if e == 0 {
     cs(ctx, 121, ty_int(ctx))
@@ -3365,12 +4752,12 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
   if k == 1 { // INT
     let eb = b_new(16)
     if ag(ctx, e, 4) != 0 { b_push(eb, "-") }
-    b_push_slice(eb, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+    b_push_slice(eb, node_src(ctx, e), ag(ctx, e, 2), ag(ctx, e, 3))
     cs(ctx, 121, ty_int(ctx))
     return b_take_str(eb)
   }
   if k == 20 { // FLOAT_LIT (f64 default, f32 if suffixed f32 or ctx_ty==f32 without f64 suffix)
-    let src = cg(ctx, 0)
+    let src = node_src(ctx, e)
     let off = ag(ctx, e, 2)
     let len = ag(ctx, e, 3)
     let neg = ag(ctx, e, 4)
@@ -3403,22 +4790,25 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
     cs(ctx, 137, cg(ctx, 137) | 128)
     let eb = b_new(40)
     b_push(eb, "r4_u64_parse(\"")
-    b_push_slice(eb, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+    b_push_slice(eb, node_src(ctx, e), ag(ctx, e, 2), ag(ctx, e, 3))
     b_push(eb, "\")")
     cs(ctx, 121, ty_u64(ctx))
     return b_take_str(eb)
   }
   if k == 2 { // STR
     let eb = b_new(32)
-    b_push_slice(eb, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+    b_push_slice(eb, node_src(ctx, e), ag(ctx, e, 2), ag(ctx, e, 3))
     cs(ctx, 121, ty_str(ctx))
     return b_take_str(eb)
   }
   if k == 3 { // CHAR
     let eb = b_new(8)
-    b_push_slice(eb, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+    b_push_slice(eb, node_src(ctx, e), ag(ctx, e, 2), ag(ctx, e, 3))
     cs(ctx, 121, ty_int(ctx))
     return b_take_str(eb)
+  }
+  if k == 22 { // INTERP_STR
+    return lower_interp_str(ctx, e, tmap, stmt_b)
   }
   if k == 4 { // BOOL
     let eb = b_new(8)
@@ -3690,13 +5080,17 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
         cs(ctx, 132, line)
         return lower_enum_ctor(ctx, ed, vn, ctargs, args_list, tmap, stmt_b, ctx_ty)
       }
+      let mrec = find_method_on_type(ctx, base, mem, line)
+      if mrec != 0 {
+        return lower_method_call(ctx, mrec, 0, args_list, tmap, stmt_b, line)
+      }
       cs(ctx, 132, line)
       return lower_named_call(ctx, base, mem, ctargs, args_list, tmap, stmt_b, ctx_ty)
     }
-    if ck == 10 { // obj.method(args) -> either closure field call s.cb(args) or mod.fn(args)
+    if ck == 10 { // obj.method(args) -> mod.fn, enum.Var, Type.assoc, closure field, or impl/trait method
       let lhs_e = ag(ctx, callee, 2)
       let mem = ag(ctx, callee, 3)
-      if ag(ctx, lhs_e, 0) == 5 && pmap_find(ctx, cg(ctx, 31), ag(ctx, lhs_e, 2)) < 0 {
+      if ag(ctx, lhs_e, 0) == 5 && pmap_find(ctx, cg(ctx, 31), ag(ctx, lhs_e, 2)) < 0 && find_const_decl(ctx, cg(ctx, 37), ag(ctx, lhs_e, 2)) == 0 {
         let msym = ag(ctx, lhs_e, 2)
         let ed = find_enum_decl(ctx, msym)
         if ed != 0 {
@@ -3705,15 +5099,32 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
           cs(ctx, 132, line)
           return lower_enum_ctor(ctx, ed, vn, targs, args_list, tmap, stmt_b, ctx_ty)
         }
+        let mrec_t = find_method_on_type(ctx, msym, mem, line)
+        if mrec_t != 0 {
+          return lower_method_call(ctx, mrec_t, 0, args_list, tmap, stmt_b, line)
+        }
         cs(ctx, 132, line)
         return lower_named_call(ctx, msym, mem, targs, args_list, tmap, stmt_b, ctx_ty)
       }
-      let cs_s = lower_expr(ctx, callee, tmap, stmt_b, 0)
-      let cty = cg(ctx, 121)
-      if ty_kind(ctx, cty) == 6 {
-        return lower_emit_closure_call(ctx, cs_s, cty, args_list, tmap, stmt_b, line)
+      let obj_s = lower_expr(ctx, lhs_e, tmap, stmt_b, 0)
+      let obj_ty = cg(ctx, 121)
+      let fty = lookup_field_ty(ctx, obj_ty, mem)
+      if ty_kind(ctx, fty) == 6 {
+        let cb = b_new(32)
+        b_push_take(cb, obj_s)
+        b_push(cb, ".")
+        b_push_sym(ctx, cb, mem)
+        return lower_emit_closure_call(ctx, b_take_str(cb), fty, args_list, tmap, stmt_b, line)
       }
-      fail_msg_sym(ctx, line, "field is not callable as a closure:", mem)
+      let tsym = ty_to_method_type_sym(ctx, obj_ty)
+      if tsym != 0 {
+        let mrec = find_method_on_type(ctx, tsym, mem, line)
+        if mrec != 0 {
+          return lower_method_call(ctx, mrec, obj_s, args_list, tmap, stmt_b, line)
+        }
+      }
+      r4_free(obj_s)
+      fail_msg_sym(ctx, line, "unknown method or non-callable field:", mem)
     }
     // General expression callee: (|x| { ... })(5) or make_adder(3)(4)
     let cs_s = lower_expr(ctx, callee, tmap, stmt_b, 0)
@@ -3723,11 +5134,43 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
     }
     fail_msg(line, "expression is not callable")
   }
-  if k == 12 { // STRUCT_LIT
-    let sname = ag(ctx, e, 2)
+  if k == 12 { // STRUCT_LIT (including ..base and Spell project Type from base { ... })
+    let mut sname = ag(ctx, e, 2)
     let targs_raw = ag(ctx, e, 3)
+    let base_e = ag(ctx, e, 5)
+    let mut base_var = 0
+    let mut base_ty = 0
+    if base_e != 0 {
+      let base_s = lower_expr(ctx, base_e, tmap, stmt_b, 0)
+      base_ty = cg(ctx, 121)
+      if sname == 0 {
+        if ty_kind(ctx, base_ty) != 5 {
+          fail_msg(line, "cannot infer struct type for project expression")
+        }
+        sname = ag(ctx, base_ty, 1)
+      } else if ty_kind(ctx, base_ty) == 5 && ag(ctx, base_ty, 1) != sname {
+        fail_msg_sym(ctx, line, "struct update/project base type does not match", sname)
+      }
+      let tid = cg(ctx, 26)
+      cs(ctx, 26, tid + 1)
+      let vb = b_new(24)
+      b_push(vb, "__r4_base_")
+      b_push_i32(vb, tid)
+      base_var = b_take_str(vb)
+      emit_ind(stmt_b, cg(ctx, 33))
+      b_push(stmt_b, "let ")
+      b_push(stmt_b, base_var)
+      b_push(stmt_b, ": ")
+      b_push_sym(ctx, stmt_b, ty_stage4_sym(ctx, if ty_kind(ctx, base_ty) == 5 { base_ty } else { ty_new(ctx, 5, sname, 0) }))
+      b_push(stmt_b, " = ")
+      b_push_take(stmt_b, base_s)
+      b_push(stmt_b, "\n")
+    }
     let sd = find_struct_decl(ctx, sname)
     if sd == 0 { fail_msg_sym(ctx, line, "unknown struct", sname) }
+    if ag(ctx, sd, 6) != 0 && cg(ctx, 37) != ag(ctx, sd, 0) {
+      fail_msg_sym(ctx, line, "cannot construct sealed struct/form outside its defining module/domain:", sname)
+    }
     let sfields = ag(ctx, sd, 3)
     let tp = ag(ctx, sd, 2)
     let slb = lbuf_new(ctx)
@@ -3742,10 +5185,30 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
       lbuf_push(ctx, tlb, cg(ctx, 121))
       fp = ag(ctx, fp, 2)
     }
+    if base_e != 0 {
+      // Validate all overridden field names belong to the struct
+      let mut chk = lbuf_head(ctx, flb_names)
+      while chk != 0 {
+        let onm = ag(ctx, chk, 0)
+        let mut found_f = 0
+        let mut dp0 = sfields
+        while dp0 != 0 {
+          if ag(ctx, dp0, 0) == onm { found_f = 1 break }
+          dp0 = ag(ctx, dp0, 2)
+        }
+        if found_f == 0 {
+          fail_msg_sym(ctx, line, "unknown field in struct update/project:", onm)
+        }
+        chk = ag(ctx, chk, 1)
+      }
+    }
     let mut mname = sname
     let mut rty = ty_new(ctx, 5, sname, 0)
     if tp != 0 {
       let mut targs = if targs_raw != 0 { subst_type_list(ctx, targs_raw, tmap) } else { 0 }
+      if targs == 0 && base_e != 0 && ty_kind(ctx, base_ty) == 5 && ag(ctx, base_ty, 2) != 0 {
+        targs = ag(ctx, base_ty, 2)
+      }
       if targs == 0 {
         let ptlb = lbuf_new(ctx)
         let mut fnp = lbuf_head(ctx, flb_names)
@@ -3772,20 +5235,135 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
     let eb = b_new(64)
     b_push_sym(ctx, eb, mname)
     b_push(eb, " { ")
-    let mut np = lbuf_head(ctx, flb_names)
-    let mut sp = lbuf_head(ctx, slb)
-    let mut first = 1
-    while np != 0 {
-      if first == 0 { b_push(eb, ", ") }
-      first = 0
-      b_push_sym(ctx, eb, ag(ctx, np, 0))
-      b_push(eb, ": ")
-      b_push_take(eb, ag(ctx, sp, 0))
-      np = ag(ctx, np, 1)
-      sp = ag(ctx, sp, 1)
+    if base_e != 0 {
+      let mut dfp = sfields
+      let mut first = 1
+      while dfp != 0 {
+        let fnm = ag(ctx, dfp, 0)
+        if first == 0 { b_push(eb, ", ") }
+        first = 0
+        b_push_sym(ctx, eb, fnm)
+        b_push(eb, ": ")
+        let mut np = lbuf_head(ctx, flb_names)
+        let mut sp = lbuf_head(ctx, slb)
+        let mut ov_s = 0
+        while np != 0 {
+          if ag(ctx, np, 0) == fnm { ov_s = ag(ctx, sp, 0) }
+          np = ag(ctx, np, 1)
+          sp = ag(ctx, sp, 1)
+        }
+        if ov_s != 0 {
+          b_push(eb, ov_s)
+        } else {
+          b_push(eb, base_var)
+          b_push(eb, ".")
+          b_push_sym(ctx, eb, fnm)
+        }
+        dfp = ag(ctx, dfp, 2)
+      }
+      r4_free(base_var)
+    } else {
+      let mut np = lbuf_head(ctx, flb_names)
+      let mut sp = lbuf_head(ctx, slb)
+      let mut first = 1
+      while np != 0 {
+        if first == 0 { b_push(eb, ", ") }
+        first = 0
+        b_push_sym(ctx, eb, ag(ctx, np, 0))
+        b_push(eb, ": ")
+        b_push_take(eb, ag(ctx, sp, 0))
+        np = ag(ctx, np, 1)
+        sp = ag(ctx, sp, 1)
+      }
     }
     b_push(eb, " }")
     cs(ctx, 121, rty)
+    return b_take_str(eb)
+  }
+  if k == 23 { // CAST (<expr> as <Type> / <expr> cast <Type>)
+    let tgt_ty = ty_subst(ctx, ag(ctx, e, 3), tmap)
+    let sub_s = lower_expr(ctx, ag(ctx, e, 2), tmap, stmt_b, 0)
+    let src_ty = cg(ctx, 121)
+    let sk = ty_kind(ctx, src_ty)
+    let dk = ty_kind(ctx, tgt_ty)
+    let cm = cg(ctx, 189)
+    // Identity cast (Int/i32/u32 share kind 1; Bool/bool share kind 3)
+    if (sk == dk) || (sk == 0 && dk == 1) {
+      cs(ctx, 121, tgt_ty)
+      return sub_s
+    }
+    let eb = b_new(64)
+    if (sk == 1 || sk == 0) && dk == 9 { // Int -> f64
+      cs(ctx, 189, cm | 1)
+      b_push(eb, "r4_f64_from_i32(") b_push_take(eb, sub_s) b_push(eb, ")")
+    } else if sk == 9 && dk == 1 { // f64 -> Int/i32/u32
+      cs(ctx, 189, cm | 2)
+      b_push(eb, "r4_f64_to_i32(") b_push_take(eb, sub_s) b_push(eb, ")")
+    } else if (sk == 1 || sk == 0) && dk == 8 { // Int -> f32
+      cs(ctx, 189, cm | 4)
+      b_push(eb, "r4_f32_from_i32_bits(") b_push_take(eb, sub_s) b_push(eb, ")")
+    } else if sk == 8 && dk == 1 { // f32 -> Int/i32/u32
+      cs(ctx, 189, cm | 8)
+      b_push(eb, "r4_f32_to_i32_bits(") b_push_take(eb, sub_s) b_push(eb, ")")
+    } else if sk == 9 && dk == 8 { // f64 -> f32
+      cs(ctx, 189, cm | 16)
+      b_push(eb, "r4_f64_to_f32_bits(") b_push_take(eb, sub_s) b_push(eb, ")")
+    } else if sk == 8 && dk == 9 { // f32 -> f64
+      cs(ctx, 189, cm | 32)
+      b_push(eb, "r4_f64_from_f32_bits(") b_push_take(eb, sub_s) b_push(eb, ")")
+    } else if (sk == 1 || sk == 0) && dk == 7 { // Int/u32 -> u64
+      cs(ctx, 189, cm | 64)
+      b_push(eb, "r4_u64_from_u32(") b_push_take(eb, sub_s) b_push(eb, ")")
+    } else if sk == 7 && dk == 1 { // u64 -> Int/i32/u32
+      cs(ctx, 189, cm | 128)
+      b_push(eb, "r4_i64_lo(") b_push_take(eb, sub_s) b_push(eb, ")")
+    } else if sk == 9 && dk == 7 { // f64 -> u64
+      cs(ctx, 189, cm | 66)
+      b_push(eb, "r4_u64_from_u32(r4_f64_to_i32(") b_push_take(eb, sub_s) b_push(eb, "))")
+    } else if sk == 7 && dk == 9 { // u64 -> f64
+      cs(ctx, 189, cm | 129)
+      b_push(eb, "r4_f64_from_i32(r4_i64_lo(") b_push_take(eb, sub_s) b_push(eb, "))")
+    } else if sk == 8 && dk == 7 { // f32 -> u64
+      cs(ctx, 189, cm | 72)
+      b_push(eb, "r4_u64_from_u32(r4_f32_to_i32_bits(") b_push_take(eb, sub_s) b_push(eb, "))")
+    } else if sk == 7 && dk == 8 { // u64 -> f32
+      cs(ctx, 189, cm | 132)
+      b_push(eb, "r4_f32_from_i32_bits(r4_i64_lo(") b_push_take(eb, sub_s) b_push(eb, "))")
+    } else if sk == 3 && dk == 1 { // Bool -> Int
+      b_push(eb, "(if ") b_push_take(eb, sub_s) b_push(eb, " { 1 } else { 0 })")
+    } else if sk == 3 && dk == 7 { // Bool -> u64
+      cs(ctx, 189, cm | 64)
+      b_push(eb, "r4_u64_from_u32(if ") b_push_take(eb, sub_s) b_push(eb, " { 1 } else { 0 })")
+    } else if sk == 3 && dk == 9 { // Bool -> f64
+      cs(ctx, 189, cm | 1)
+      b_push(eb, "r4_f64_from_i32(if ") b_push_take(eb, sub_s) b_push(eb, " { 1 } else { 0 })")
+    } else if sk == 3 && dk == 8 { // Bool -> f32
+      cs(ctx, 189, cm | 4)
+      b_push(eb, "r4_f32_from_i32_bits(if ") b_push_take(eb, sub_s) b_push(eb, " { 1 } else { 0 })")
+    } else if (sk == 1 || sk == 0) && dk == 3 { // Int -> Bool
+      b_push(eb, "(") b_push_take(eb, sub_s) b_push(eb, " != 0)")
+    } else if sk == 7 && dk == 3 { // u64 -> Bool
+      cs(ctx, 189, cm | 384)
+      let tid = cg(ctx, 26)
+      cs(ctx, 26, tid + 1)
+      let vb = b_new(24) b_push(vb, "__r4_ub_") b_push_i32(vb, tid)
+      let vn = b_take_str(vb)
+      emit_ind(stmt_b, cg(ctx, 33))
+      b_push(stmt_b, "let ") b_push(stmt_b, vn) b_push(stmt_b, ": Int = ") b_push_take(stmt_b, sub_s) b_push(stmt_b, "\n")
+      b_push(eb, "((r4_i64_lo(") b_push(eb, vn) b_push(eb, ") != 0) || (r4_i64_hi(") b_push(eb, vn) b_push(eb, ") != 0))")
+      r4_free(vn)
+    } else if sk == 9 && dk == 3 { // f64 -> Bool
+      cs(ctx, 189, cm | 513)
+      b_push(eb, "(r4_f64_eq(") b_push_take(eb, sub_s) b_push(eb, ", r4_f64_from_i32(0)) == 0)")
+    } else if sk == 8 && dk == 3 { // f32 -> Bool
+      cs(ctx, 189, cm | 1024)
+      b_push(eb, "(r4_f32_cmp_bits(") b_push_take(eb, sub_s) b_push(eb, ", 0) != 0)")
+    } else {
+      b_free(eb)
+      r4_free(sub_s)
+      fail_msg(line, "unsupported explicit type cast")
+    }
+    cs(ctx, 121, tgt_ty)
     return b_take_str(eb)
   }
   if k == 13 { // MATCH
@@ -3992,6 +5570,88 @@ fn lower_stmt(ctx: Int, st: Int, tmap: Int, out_b: Int, is_tail_ret: Int, tail_c
     cs(ctx, 121, ety)
     return 0
   }
+  if k == 11 { // FOR / TRACE (0=vec iter, 1=range .., 2=range ..=)
+    let var_sym = ag(ctx, st, 2)
+    let lkind = ag(ctx, st, 3)
+    let tid = cg(ctx, 26)
+    cs(ctx, 26, tid + 1)
+    let sb = b_new(64)
+    let saved_loc = cg(ctx, 31)
+    let saved_ind = cg(ctx, 33)
+    if lkind == 1 || lkind == 2 {
+      let lo_s = lower_expr(ctx, ag(ctx, st, 4), tmap, sb, ty_int(ctx))
+      let hi_s = lower_expr(ctx, ag(ctx, st, 5), tmap, sb, ty_int(ctx))
+      b_push_take(out_b, b_take_str(sb))
+      emit_ind(out_b, saved_ind)
+      b_push(out_b, "let mut __r4_cur_") b_push_i32(out_b, tid) b_push(out_b, ": Int = ") b_push_take(out_b, lo_s) b_push(out_b, "\n")
+      emit_ind(out_b, saved_ind)
+      b_push(out_b, "let __r4_end_") b_push_i32(out_b, tid) b_push(out_b, ": Int = ") b_push_take(out_b, hi_s) b_push(out_b, "\n")
+      if lkind == 2 {
+        emit_ind(out_b, saved_ind)
+        b_push(out_b, "let mut __r4_done_") b_push_i32(out_b, tid) b_push(out_b, ": Int = 0\n")
+        emit_ind(out_b, saved_ind)
+        b_push(out_b, "while __r4_done_") b_push_i32(out_b, tid) b_push(out_b, " == 0 && __r4_cur_") b_push_i32(out_b, tid) b_push(out_b, " <= __r4_end_") b_push_i32(out_b, tid) b_push(out_b, " {\n")
+        emit_ind(out_b, saved_ind + 2)
+        b_push(out_b, "let ") b_push_sym(ctx, out_b, var_sym) b_push(out_b, ": Int = __r4_cur_") b_push_i32(out_b, tid) b_push(out_b, "\n")
+        emit_ind(out_b, saved_ind + 2)
+        b_push(out_b, "if __r4_cur_") b_push_i32(out_b, tid) b_push(out_b, " == __r4_end_") b_push_i32(out_b, tid) b_push(out_b, " { __r4_done_") b_push_i32(out_b, tid) b_push(out_b, " = 1 } else { __r4_cur_") b_push_i32(out_b, tid) b_push(out_b, " = __r4_cur_") b_push_i32(out_b, tid) b_push(out_b, " + 1 }\n")
+      } else {
+        emit_ind(out_b, saved_ind)
+        b_push(out_b, "while __r4_cur_") b_push_i32(out_b, tid) b_push(out_b, " < __r4_end_") b_push_i32(out_b, tid) b_push(out_b, " {\n")
+        emit_ind(out_b, saved_ind + 2)
+        b_push(out_b, "let ") b_push_sym(ctx, out_b, var_sym) b_push(out_b, ": Int = __r4_cur_") b_push_i32(out_b, tid) b_push(out_b, "\n")
+        emit_ind(out_b, saved_ind + 2)
+        b_push(out_b, "__r4_cur_") b_push_i32(out_b, tid) b_push(out_b, " = __r4_cur_") b_push_i32(out_b, tid) b_push(out_b, " + 1\n")
+      }
+      cs(ctx, 31, pcons(ctx, var_sym, ty_int(ctx), saved_loc))
+    } else {
+      let iter_s = lower_expr(ctx, ag(ctx, st, 4), tmap, sb, 0)
+      let iter_ty = cg(ctx, 121)
+      let is_struct_vec = if ty_kind(ctx, iter_ty) == 5 && lookup_field_ty(ctx, iter_ty, cg(ctx, 166)) != 0 && lookup_field_ty(ctx, iter_ty, cg(ctx, 167)) != 0 { 1 } else { 0 }
+      let mut elem_ty = ty_int(ctx)
+      if is_struct_vec != 0 && ag(ctx, iter_ty, 1) == cg(ctx, 168) && ag(ctx, iter_ty, 2) != 0 {
+        elem_ty = list_at(ctx, ag(ctx, iter_ty, 2), 0)
+      }
+      cs(ctx, 178, 1)
+      b_push_take(out_b, b_take_str(sb))
+      emit_ind(out_b, saved_ind)
+      b_push(out_b, "let __r4_iter_") b_push_i32(out_b, tid) b_push(out_b, ": ")
+      if is_struct_vec != 0 { b_push_sym(ctx, out_b, ty_stage4_sym(ctx, iter_ty)) } else { b_push(out_b, "Int") }
+      b_push(out_b, " = ") b_push_take(out_b, iter_s) b_push(out_b, "\n")
+      emit_ind(out_b, saved_ind)
+      if is_struct_vec != 0 {
+        b_push(out_b, "let __r4_buf_") b_push_i32(out_b, tid) b_push(out_b, ": Int = __r4_iter_") b_push_i32(out_b, tid) b_push(out_b, ".buf\n")
+        emit_ind(out_b, saved_ind)
+        b_push(out_b, "let __r4_len_") b_push_i32(out_b, tid) b_push(out_b, ": Int = __r4_iter_") b_push_i32(out_b, tid) b_push(out_b, ".len\n")
+      } else {
+        b_push(out_b, "let __r4_buf_") b_push_i32(out_b, tid) b_push(out_b, ": Int = r4_get32(__r4_iter_") b_push_i32(out_b, tid) b_push(out_b, ", 0)\n")
+        emit_ind(out_b, saved_ind)
+        b_push(out_b, "let __r4_len_") b_push_i32(out_b, tid) b_push(out_b, ": Int = r4_get32(__r4_iter_") b_push_i32(out_b, tid) b_push(out_b, ", 1)\n")
+      }
+      emit_ind(out_b, saved_ind)
+      b_push(out_b, "let mut __r4_idx_") b_push_i32(out_b, tid) b_push(out_b, ": Int = 0\n")
+      emit_ind(out_b, saved_ind)
+      b_push(out_b, "while __r4_idx_") b_push_i32(out_b, tid) b_push(out_b, " < __r4_len_") b_push_i32(out_b, tid) b_push(out_b, " {\n")
+      emit_ind(out_b, saved_ind + 2)
+      b_push(out_b, "let ") b_push_sym(ctx, out_b, var_sym) b_push(out_b, ": ")
+      b_push_sym(ctx, out_b, ty_stage4_sym(ctx, elem_ty))
+      b_push(out_b, " = r4_get32(__r4_buf_") b_push_i32(out_b, tid) b_push(out_b, ", __r4_idx_") b_push_i32(out_b, tid) b_push(out_b, ")\n")
+      emit_ind(out_b, saved_ind + 2)
+      b_push(out_b, "__r4_idx_") b_push_i32(out_b, tid) b_push(out_b, " = __r4_idx_") b_push_i32(out_b, tid) b_push(out_b, " + 1\n")
+      cs(ctx, 31, pcons(ctx, var_sym, elem_ty, saved_loc))
+    }
+    cs(ctx, 33, saved_ind + 2)
+    let mut bp = ag(ctx, ag(ctx, st, 6), 2)
+    while bp != 0 {
+      lower_stmt(ctx, ag(ctx, bp, 0), tmap, out_b, 0, 0)
+      bp = ag(ctx, bp, 1)
+    }
+    cs(ctx, 31, saved_loc)
+    cs(ctx, 33, saved_ind)
+    emit_ind(out_b, saved_ind)
+    b_push(out_b, "}\n")
+    return 0
+  }
   return 0
 }
 
@@ -4151,9 +5811,9 @@ fn emit_const_expr_raw(ctx: Int, out_b: Int, e: Int) -> Int {
   let k = ag(ctx, e, 0)
   if k == 1 {
     if ag(ctx, e, 4) != 0 { b_push(out_b, "-") }
-    return b_push_slice(out_b, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3))
+    return b_push_slice(out_b, node_src(ctx, e), ag(ctx, e, 2), ag(ctx, e, 3))
   }
-  if k == 3 { return b_push_slice(out_b, cg(ctx, 0), ag(ctx, e, 2), ag(ctx, e, 3)) }
+  if k == 3 { return b_push_slice(out_b, node_src(ctx, e), ag(ctx, e, 2), ag(ctx, e, 3)) }
   if k == 4 {
     if ag(ctx, e, 2) != 0 { return b_push(out_b, "true") }
     return b_push(out_b, "false")
@@ -4182,8 +5842,8 @@ fn emit_const_expr_raw(ctx: Int, out_b: Int, e: Int) -> Int {
 // Driver
 // ============================================================================
 
-fn init_ctx(src: Int) -> Int {
-  let ctx = r4_alloc(150 * 4)
+fn init_ctx(src: Int, entry_path: Int, exe_dir: Int) -> Int {
+  let ctx = r4_alloc(220 * 4)
   cs(ctx, 0, src)
   cs(ctx, 1, r4_len(src))
   cs(ctx, 2, b_new(16384))
@@ -4284,15 +5944,72 @@ fn init_ctx(src: Int) -> Int {
   cs(ctx, 135, ty_new(ctx, 9, 0, 0))
   cs(ctx, 136, 0)
   cs(ctx, 137, 0)
+
+  // Ergonomics, traits/sigils, Spell aliases, and multi-file import state (slots 150..185)
+  cs(ctx, 150, intern_lit(ctx, "for"))
+  cs(ctx, 151, intern_lit(ctx, "in"))
+  cs(ctx, 152, intern_lit(ctx, "trace"))
+  cs(ctx, 153, intern_lit(ctx, "trait"))
+  cs(ctx, 154, intern_lit(ctx, "impl"))
+  cs(ctx, 155, intern_lit(ctx, "sigil"))
+  cs(ctx, 156, intern_lit(ctx, "attune"))
+  cs(ctx, 157, intern_lit(ctx, "with"))
+  cs(ctx, 158, intern_lit(ctx, "sealed"))
+  cs(ctx, 159, intern_lit(ctx, "project"))
+  cs(ctx, 160, intern_lit(ctx, "seal"))
+  cs(ctx, 161, intern_lit(ctx, "generate"))
+  cs(ctx, 162, intern_lit(ctx, "self"))
+  cs(ctx, 163, intern_lit(ctx, "Self"))
+  cs(ctx, 164, intern_lit(ctx, "as"))
+  cs(ctx, 165, intern_lit(ctx, "to_str"))
+  cs(ctx, 166, intern_lit(ctx, "buf"))
+  cs(ctx, 167, intern_lit(ctx, "len"))
+  cs(ctx, 168, intern_lit(ctx, "VecOf"))
+  cs(ctx, 169, intern_lit(ctx, "from"))
+  cs(ctx, 170, 0)
+  cs(ctx, 171, 0)
+  cs(ctx, 172, 0)
+  cs(ctx, 173, 0)
+  cs(ctx, 174, 0)
+  cs(ctx, 175, 0)
+  cs(ctx, 176, 0)
+  cs(ctx, 177, 0)
+  cs(ctx, 178, 0)
+  cs(ctx, 179, 0)
+  if entry_path > 0 && r4_len(entry_path) > 0 {
+    let canon = path_normalize_str(ctx, entry_path)
+    cs(ctx, 180, canon)
+    cs(ctx, 181, path_dirname_str(canon))
+    let esym = intern_lit(ctx, canon)
+    cs(ctx, 183, cons(ctx, esym, 0))
+  } else {
+    let dot = b_new(4)
+    b_push_byte(dot, 46)
+    cs(ctx, 180, "")
+    cs(ctx, 181, b_take_str(dot))
+    cs(ctx, 183, 0)
+  }
+  cs(ctx, 182, 0)
+  cs(ctx, 184, 0)
+  cs(ctx, 185, exe_dir)
+  cs(ctx, 186, intern_lit(ctx, "i32"))
+  cs(ctx, 187, intern_lit(ctx, "u32"))
+  cs(ctx, 188, intern_lit(ctx, "bool"))
+  cs(ctx, 189, 0)
+  cs(ctx, 190, intern_lit(ctx, "element"))
+  cs(ctx, 191, intern_lit(ctx, "into"))
   return ctx
 }
 
-fn compile_front(src: Int) -> Int {
-  let ctx = init_ctx(src)
+fn compile_front(src: Int, entry_path: Int, exe_dir: Int) -> Int {
+  let ctx = init_ctx(src, entry_path, exe_dir)
   tokenize(ctx)
   while cur_k(ctx) != 0 {
     parse_top_item(ctx)
   }
+
+  // Pass 1.5: Verify trait/sigil completeness, receiver kinds, arities, and signatures
+  verify_traits_and_impls(ctx)
 
   // Pass 2a: Ensure non-generic structs, enums, and fn signatures instantiate referenced generic types
   let mut sp = cg(ctx, 18)
@@ -4400,13 +6117,43 @@ fn compile_front(src: Int) -> Int {
     b_push(out, "\n")
     xp = ag(ctx, xp, 1)
   }
+  let im = cg(ctx, 177)
+  let need_get32 = cg(ctx, 178)
   if cg(ctx, 29) != 0 {
     if find_extern_decl(ctx, cg(ctx, 51)) == 0 { b_push(out, "extern fn r4_alloc(bytes: Int) -> Int\n") }
     if find_extern_decl(ctx, cg(ctx, 52)) == 0 { b_push(out, "extern fn r4_get32(h: Int, idx: Int) -> Int\n") }
     if find_extern_decl(ctx, cg(ctx, 53)) == 0 { b_push(out, "extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int\n") }
   }
+  if cg(ctx, 29) == 0 && need_get32 != 0 && find_extern_decl(ctx, cg(ctx, 52)) == 0 {
+    b_push(out, "extern fn r4_get32(h: Int, idx: Int) -> Int\n")
+  }
+  if (im & 1) != 0 {
+    if cg(ctx, 29) == 0 && find_extern_decl(ctx, cg(ctx, 51)) == 0 { b_push(out, "extern fn r4_alloc(bytes: Int) -> Int\n") }
+    if find_extern_decl(ctx, intern_lit(ctx, "r4_free")) == 0 { b_push(out, "extern fn r4_free(h: Int) -> Int\n") }
+    if find_extern_decl(ctx, intern_lit(ctx, "r4_len")) == 0 { b_push(out, "extern fn r4_len(h: Int) -> Int\n") }
+    if find_extern_decl(ctx, intern_lit(ctx, "r4_get8")) == 0 { b_push(out, "extern fn r4_get8(h: Int, idx: Int) -> Int\n") }
+    if find_extern_decl(ctx, intern_lit(ctx, "r4_set8")) == 0 { b_push(out, "extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int\n") }
+    if find_extern_decl(ctx, intern_lit(ctx, "r4_copy")) == 0 { b_push(out, "extern fn r4_copy(dst: Int, dst_off: Int, src: Int, src_off: Int, n: Int) -> Int\n") }
+  }
+  if (im & 2) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_format")) == 0 { b_push(out, "extern fn r4_f64_format(h: Int) -> String\n") }
+  if (im & 4) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_format_bits")) == 0 { b_push(out, "extern fn r4_f32_format_bits(bits: Int) -> String\n") }
+  if (im & 8) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_u64_format")) == 0 { b_push(out, "extern fn r4_u64_format(h: Int) -> String\n") }
   let fm = cg(ctx, 136)
   let sm = cg(ctx, 137)
+  let cm = cg(ctx, 189)
+  if cm != 0 {
+    if (cm & 1) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_from_i32")) == 0 { b_push(out, "extern fn r4_f64_from_i32(v: Int) -> Int\n") }
+    if (cm & 2) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_to_i32")) == 0 { b_push(out, "extern fn r4_f64_to_i32(h: Int) -> Int\n") }
+    if (cm & 4) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_from_i32_bits")) == 0 { b_push(out, "extern fn r4_f32_from_i32_bits(v: Int) -> Int\n") }
+    if (cm & 8) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_to_i32_bits")) == 0 { b_push(out, "extern fn r4_f32_to_i32_bits(bits: Int) -> Int\n") }
+    if (cm & 16) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_to_f32_bits")) == 0 { b_push(out, "extern fn r4_f64_to_f32_bits(h: Int) -> Int\n") }
+    if (cm & 32) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_from_f32_bits")) == 0 { b_push(out, "extern fn r4_f64_from_f32_bits(bits: Int) -> Int\n") }
+    if (cm & 64) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_u64_from_u32")) == 0 { b_push(out, "extern fn r4_u64_from_u32(v: Int) -> Int\n") }
+    if (cm & 128) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_lo")) == 0 { b_push(out, "extern fn r4_i64_lo(h: Int) -> Int\n") }
+    if (cm & 256) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_hi")) == 0 { b_push(out, "extern fn r4_i64_hi(h: Int) -> Int\n") }
+    if (cm & 512) != 0 && (fm & 128) == 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_eq")) == 0 { b_push(out, "extern fn r4_f64_eq(a: Int, b: Int) -> Int\n") }
+    if (cm & 1024) != 0 && (sm & 64) == 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_cmp_bits")) == 0 { b_push(out, "extern fn r4_f32_cmp_bits(a: Int, b: Int) -> Int\n") }
+  }
   if fm != 0 {
     if (fm & 1) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_parse")) == 0 { b_push(out, "extern fn r4_f64_parse(s: String) -> Int\n") }
     if (fm & 2) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_add")) == 0 { b_push(out, "extern fn r4_f64_add(a: Int, b: Int) -> Int\n") }
@@ -4445,7 +6192,7 @@ fn compile_front(src: Int) -> Int {
     if (sm & 1048576) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_shl")) == 0 { b_push(out, "extern fn r4_i64_shl(a: Int, n: Int) -> Int\n") }
     if (sm & 2097152) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_shr")) == 0 { b_push(out, "extern fn r4_i64_shr(a: Int, n: Int) -> Int\n") }
   }
-  if cg(ctx, 16) != 0 || cg(ctx, 29) != 0 || fm != 0 || sm != 0 { b_push(out, "\n") }
+  if cg(ctx, 16) != 0 || cg(ctx, 29) != 0 || fm != 0 || sm != 0 || im != 0 || cm != 0 || need_get32 != 0 { b_push(out, "\n") }
 
   // Const declarations
   let mut constp = cg(ctx, 17)
@@ -4493,6 +6240,57 @@ fn compile_front(src: Int) -> Int {
   }
   if cg(ctx, 18) != 0 || cg(ctx, 22) != 0 || cg(ctx, 19) != 0 || cg(ctx, 23) != 0 {
     b_push(out, "\n")
+  }
+
+  // Interpolated string runtime helpers (pure Stage-4 over runtime-stage4.o)
+  if (im & 1) != 0 {
+    b_push(out, "fn __r4_interp_cat(a: Int, b: Int) -> Int {\n")
+    b_push(out, "  let la: Int = r4_len(a)\n")
+    b_push(out, "  let lb: Int = r4_len(b)\n")
+    b_push(out, "  let out: Int = r4_alloc(la + lb)\n")
+    b_push(out, "  if la > 0 { r4_copy(out, 0, a, 0, la) }\n")
+    b_push(out, "  if lb > 0 { r4_copy(out, la, b, 0, lb) }\n")
+    b_push(out, "  return out\n}\n\n")
+    b_push(out, "fn __r4_interp_bool(v: Int) -> Int {\n")
+    b_push(out, "  if v != 0 {\n")
+    b_push(out, "    let t: Int = r4_alloc(4)\n")
+    b_push(out, "    r4_copy(t, 0, \"true\", 0, 4)\n")
+    b_push(out, "    return t\n")
+    b_push(out, "  }\n")
+    b_push(out, "  let f: Int = r4_alloc(5)\n")
+    b_push(out, "  r4_copy(f, 0, \"false\", 0, 5)\n")
+    b_push(out, "  return f\n}\n\n")
+    b_push(out, "fn __r4_interp_i32(val: Int) -> Int {\n")
+    b_push(out, "  if val == 0 {\n")
+    b_push(out, "    let z: Int = r4_alloc(1)\n")
+    b_push(out, "    r4_set8(z, 0, 48)\n")
+    b_push(out, "    return z\n")
+    b_push(out, "  }\n")
+    b_push(out, "  if val == -2147483648 {\n")
+    b_push(out, "    let m: Int = r4_alloc(11)\n")
+    b_push(out, "    r4_copy(m, 0, \"-2147483648\", 0, 11)\n")
+    b_push(out, "    return m\n")
+    b_push(out, "  }\n")
+    b_push(out, "  let neg: Int = if val < 0 { 1 } else { 0 }\n")
+    b_push(out, "  let mut v: Int = if val < 0 { 0 - val } else { val }\n")
+    b_push(out, "  let tmp: Int = r4_alloc(16)\n")
+    b_push(out, "  let mut cnt: Int = 0\n")
+    b_push(out, "  while v > 0 {\n")
+    b_push(out, "    r4_set8(tmp, cnt, 48 + (v % 10))\n")
+    b_push(out, "    v = v / 10\n")
+    b_push(out, "    cnt = cnt + 1\n")
+    b_push(out, "  }\n")
+    b_push(out, "  let s: Int = r4_alloc(cnt + neg)\n")
+    b_push(out, "  let mut p: Int = 0\n")
+    b_push(out, "  if neg != 0 { r4_set8(s, 0, 45) p = 1 }\n")
+    b_push(out, "  let mut i: Int = cnt - 1\n")
+    b_push(out, "  while i >= 0 {\n")
+    b_push(out, "    r4_set8(s, p, r4_get8(tmp, i))\n")
+    b_push(out, "    p = p + 1\n")
+    b_push(out, "    i = i - 1\n")
+    b_push(out, "  }\n")
+    b_push(out, "  r4_free(tmp)\n")
+    b_push(out, "  return s\n}\n\n")
   }
 
   // Lowered functions & closure bodies
@@ -4561,6 +6359,13 @@ fn compile_front(src: Int) -> Int {
 
 fn main() -> Int {
   let argc = r4_argc()
+  let mut exe_dir = ""
+  if argc > 0 {
+    let a0 = r4_argv(0)
+    exe_dir = path_dirname_str(a0)
+    r4_free(a0)
+  }
+  let mut entry_path = ""
   let mut src = -1
   if argc >= 2 {
     let arg = r4_argv(1)
@@ -4573,15 +6378,15 @@ fn main() -> Int {
       return 0
     } else {
       src = r4_file_read(arg)
-      r4_free(arg)
       if src < 0 {
+        r4_free(arg)
         fail_msg(0, "unable to read input file")
       }
+      entry_path = arg
     }
   } else {
     src = read_all_stdin()
   }
-  let rc = compile_front(src)
-  r4_free(src)
+  let rc = compile_front(src, entry_path, exe_dir)
   return rc
 }

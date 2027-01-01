@@ -474,6 +474,18 @@ fn cli_cmd_init(dir_arg: Int, name_arg: Int, use_spell: Int) -> Int {
 // ============================================================================
 
 //@needs heap
+fn cli_is_interp_prefix_at(src: Int, lo: Int, quote_pos: Int) -> Int {
+  let mut ps = quote_pos
+  while ps > lo && cli_is_alnum(str_byte(src, ps - 1)) != 0 {
+    ps = ps - 1
+  }
+  let plen = quote_pos - ps
+  if plen == 1 && str_byte(src, ps) == 102 { return 1 } // f
+  if plen == 4 && str_byte(src, ps) == 97 && str_byte(src, ps + 1) == 114 && str_byte(src, ps + 2) == 105 && str_byte(src, ps + 3) == 97 { return 1 } // aria
+  return 0
+}
+
+//@needs heap
 fn cli_format_source(src: Int) -> Int {
   let n = str_len(src)
   let out = buf_new()
@@ -541,6 +553,8 @@ fn cli_format_source(src: Int) -> Int {
     // Scan line to update brace depth & block-comment state
     let mut k = lo
     let mut in_str = 0
+    let mut in_interp = 0
+    let mut ibdepth = 0
     let mut in_chr = 0
     while k < hi {
       let c = str_byte(src, k)
@@ -553,6 +567,44 @@ fn cli_format_source(src: Int) -> Int {
         }
         k = k + 1
         continue
+      }
+      if in_interp != 0 {
+        if ibdepth == 0 {
+          if c == 92 && k + 1 < hi { k = k + 2; continue }
+          if c == 34 { in_interp = 0; k = k + 1; continue }
+          if c == 123 {
+            if nx == 123 { k = k + 2; continue }
+            ibdepth = 1; k = k + 1; continue
+          }
+          if c == 125 && nx == 125 { k = k + 2; continue }
+          k = k + 1
+          continue
+        } else {
+          if c == 34 {
+            k = k + 1
+            while k < hi {
+              let nc = str_byte(src, k)
+              if nc == 92 && k + 1 < hi { k = k + 2; continue }
+              if nc == 34 { k = k + 1; break }
+              k = k + 1
+            }
+            continue
+          }
+          if c == 39 {
+            k = k + 1
+            while k < hi {
+              let nc = str_byte(src, k)
+              if nc == 92 && k + 1 < hi { k = k + 2; continue }
+              if nc == 39 { k = k + 1; break }
+              k = k + 1
+            }
+            continue
+          }
+          if c == 123 { ibdepth = ibdepth + 1; k = k + 1; continue }
+          if c == 125 { ibdepth = ibdepth - 1; k = k + 1; continue }
+          k = k + 1
+          continue
+        }
       }
       if in_str != 0 {
         if c == 92 && k + 1 < hi {
@@ -581,7 +633,12 @@ fn cli_format_source(src: Int) -> Int {
         continue
       }
       if c == 34 {
-        in_str = 1
+        if cli_is_interp_prefix_at(src, lo, k) != 0 {
+          in_interp = 1
+          ibdepth = 0
+        } else {
+          in_str = 1
+        }
         k = k + 1
         continue
       }
@@ -651,6 +708,19 @@ fn cli_is_decl_line(t: Int) -> Int {
   if cli_starts_with(t, "export fn ") != 0 { return 1 }
   if cli_starts_with(t, "export art ") != 0 { return 1 }
   if cli_starts_with(t, "grant art ") != 0 { return 1 }
+  if cli_starts_with(t, "export trait ") != 0 { return 1 }
+  if cli_starts_with(t, "export sigil ") != 0 { return 1 }
+  if cli_starts_with(t, "grant sigil ") != 0 { return 1 }
+  if cli_starts_with(t, "export sealed ") != 0 { return 1 }
+  if cli_starts_with(t, "grant seal ") != 0 { return 1 }
+  if cli_starts_with(t, "sealed struct ") != 0 { return 1 }
+  if cli_starts_with(t, "sealed trait ") != 0 { return 1 }
+  if cli_starts_with(t, "seal form ") != 0 { return 1 }
+  if cli_starts_with(t, "seal sigil ") != 0 { return 1 }
+  if cli_starts_with(t, "trait ") != 0 { return 1 }
+  if cli_starts_with(t, "sigil ") != 0 { return 1 }
+  if cli_starts_with(t, "impl ") != 0 { return 1 }
+  if cli_starts_with(t, "attune ") != 0 { return 1 }
   if cli_starts_with(t, "kernel fn ") != 0 { return 1 }
   if cli_starts_with(t, "incantation art ") != 0 { return 1 }
   if cli_starts_with(t, "extern fn ") != 0 { return 1 }
@@ -929,9 +999,11 @@ fn cli_cmd_check(file_path: Int) -> Int {
     }
     str_free(t)
 
-    // Scan delimiters, strings, chars, comments, and direct //@pure calls
+    // Scan delimiters, strings, interpolated strings, chars, comments, and direct //@pure calls
     let mut k = ls
     let mut in_str = 0
+    let mut in_interp = 0
+    let mut ibdepth = 0
     let mut in_chr = 0
     while k < le {
       let c = str_byte(src, k)
@@ -944,6 +1016,48 @@ fn cli_cmd_check(file_path: Int) -> Int {
         }
         k = k + 1
         continue
+      }
+      if in_interp != 0 {
+        if ibdepth == 0 {
+          if c == 92 && k + 1 < le { k = k + 2; continue }
+          if c == 34 { in_interp = 0; k = k + 1; continue }
+          if c == 123 {
+            if nx == 123 { k = k + 2; continue }
+            ibdepth = 1; k = k + 1; continue
+          }
+          if c == 125 {
+            if nx == 125 { k = k + 2; continue }
+            errs = errs + cli_check_err(file_path, line, "unmatched '}' in interpolated string (use '}}' for literal)")
+            k = k + 1; continue
+          }
+          k = k + 1
+          continue
+        } else {
+          if c == 34 {
+            k = k + 1
+            while k < le {
+              let nc = str_byte(src, k)
+              if nc == 92 && k + 1 < le { k = k + 2; continue }
+              if nc == 34 { k = k + 1; break }
+              k = k + 1
+            }
+            continue
+          }
+          if c == 39 {
+            k = k + 1
+            while k < le {
+              let nc = str_byte(src, k)
+              if nc == 92 && k + 1 < le { k = k + 2; continue }
+              if nc == 39 { k = k + 1; break }
+              k = k + 1
+            }
+            continue
+          }
+          if c == 123 { ibdepth = ibdepth + 1; k = k + 1; continue }
+          if c == 125 { ibdepth = ibdepth - 1; k = k + 1; continue }
+          k = k + 1
+          continue
+        }
       }
       if in_str != 0 {
         if c == 92 && k + 1 < le { k = k + 2; continue }
@@ -959,7 +1073,16 @@ fn cli_cmd_check(file_path: Int) -> Int {
       }
       if c == 47 && nx == 47 { break }
       if c == 47 && nx == 42 { in_block = 1; k = k + 2; continue }
-      if c == 34 { in_str = 1; k = k + 1; continue }
+      if c == 34 {
+        if cli_is_interp_prefix_at(src, ls, k) != 0 {
+          in_interp = 1
+          ibdepth = 0
+        } else {
+          in_str = 1
+        }
+        k = k + 1
+        continue
+      }
       if c == 39 { in_chr = 1; k = k + 1; continue }
       if c == 40 { paren = paren + 1 }
       if c == 41 {
@@ -997,6 +1120,9 @@ fn cli_cmd_check(file_path: Int) -> Int {
       k = k + 1
     }
 
+    if in_interp != 0 {
+      errs = errs + cli_check_err(file_path, line, "unterminated interpolated string literal")
+    }
     if in_str != 0 {
       errs = errs + cli_check_err(file_path, line, "unterminated string literal")
     }
@@ -1010,12 +1136,360 @@ fn cli_cmd_check(file_path: Int) -> Int {
   if paren != 0 { errs = errs + cli_check_err(file_path, line, "unclosed '('") }
   if brack != 0 { errs = errs + cli_check_err(file_path, line, "unclosed '['") }
   if brace != 0 { errs = errs + cli_check_err(file_path, line, "unclosed '{'") }
+
+  // Check local trait/sigil completeness & arity
+  errs = errs + cli_check_traits_src(file_path, src)
+
+  // Check relative and dot-path import cycles
+  let canon_entry = path_normalize(file_path)
+  let stack_v = vec_new()
+  let visited_v = vec_new()
+  vec_push(stack_v, canon_entry)
+  errs = errs + cli_check_imports_dfs(canon_entry, src, stack_v, visited_v, 0)
+  vec_push(visited_v, canon_entry)
+  vec_free(stack_v)
+  let vn = vec_len(visited_v)
+  let mut vi = 0
+  while vi < vn { str_free(vec_get(visited_v, vi)); vi = vi + 1 }
+  vec_free(visited_v)
+
   str_free(src)
 
   if errs > 0 { return 2 }
   io_print("OK ")
   io_println(file_path)
   return 0
+}
+
+//@needs heap
+fn cli_count_fn_params(line_t: Int) -> Int {
+  let lp = str_find(line_t, "(")
+  if lp < 0 { return -1 }
+  let n = str_len(line_t)
+  let mut i = lp + 1
+  let mut depth = 1
+  let mut commas = 0
+  let mut has_nonws = 0
+  while i < n && depth > 0 {
+    let c = str_byte(line_t, i)
+    if c == 40 || c == 91 || c == 60 { depth = depth + 1; has_nonws = 1 }
+    else if c == 41 {
+      depth = depth - 1
+      if depth == 0 { break }
+      has_nonws = 1
+    } else if c == 93 || c == 62 {
+      if depth > 1 { depth = depth - 1 }
+      has_nonws = 1
+    } else if c == 44 && depth == 1 {
+      commas = commas + 1
+    } else if cli_is_hws(c) == 0 {
+      has_nonws = 1
+    }
+    i = i + 1
+  }
+  if has_nonws == 0 { return 0 }
+  return commas + 1
+}
+
+//@needs heap
+fn cli_read_ident_at(s: Int, pos: Int, end_pos_out: Int) -> Int {
+  let n = str_len(s)
+  let mut i = pos
+  while i < n && cli_is_hws(str_byte(s, i)) != 0 { i = i + 1 }
+  let st = i
+  while i < n && cli_is_alnum(str_byte(s, i)) != 0 { i = i + 1 }
+  r4_set32(end_pos_out, 0, i)
+  return str_slice(s, st, i)
+}
+
+//@needs heap, io
+fn cli_check_traits_src(file_path: Int, src: Int) -> Int {
+  // trait_recs: Vec of [trait_name, method_names_vec, method_arities_vec, line]
+  // impl_recs:  Vec of [trait_name, method_names_vec, method_arities_vec, line]
+  let traits = vec_new()
+  let impls = vec_new()
+  let n = str_len(src)
+  let mut i = 0
+  let mut line = 1
+  let mut brace = 0
+  let mut cur_kind = 0 // 0=none, 1=trait, 2=impl
+  let mut cur_rec = 0
+  let mut cur_base = 0
+  let ebox = r4_alloc(4)
+
+  while i < n {
+    let ls = i
+    while i < n && str_byte(src, i) != 10 { i = i + 1 }
+    let mut le = i
+    if le > ls && str_byte(src, le - 1) == 13 { le = le - 1 }
+    if i < n && str_byte(src, i) == 10 { i = i + 1 }
+    let raw = str_slice(src, ls, le)
+    let t = cli_trim(raw)
+    str_free(raw)
+
+    if str_len(t) > 0 && cli_starts_with(t, "//") == 0 {
+      if cur_kind == 0 && brace == 0 {
+        let mut p = 0
+        let mut w = cli_read_ident_at(t, p, ebox)
+        p = r4_get32(ebox, 0)
+        if str_eq(w, "export") != 0 || str_eq(w, "grant") != 0 {
+          str_free(w); w = cli_read_ident_at(t, p, ebox); p = r4_get32(ebox, 0)
+        }
+        if str_eq(w, "sealed") != 0 || str_eq(w, "seal") != 0 {
+          str_free(w); w = cli_read_ident_at(t, p, ebox); p = r4_get32(ebox, 0)
+        }
+        if str_eq(w, "trait") != 0 || str_eq(w, "sigil") != 0 {
+          let tnm = cli_read_ident_at(t, p, ebox)
+          if str_len(tnm) > 0 && str_find(t, "{") >= 0 {
+            let rec = r4_alloc(16)
+            r4_set32(rec, 0, tnm)
+            r4_set32(rec, 1, vec_new())
+            r4_set32(rec, 2, vec_new())
+            r4_set32(rec, 3, line)
+            vec_push(traits, rec)
+            cur_kind = 1; cur_rec = rec; cur_base = brace
+          } else {
+            str_free(tnm)
+          }
+        } else if str_eq(w, "impl") != 0 {
+          let a1 = cli_read_ident_at(t, p, ebox); let p1 = r4_get32(ebox, 0)
+          let mut p2 = p1
+          while p2 < str_len(t) && str_byte(t, p2) != 123 && str_byte(t, p2) != 32 && str_byte(t, p2) != 9 { p2 = p2 + 1 }
+          let a2 = cli_read_ident_at(t, p2, ebox)
+          if str_eq(a2, "for") != 0 && str_len(a1) > 0 && str_find(t, "{") >= 0 {
+            let rec = r4_alloc(16)
+            r4_set32(rec, 0, a1)
+            r4_set32(rec, 1, vec_new())
+            r4_set32(rec, 2, vec_new())
+            r4_set32(rec, 3, line)
+            vec_push(impls, rec)
+            cur_kind = 2; cur_rec = rec; cur_base = brace
+          } else {
+            str_free(a1)
+          }
+          str_free(a2)
+        } else if str_eq(w, "attune") != 0 {
+          let a1 = cli_read_ident_at(t, p, ebox); let mut p1 = r4_get32(ebox, 0)
+          while p1 < str_len(t) && str_byte(t, p1) != 123 && str_byte(t, p1) != 32 && str_byte(t, p1) != 9 { p1 = p1 + 1 }
+          let a2 = cli_read_ident_at(t, p1, ebox); let p2 = r4_get32(ebox, 0)
+          if str_eq(a2, "with") != 0 && str_find(t, "{") >= 0 {
+            let tnm = cli_read_ident_at(t, p2, ebox)
+            if str_len(tnm) > 0 {
+              let rec = r4_alloc(16)
+              r4_set32(rec, 0, tnm)
+              r4_set32(rec, 1, vec_new())
+              r4_set32(rec, 2, vec_new())
+              r4_set32(rec, 3, line)
+              vec_push(impls, rec)
+              cur_kind = 2; cur_rec = rec; cur_base = brace
+            } else {
+              str_free(tnm)
+            }
+          }
+          str_free(a1); str_free(a2)
+        }
+        str_free(w)
+      } else if cur_kind != 0 && brace == cur_base + 1 {
+        let mut p = 0
+        let mut w = cli_read_ident_at(t, p, ebox); p = r4_get32(ebox, 0)
+        if str_eq(w, "fn") != 0 || str_eq(w, "art") != 0 {
+          let mnm = cli_read_ident_at(t, p, ebox)
+          let ar = cli_count_fn_params(t)
+          if str_len(mnm) > 0 && ar >= 0 {
+            vec_push(r4_get32(cur_rec, 1), mnm)
+            vec_push(r4_get32(cur_rec, 2), ar)
+          } else {
+            str_free(mnm)
+          }
+        }
+        str_free(w)
+      }
+      // Update brace depth outside plain strings & // comments
+      let tl = str_len(t)
+      let mut k = 0
+      let mut instr = 0
+      while k < tl {
+        let c = str_byte(t, k)
+        let nx = if k + 1 < tl { str_byte(t, k + 1) } else { 0 }
+        if instr != 0 {
+          if c == 92 && k + 1 < tl { k = k + 2; continue }
+          if c == 34 { instr = 0 }
+        } else {
+          if c == 47 && nx == 47 { break }
+          if c == 34 { instr = 1 }
+          else if c == 123 { brace = brace + 1 }
+          else if c == 125 {
+            if brace > 0 { brace = brace - 1 }
+            if cur_kind != 0 && brace == cur_base { cur_kind = 0; cur_rec = 0 }
+          }
+        }
+        k = k + 1
+      }
+    }
+    str_free(t)
+    line = line + 1
+  }
+  r4_free(ebox)
+
+  let mut errs = 0
+  let inum = vec_len(impls)
+  let tnum = vec_len(traits)
+  let mut ii = 0
+  while ii < inum {
+    let im = vec_get(impls, ii)
+    let itnm = r4_get32(im, 0)
+    let iline = r4_get32(im, 3)
+    let imns = r4_get32(im, 1)
+    let imas = r4_get32(im, 2)
+    let mut ti = 0
+    while ti < tnum {
+      let tr = vec_get(traits, ti)
+      if str_eq(r4_get32(tr, 0), itnm) != 0 {
+        let tmns = r4_get32(tr, 1)
+        let tmas = r4_get32(tr, 2)
+        let tmc = vec_len(tmns)
+        let imc = vec_len(imns)
+        let mut tm = 0
+        while tm < tmc {
+          let req = vec_get(tmns, tm)
+          let req_ar = vec_get(tmas, tm)
+          let mut found = -1
+          let mut j = 0
+          while j < imc {
+            if str_eq(vec_get(imns, j), req) != 0 { found = j; break }
+            j = j + 1
+          }
+          if found < 0 {
+            errs = errs + cli_check_err(file_path, iline, "impl/attune missing method required by trait/sigil")
+          } else if vec_get(imas, found) != req_ar {
+            errs = errs + cli_check_err(file_path, iline, "impl/attune method parameter count mismatch for trait/sigil")
+          }
+          tm = tm + 1
+        }
+      }
+      ti = ti + 1
+    }
+    ii = ii + 1
+  }
+
+  let mut ti = 0
+  while ti < tnum {
+    let tr = vec_get(traits, ti)
+    let mns = r4_get32(tr, 1)
+    let mc = vec_len(mns)
+    let mut j = 0
+    while j < mc { str_free(vec_get(mns, j)); j = j + 1 }
+    vec_free(mns); vec_free(r4_get32(tr, 2)); str_free(r4_get32(tr, 0)); r4_free(tr)
+    ti = ti + 1
+  }
+  vec_free(traits)
+  ii = 0
+  while ii < inum {
+    let im = vec_get(impls, ii)
+    let mns = r4_get32(im, 1)
+    let mc = vec_len(mns)
+    let mut j = 0
+    while j < mc { str_free(vec_get(mns, j)); j = j + 1 }
+    vec_free(mns); vec_free(r4_get32(im, 2)); str_free(r4_get32(im, 0)); r4_free(im)
+    ii = ii + 1
+  }
+  vec_free(impls)
+  return errs
+}
+
+//@needs fs, heap, io
+fn cli_check_imports_dfs(cur_file: Int, src: Int, stack_v: Int, visited_v: Int, depth: Int) -> Int {
+  if depth > 32 { return 0 }
+  let cur_dir = path_dirname(cur_file)
+  let n = str_len(src)
+  let mut i = 0
+  let mut line = 1
+  let mut errs = 0
+  let ebox = r4_alloc(4)
+  while i < n {
+    let ls = i
+    while i < n && str_byte(src, i) != 10 { i = i + 1 }
+    let mut le = i
+    if le > ls && str_byte(src, le - 1) == 13 { le = le - 1 }
+    if i < n && str_byte(src, i) == 10 { i = i + 1 }
+    let raw = str_slice(src, ls, le)
+    let t = cli_trim(raw)
+    str_free(raw)
+    if str_len(t) > 0 && cli_starts_with(t, "//") == 0 {
+      let kw = cli_read_ident_at(t, 0, ebox)
+      if str_eq(kw, "import") != 0 || str_eq(kw, "access") != 0 {
+        let mut p = r4_get32(ebox, 0)
+        while p < str_len(t) && cli_is_hws(str_byte(t, p)) != 0 { p = p + 1 }
+        let mut target = -1
+        if p < str_len(t) && str_byte(t, p) == 34 {
+          let s0 = p + 1
+          let mut e0 = s0
+          while e0 < str_len(t) && str_byte(t, e0) != 34 { e0 = e0 + 1 }
+          if e0 > s0 {
+            let rel = str_slice(t, s0, e0)
+            let joined = path_join(cur_dir, rel)
+            str_free(rel)
+            target = path_normalize(joined)
+            str_free(joined)
+          }
+        } else if p < str_len(t) && cli_is_alpha(str_byte(t, p)) != 0 {
+          let d0 = p
+          let mut d1 = p
+          while d1 < str_len(t) && (cli_is_alnum(str_byte(t, d1)) != 0 || str_byte(t, d1) == 46) { d1 = d1 + 1 }
+          if d1 > d0 {
+            let dp = str_slice(t, d0, d1)
+            let pb = buf_new()
+            let mut di = 0
+            while di < str_len(dp) {
+              let ch = str_byte(dp, di)
+              if ch == 46 { buf_push_byte(pb, 47) } else { buf_push_byte(pb, ch) }
+              di = di + 1
+            }
+            buf_push_str(pb, ".runelle")
+            let rel = buf_to_str(pb)
+            buf_free(pb)
+            str_free(dp)
+            let joined = path_join(cur_dir, rel)
+            str_free(rel)
+            let norm = path_normalize(joined)
+            str_free(joined)
+            if io_file_exists(norm) != 0 {
+              target = norm
+            } else {
+              str_free(norm)
+            }
+          }
+        }
+        if target >= 0 && io_file_exists(target) != 0 {
+          if cli_mig_vec_has(stack_v, target) != 0 {
+            errs = errs + cli_check_err(cur_file, line, "circular import detected")
+            str_free(target)
+          } else if cli_mig_vec_has(visited_v, target) != 0 {
+            str_free(target)
+          } else {
+            let sub = io_file_read(target)
+            if sub >= 0 {
+              vec_push(stack_v, target)
+              errs = errs + cli_check_imports_dfs(target, sub, stack_v, visited_v, depth + 1)
+              vec_pop(stack_v)
+              vec_push(visited_v, target)
+              str_free(sub)
+            } else {
+              str_free(target)
+            }
+          }
+        } else if target >= 0 {
+          str_free(target)
+        }
+      }
+      str_free(kw)
+    }
+    str_free(t)
+    line = line + 1
+  }
+  r4_free(ebox)
+  str_free(cur_dir)
+  return errs
 }
 
 // ============================================================================
@@ -1511,6 +1985,159 @@ fn cli_mig_has_spell_header(src: Int) -> Int {
   return 0
 }
 
+//@pure
+fn cli_mig_is_upper(c: Int) -> Int {
+  if c >= 65 && c <= 90 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn cli_mig_is_scalar_type_word(tok: Int) -> Int {
+  if str_eq(tok, "f64") != 0 { return 1 }
+  if str_eq(tok, "f32") != 0 { return 1 }
+  if str_eq(tok, "i32") != 0 { return 1 }
+  if str_eq(tok, "Int") != 0 { return 1 }
+  if str_eq(tok, "u64") != 0 { return 1 }
+  if str_eq(tok, "u32") != 0 { return 1 }
+  if str_eq(tok, "bool") != 0 { return 1 }
+  if str_eq(tok, "Bool") != 0 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn cli_mig_is_seal_target_word(tok: Int) -> Int {
+  if str_eq(tok, "struct") != 0 { return 1 }
+  if str_eq(tok, "form") != 0 { return 1 }
+  if str_eq(tok, "trait") != 0 { return 1 }
+  if str_eq(tok, "sigil") != 0 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn cli_mig_skip_hws(src: Int, p: Int, end_p: Int) -> Int {
+  let mut i = p
+  while i < end_p && cli_is_hws(str_byte(src, i)) != 0 { i = i + 1 }
+  return i
+}
+
+//@needs heap
+fn cli_mig_read_type_end(src: Int, p: Int, end_p: Int) -> Int {
+  let mut i = p
+  if i >= end_p || cli_is_alpha(str_byte(src, i)) == 0 { return p }
+  while i < end_p && cli_is_alnum(str_byte(src, i)) != 0 { i = i + 1 }
+  if i < end_p && str_byte(src, i) == 60 {
+    let mut ad = 1
+    i = i + 1
+    while i < end_p && ad > 0 {
+      let c = str_byte(src, i)
+      if c == 60 { ad = ad + 1 }
+      else if c == 62 { ad = ad - 1 }
+      i = i + 1
+    }
+    if ad != 0 { return p }
+  }
+  return i
+}
+
+//@needs heap
+fn cli_mig_match_brace(src: Int, lbrace: Int, end_p: Int) -> Int {
+  let mut i = lbrace + 1
+  let mut d = 1
+  while i < end_p && d > 0 {
+    let c = str_byte(src, i)
+    let nx = if i + 1 < end_p { str_byte(src, i + 1) } else { 0 }
+    if c == 47 && nx == 47 {
+      while i < end_p && str_byte(src, i) != 10 { i = i + 1 }
+      continue
+    }
+    if c == 47 && nx == 42 {
+      i = i + 2
+      while i + 1 < end_p && (str_byte(src, i) != 42 || str_byte(src, i + 1) != 47) { i = i + 1 }
+      i = i + 2
+      continue
+    }
+    if c == 34 {
+      i = i + 1
+      while i < end_p {
+        let sc = str_byte(src, i)
+        if sc == 92 && i + 1 < end_p { i = i + 2; continue }
+        if sc == 34 { i = i + 1; break }
+        i = i + 1
+      }
+      continue
+    }
+    if c == 39 {
+      i = i + 1
+      while i < end_p {
+        let sc = str_byte(src, i)
+        if sc == 92 && i + 1 < end_p { i = i + 2; continue }
+        if sc == 39 { i = i + 1; break }
+        i = i + 1
+      }
+      continue
+    }
+    if c == 123 { d = d + 1 }
+    else if c == 125 {
+      d = d - 1
+      if d == 0 { return i }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+//@needs heap
+fn cli_mig_find_top_spread(src: Int, start_p: Int, end_p: Int) -> Int {
+  let mut i = start_p
+  let mut bd = 0
+  let mut pd = 0
+  let mut sd = 0
+  while i < end_p {
+    let c = str_byte(src, i)
+    let nx = if i + 1 < end_p { str_byte(src, i + 1) } else { 0 }
+    if c == 47 && nx == 47 {
+      while i < end_p && str_byte(src, i) != 10 { i = i + 1 }
+      continue
+    }
+    if c == 34 {
+      i = i + 1
+      while i < end_p {
+        let sc = str_byte(src, i)
+        if sc == 92 && i + 1 < end_p { i = i + 2; continue }
+        if sc == 34 { i = i + 1; break }
+        i = i + 1
+      }
+      continue
+    }
+    if c == 39 {
+      i = i + 1
+      while i < end_p {
+        let sc = str_byte(src, i)
+        if sc == 92 && i + 1 < end_p { i = i + 2; continue }
+        if sc == 39 { i = i + 1; break }
+        i = i + 1
+      }
+      continue
+    }
+    if c == 123 { bd = bd + 1 }
+    else if c == 125 { if bd > 0 { bd = bd - 1 } }
+    else if c == 40 { pd = pd + 1 }
+    else if c == 41 { if pd > 0 { pd = pd - 1 } }
+    else if c == 91 { sd = sd + 1 }
+    else if c == 93 { if sd > 0 { sd = sd - 1 } }
+    else if bd == 0 && pd == 0 && sd == 0 && c == 46 && nx == 46 {
+      let nx2 = if i + 2 < end_p { str_byte(src, i + 2) } else { 0 }
+      if nx2 != 46 && nx2 != 61 {
+        let mut pb = i
+        while pb > start_p && cli_is_ws(str_byte(src, pb - 1)) != 0 { pb = pb - 1 }
+        if pb == start_p || str_byte(src, pb - 1) == 44 { return i }
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
 //@needs heap
 fn cli_mig_rewrite_word(tok: Int, is_spell: Int, dialect_mode: Int) -> Int {
   if is_spell != 0 && str_eq(tok, "requires") != 0 {
@@ -1522,75 +2149,446 @@ fn cli_mig_rewrite_word(tok: Int, is_spell: Int, dialect_mode: Int) -> Int {
     if str_eq(tok, "fn") != 0 { return "art" }
     if str_eq(tok, "struct") != 0 { return "form" }
     if str_eq(tok, "enum") != 0 { return "aspect" }
+    if str_eq(tok, "const") != 0 { return "rune" }
+    if str_eq(tok, "let") != 0 { return "bind" }
     if str_eq(tok, "import") != 0 { return "access" }
     if str_eq(tok, "kernel") != 0 { return "incantation" }
+    if str_eq(tok, "trait") != 0 { return "sigil" }
   } else if dialect_mode == 2 {
     if str_eq(tok, "system") != 0 { return "program" }
     if str_eq(tok, "domain") != 0 { return "module" }
     if str_eq(tok, "art") != 0 { return "fn" }
     if str_eq(tok, "form") != 0 { return "struct" }
     if str_eq(tok, "aspect") != 0 { return "enum" }
+    if str_eq(tok, "rune") != 0 { return "const" }
+    if str_eq(tok, "bind") != 0 { return "let" }
     if str_eq(tok, "access") != 0 { return "import" }
     if str_eq(tok, "incantation") != 0 { return "kernel" }
+    if str_eq(tok, "sigil") != 0 { return "trait" }
   }
   return 0
 }
 
 //@needs heap
-fn cli_mig_rewrite_src(src: Int, dialect_mode: Int, changes_out: Int) -> Int {
-  let n = str_len(src)
-  let is_spell = if dialect_mode == 1 || cli_mig_has_spell_header(src) != 0 { 1 } else { 0 }
-  let out = buf_new()
-  let mut i = 0
-  let mut changes = 0
-  while i < n {
+fn cli_mig_next_word_eq(src: Int, p: Int, end_p: Int, want: Int) -> Int {
+  let q = cli_mig_skip_hws(src, p, end_p)
+  let mut e = q
+  while e < end_p && cli_is_alnum(str_byte(src, e)) != 0 { e = e + 1 }
+  if e == q { return 0 }
+  let w = str_slice(src, q, e)
+  let ok = str_eq(w, want)
+  str_free(w)
+  return ok
+}
+
+//@needs heap
+fn cli_mig_is_decl_type_prev(prev_w: Int) -> Int {
+  if str_eq(prev_w, "struct") != 0 { return 1 }
+  if str_eq(prev_w, "form") != 0 { return 1 }
+  if str_eq(prev_w, "enum") != 0 { return 1 }
+  if str_eq(prev_w, "aspect") != 0 { return 1 }
+  if str_eq(prev_w, "element") != 0 { return 1 }
+  if str_eq(prev_w, "trait") != 0 { return 1 }
+  if str_eq(prev_w, "sigil") != 0 { return 1 }
+  if str_eq(prev_w, "impl") != 0 { return 1 }
+  if str_eq(prev_w, "attune") != 0 { return 1 }
+  if str_eq(prev_w, "project") != 0 { return 1 }
+  if str_eq(prev_w, "with") != 0 { return 1 }
+  if str_eq(prev_w, "for") != 0 { return 1 }
+  if str_eq(prev_w, "module") != 0 { return 1 }
+  if str_eq(prev_w, "domain") != 0 { return 1 }
+  return 0
+}
+
+//@needs heap
+fn cli_mig_rewrite_range(src: Int, start_p: Int, end_p: Int, is_spell: Int, dialect_mode: Int, out: Int, changes_out: Int) -> Int {
+  let mut i = start_p
+  let mut prev_w = str_from_lit("")
+  while i < end_p {
     let c = str_byte(src, i)
-    if c == 47 && i + 1 < n && str_byte(src, i + 1) == 47 {
-      while i < n && str_byte(src, i) != 10 {
+    if c == 47 && i + 1 < end_p && str_byte(src, i + 1) == 47 {
+      while i < end_p && str_byte(src, i) != 10 {
         buf_push_byte(out, str_byte(src, i))
         i = i + 1
+      }
+    } else if c == 47 && i + 1 < end_p && str_byte(src, i + 1) == 42 {
+      buf_push_byte(out, 47); buf_push_byte(out, 42)
+      i = i + 2
+      while i < end_p {
+        let ch = str_byte(src, i)
+        buf_push_byte(out, ch)
+        i = i + 1
+        if ch == 42 && i < end_p && str_byte(src, i) == 47 {
+          buf_push_byte(out, 47)
+          i = i + 1
+          break
+        }
       }
     } else if c == 34 {
       buf_push_byte(out, 34)
       i = i + 1
-      while i < n {
+      while i < end_p {
         let ch = str_byte(src, i)
         buf_push_byte(out, ch)
         i = i + 1
-        if ch == 92 && i < n {
+        if ch == 92 && i < end_p {
           buf_push_byte(out, str_byte(src, i))
           i = i + 1
         } else if ch == 34 {
           break
         }
       }
+      str_free(prev_w); prev_w = str_from_lit("")
+    } else if c == 39 {
+      buf_push_byte(out, 39)
+      i = i + 1
+      while i < end_p {
+        let ch = str_byte(src, i)
+        buf_push_byte(out, ch)
+        i = i + 1
+        if ch == 92 && i < end_p {
+          buf_push_byte(out, str_byte(src, i))
+          i = i + 1
+        } else if ch == 39 {
+          break
+        }
+      }
+      str_free(prev_w); prev_w = str_from_lit("")
     } else if cli_is_alpha(c) != 0 {
-      let gid = cli_mig_match_grant_id(src, i, n)
+      let gid = cli_mig_match_grant_id(src, i, end_p)
       if gid > 0 {
         buf_push_str(out, cli_mig_grant_repl(gid))
         i = i + cli_mig_grant_len(gid)
-        changes = changes + 1
+        r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+        str_free(prev_w); prev_w = str_from_lit("")
       } else {
-        let prev_is_dot = if i > 0 && str_byte(src, i - 1) == 46 { 1 } else { 0 }
+        let prev_is_dot = if i > start_p && str_byte(src, i - 1) == 46 { 1 } else { 0 }
         let mut e = i
-        while e < n && cli_is_alnum(str_byte(src, e)) != 0 { e = e + 1 }
+        while e < end_p && cli_is_alnum(str_byte(src, e)) != 0 { e = e + 1 }
         let tok = str_slice(src, i, e)
-        let repl = if prev_is_dot != 0 { 0 } else { cli_mig_rewrite_word(tok, is_spell, dialect_mode) }
+
+        // 1. Interpolated strings: f"..." <-> aria"..." (recursive inside {...})
+        if prev_is_dot == 0 && e < end_p && str_byte(src, e) == 34 && (str_eq(tok, "f") != 0 || str_eq(tok, "aria") != 0) {
+          if dialect_mode == 1 && str_eq(tok, "f") != 0 {
+            buf_push_str(out, "aria\"")
+            r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+          } else if dialect_mode == 2 && str_eq(tok, "aria") != 0 {
+            buf_push_str(out, "f\"")
+            r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+          } else {
+            buf_push_str(out, tok)
+            buf_push_byte(out, 34)
+          }
+          let mut j = e + 1
+          while j < end_p {
+            let sc = str_byte(src, j)
+            if sc == 92 && j + 1 < end_p {
+              buf_push_byte(out, sc); buf_push_byte(out, str_byte(src, j + 1))
+              j = j + 2
+            } else if sc == 34 {
+              buf_push_byte(out, 34)
+              j = j + 1
+              break
+            } else if sc == 123 {
+              if j + 1 < end_p && str_byte(src, j + 1) == 123 {
+                buf_push_str(out, "{{"); j = j + 2
+              } else {
+                buf_push_byte(out, 123)
+                let expr_start = j + 1
+                let expr_end = cli_mig_match_brace(src, j, end_p)
+                if expr_end >= 0 {
+                  cli_mig_rewrite_range(src, expr_start, expr_end, is_spell, dialect_mode, out, changes_out)
+                  buf_push_byte(out, 125)
+                  j = expr_end + 1
+                } else {
+                  j = j + 1
+                }
+              }
+            } else if sc == 125 && j + 1 < end_p && str_byte(src, j + 1) == 125 {
+              buf_push_str(out, "}}"); j = j + 2
+            } else {
+              buf_push_byte(out, sc); j = j + 1
+            }
+          }
+          str_free(prev_w); prev_w = str_from_lit("")
+          str_free(tok)
+          i = j
+          continue
+        }
+
+        // 2. Spell projection -> Standard struct update: project Type from base { ... } -> Type { ..., ..base }
+        if prev_is_dot == 0 && dialect_mode == 2 && str_eq(tok, "project") != 0 {
+          let t0 = cli_mig_skip_hws(src, e, end_p)
+          let t1 = cli_mig_read_type_end(src, t0, end_p)
+          let f0 = cli_mig_skip_hws(src, t1, end_p)
+          let mut f1 = f0
+          while f1 < end_p && cli_is_alnum(str_byte(src, f1)) != 0 { f1 = f1 + 1 }
+          let fkw = str_slice(src, f0, f1)
+          let is_from = str_eq(fkw, "from")
+          str_free(fkw)
+          if t1 > t0 && is_from != 0 {
+            let b0 = cli_mig_skip_hws(src, f1, end_p)
+            let mut lbrace = b0
+            let mut pd = 0
+            let mut sd = 0
+            while lbrace < end_p {
+              let bc = str_byte(src, lbrace)
+              if bc == 10 || bc == 59 { lbrace = -1; break }
+              if bc == 40 { pd = pd + 1 }
+              else if bc == 41 { if pd > 0 { pd = pd - 1 } }
+              else if bc == 91 { sd = sd + 1 }
+              else if bc == 93 { if sd > 0 { sd = sd - 1 } }
+              else if bc == 123 && pd == 0 && sd == 0 { break }
+              lbrace = lbrace + 1
+            }
+            if lbrace > b0 && lbrace < end_p {
+              let rbrace = cli_mig_match_brace(src, lbrace, end_p)
+              if rbrace > lbrace {
+                let b_raw = str_slice(src, b0, lbrace)
+                let base_s = cli_trim(b_raw)
+                str_free(b_raw)
+                let f_raw = str_slice(src, lbrace + 1, rbrace)
+                let f_trim = cli_trim(f_raw)
+                str_free(f_raw)
+                buf_push_slice(out, src, t0, t1)
+                buf_push_str(out, " { ")
+                if str_len(f_trim) > 0 {
+                  let fb = buf_new()
+                  cli_mig_rewrite_range(src, lbrace + 1, rbrace, is_spell, dialect_mode, fb, changes_out)
+                  let f_rew_raw = buf_to_str(fb)
+                  buf_free(fb)
+                  let f_rew = cli_trim(f_rew_raw)
+                  str_free(f_rew_raw)
+                  buf_push_str(out, f_rew)
+                  buf_push_str(out, ", ..")
+                  str_free(f_rew)
+                } else {
+                  buf_push_str(out, "..")
+                }
+                let bb = buf_new()
+                cli_mig_rewrite_range(base_s, 0, str_len(base_s), is_spell, dialect_mode, bb, changes_out)
+                let b_rew = buf_to_str(bb)
+                buf_free(bb)
+                buf_push_str(out, b_rew)
+                str_free(b_rew)
+                buf_push_str(out, " }")
+                str_free(f_trim); str_free(base_s)
+                r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+                str_free(prev_w); prev_w = str_from_lit("")
+                str_free(tok)
+                i = rbrace + 1
+                continue
+              }
+            }
+          }
+        }
+
+        // 3. Standard struct update -> Spell projection: Type { f: v, ..base } -> project Type from base { f: v }
+        if prev_is_dot == 0 && dialect_mode == 1 && cli_mig_is_upper(str_byte(tok, 0)) != 0 && cli_mig_is_decl_type_prev(prev_w) == 0 {
+          let after_ws = cli_mig_skip_hws(src, e, end_p)
+          if after_ws < end_p && str_byte(src, after_ws) == 123 {
+            let rbrace = cli_mig_match_brace(src, after_ws, end_p)
+            if rbrace > after_ws {
+              let sp = cli_mig_find_top_spread(src, after_ws + 1, rbrace)
+              if sp >= 0 {
+                let mut f_end = sp
+                while f_end > after_ws + 1 && cli_is_ws(str_byte(src, f_end - 1)) != 0 { f_end = f_end - 1 }
+                if f_end > after_ws + 1 && str_byte(src, f_end - 1) == 44 { f_end = f_end - 1 }
+                let mut b_end = rbrace
+                while b_end > sp + 2 && cli_is_ws(str_byte(src, b_end - 1)) != 0 { b_end = b_end - 1 }
+                if b_end > sp + 2 && str_byte(src, b_end - 1) == 44 { b_end = b_end - 1 }
+                let b_raw = str_slice(src, sp + 2, b_end)
+                let base_s = cli_trim(b_raw)
+                str_free(b_raw)
+                let f_raw = str_slice(src, after_ws + 1, f_end)
+                let f_trim = cli_trim(f_raw)
+                str_free(f_raw)
+                buf_push_str(out, "project ")
+                buf_push_str(out, tok)
+                buf_push_str(out, " from ")
+                let bb = buf_new()
+                cli_mig_rewrite_range(base_s, 0, str_len(base_s), is_spell, dialect_mode, bb, changes_out)
+                let b_rew = buf_to_str(bb)
+                buf_free(bb)
+                buf_push_str(out, b_rew)
+                str_free(b_rew)
+                if str_len(f_trim) > 0 {
+                  buf_push_str(out, " { ")
+                  let fb = buf_new()
+                  cli_mig_rewrite_range(src, after_ws + 1, f_end, is_spell, dialect_mode, fb, changes_out)
+                  let f_rew_raw = buf_to_str(fb)
+                  buf_free(fb)
+                  let f_rew = cli_trim(f_rew_raw)
+                  str_free(f_rew_raw)
+                  buf_push_str(out, f_rew)
+                  buf_push_str(out, " }")
+                  str_free(f_rew)
+                } else {
+                  buf_push_str(out, " {}")
+                }
+                str_free(f_trim); str_free(base_s)
+                r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+                str_free(prev_w); prev_w = str_from_lit("")
+                str_free(tok)
+                i = rbrace + 1
+                continue
+              }
+            }
+          }
+        }
+
+        // 4. impl Trait for Type <-> attune Type with Trait; impl Type <-> attune Type
+        if prev_is_dot == 0 && dialect_mode == 1 && str_eq(tok, "impl") != 0 {
+          let t0 = cli_mig_skip_hws(src, e, end_p)
+          let t1 = cli_mig_read_type_end(src, t0, end_p)
+          if t1 > t0 {
+            let k0 = cli_mig_skip_hws(src, t1, end_p)
+            let mut k1 = k0
+            while k1 < end_p && cli_is_alnum(str_byte(src, k1)) != 0 { k1 = k1 + 1 }
+            let kw = str_slice(src, k0, k1)
+            if str_eq(kw, "for") != 0 {
+              let u0 = cli_mig_skip_hws(src, k1, end_p)
+              let u1 = cli_mig_read_type_end(src, u0, end_p)
+              if u1 > u0 {
+                buf_push_str(out, "attune ")
+                buf_push_slice(out, src, u0, u1)
+                buf_push_str(out, " with ")
+                buf_push_slice(out, src, t0, t1)
+                r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+                str_free(prev_w); prev_w = str_from_lit("with")
+                str_free(kw); str_free(tok)
+                i = u1
+                continue
+              }
+            } else if k0 < end_p && str_byte(src, k0) == 123 {
+              buf_push_str(out, "attune ")
+              buf_push_slice(out, src, t0, t1)
+              r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+              str_free(prev_w); prev_w = str_from_lit("attune")
+              str_free(kw); str_free(tok)
+              i = t1
+              continue
+            }
+            str_free(kw)
+          }
+        }
+        if prev_is_dot == 0 && dialect_mode == 2 && str_eq(tok, "attune") != 0 {
+          let u0 = cli_mig_skip_hws(src, e, end_p)
+          let u1 = cli_mig_read_type_end(src, u0, end_p)
+          if u1 > u0 {
+            let k0 = cli_mig_skip_hws(src, u1, end_p)
+            let mut k1 = k0
+            while k1 < end_p && cli_is_alnum(str_byte(src, k1)) != 0 { k1 = k1 + 1 }
+            let kw = str_slice(src, k0, k1)
+            if str_eq(kw, "with") != 0 {
+              let t0 = cli_mig_skip_hws(src, k1, end_p)
+              let t1 = cli_mig_read_type_end(src, t0, end_p)
+              if t1 > t0 {
+                buf_push_str(out, "impl ")
+                buf_push_slice(out, src, t0, t1)
+                buf_push_str(out, " for ")
+                buf_push_slice(out, src, u0, u1)
+                r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+                str_free(prev_w); prev_w = str_from_lit("for")
+                str_free(kw); str_free(tok)
+                i = t1
+                continue
+              }
+            } else if k0 < end_p && str_byte(src, k0) == 123 {
+              buf_push_str(out, "impl ")
+              buf_push_slice(out, src, u0, u1)
+              r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+              str_free(prev_w); prev_w = str_from_lit("impl")
+              str_free(kw); str_free(tok)
+              i = u1
+              continue
+            }
+            str_free(kw)
+          }
+        }
+
+        // 5. Contextual pairs: for<->trace, as<->into, sealed<->seal
+        let mut repl = 0
+        if prev_is_dot == 0 {
+          if dialect_mode == 1 && str_eq(tok, "for") != 0 {
+            let v0 = cli_mig_skip_hws(src, e, end_p)
+            let mut v1 = v0
+            while v1 < end_p && cli_is_alnum(str_byte(src, v1)) != 0 { v1 = v1 + 1 }
+            if v1 > v0 && cli_mig_next_word_eq(src, v1, end_p, "in") != 0 { repl = "trace" }
+          } else if dialect_mode == 2 && str_eq(tok, "trace") != 0 {
+            let v0 = cli_mig_skip_hws(src, e, end_p)
+            let mut v1 = v0
+            while v1 < end_p && cli_is_alnum(str_byte(src, v1)) != 0 { v1 = v1 + 1 }
+            if v1 > v0 && cli_mig_next_word_eq(src, v1, end_p, "in") != 0 { repl = "for" }
+          } else if dialect_mode == 1 && str_eq(tok, "as") != 0 {
+            let t0 = cli_mig_skip_hws(src, e, end_p)
+            let mut t1 = t0
+            while t1 < end_p && cli_is_alnum(str_byte(src, t1)) != 0 { t1 = t1 + 1 }
+            if t1 > t0 {
+              let tw = str_slice(src, t0, t1)
+              if cli_mig_is_scalar_type_word(tw) != 0 { repl = "into" }
+              str_free(tw)
+            }
+          } else if dialect_mode == 2 && str_eq(tok, "into") != 0 {
+            let t0 = cli_mig_skip_hws(src, e, end_p)
+            let mut t1 = t0
+            while t1 < end_p && cli_is_alnum(str_byte(src, t1)) != 0 { t1 = t1 + 1 }
+            if t1 > t0 {
+              let tw = str_slice(src, t0, t1)
+              if cli_mig_is_scalar_type_word(tw) != 0 { repl = "as" }
+              str_free(tw)
+            }
+          } else if dialect_mode == 1 && str_eq(tok, "sealed") != 0 {
+            let t0 = cli_mig_skip_hws(src, e, end_p)
+            let mut t1 = t0
+            while t1 < end_p && cli_is_alnum(str_byte(src, t1)) != 0 { t1 = t1 + 1 }
+            if t1 > t0 {
+              let tw = str_slice(src, t0, t1)
+              if cli_mig_is_seal_target_word(tw) != 0 { repl = "seal" }
+              str_free(tw)
+            }
+          } else if dialect_mode == 2 && str_eq(tok, "seal") != 0 {
+            let t0 = cli_mig_skip_hws(src, e, end_p)
+            let mut t1 = t0
+            while t1 < end_p && cli_is_alnum(str_byte(src, t1)) != 0 { t1 = t1 + 1 }
+            if t1 > t0 {
+              let tw = str_slice(src, t0, t1)
+              if cli_mig_is_seal_target_word(tw) != 0 { repl = "sealed" }
+              str_free(tw)
+            }
+          } else {
+            repl = cli_mig_rewrite_word(tok, is_spell, dialect_mode)
+          }
+        }
         if repl != 0 {
           buf_push_str(out, repl)
-          changes = changes + 1
+          r4_set32(changes_out, 0, r4_get32(changes_out, 0) + 1)
+          str_free(prev_w); prev_w = str_from_lit(repl)
         } else {
           buf_push_str(out, tok)
+          str_free(prev_w); prev_w = str_from_lit(tok)
         }
         str_free(tok)
         i = e
       }
     } else {
       buf_push_byte(out, c)
+      if cli_is_ws(c) == 0 {
+        str_free(prev_w); prev_w = str_from_lit("")
+      }
       i = i + 1
     }
   }
-  r4_set32(changes_out, 0, changes)
+  str_free(prev_w)
+  return 0
+}
+
+//@needs heap
+fn cli_mig_rewrite_src(src: Int, dialect_mode: Int, changes_out: Int) -> Int {
+  let is_spell = if dialect_mode == 1 || cli_mig_has_spell_header(src) != 0 { 1 } else { 0 }
+  let out = buf_new()
+  r4_set32(changes_out, 0, 0)
+  cli_mig_rewrite_range(src, 0, str_len(src), is_spell, dialect_mode, out, changes_out)
   let res = buf_to_str(out)
   buf_free(out)
   return res

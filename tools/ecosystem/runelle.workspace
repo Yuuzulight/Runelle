@@ -1,0 +1,9 @@
+# Runelle 1.2 Native Ecosystem Workspace
+# Builds all 6 sibling ecosystem apps via zero-shell:
+#   runelle-pkg build --workspace tools/ecosystem
+member = ../../../Elysia/runelle
+member = ../../../Arcana/runelle
+member = ../../../Sylphira/runelle
+member = ../../../Aether/runelle
+member = ../../../Folio/runelle
+member = ../../../Mana/runelle

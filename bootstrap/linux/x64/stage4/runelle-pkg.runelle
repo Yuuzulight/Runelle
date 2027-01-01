@@ -1167,16 +1167,22 @@ fn pkg_find_stdlib(exe_dir: Int, prefix_dir: Int, proj_dir: Int, mod_name: Int) 
 
 fn pkg_rt_base_name(rt: Int) -> Int {
   if str_eq(rt, "base") != 0 || str_eq(rt, "runtime-stage4") != 0 { return str_from_lit("runtime-stage4") }
+  if str_eq(rt, "portable") != 0 || str_eq(rt, "runtime-stage4-portable") != 0 { return str_from_lit("runtime-stage4-portable") }
   if str_eq(rt, "sys64") != 0 || str_eq(rt, "runtime-stage4-sys64") != 0 { return str_from_lit("runtime-stage4-sys64") }
   if str_eq(rt, "scalar") != 0 || str_eq(rt, "runtime-stage4-scalar") != 0 { return str_from_lit("runtime-stage4-scalar") }
-  if str_eq(rt, "synergy") != 0 || str_eq(rt, "runtime-stage4-synergy") != 0 { return str_from_lit("runtime-stage4-synergy") }
+  if str_eq(rt, "synergy") != 0 || str_eq(rt, "runtime-stage4-synergy") != 0 || str_eq(rt, "synergy-shm") != 0 { return str_from_lit("runtime-stage4-synergy") }
   if str_eq(rt, "ecosys") != 0 || str_eq(rt, "runtime-stage4-ecosys") != 0 { return str_from_lit("runtime-stage4-ecosys") }
   if str_eq(rt, "cli") != 0 || str_eq(rt, "runtime-stage4-cli") != 0 { return str_from_lit("runtime-stage4-cli") }
-  if str_eq(rt, "agent") != 0 || str_eq(rt, "runtime-stage4-agent-portable") != 0 { return str_from_lit("runtime-stage4-agent-portable") }
+  if str_eq(rt, "agent") != 0 || str_eq(rt, "agent-portable") != 0 || str_eq(rt, "runtime-stage4-agent-portable") != 0 { return str_from_lit("runtime-stage4-agent-portable") }
+  if str_eq(rt, "durable") != 0 || str_eq(rt, "runtime-stage4-durable") != 0 { return str_from_lit("runtime-stage4-durable") }
+  if str_eq(rt, "eventloop") != 0 || str_eq(rt, "runtime-stage4-eventloop") != 0 { return str_from_lit("runtime-stage4-eventloop") }
+  if str_eq(rt, "sandbox") != 0 || str_eq(rt, "runtime-stage4-sandbox") != 0 { return str_from_lit("runtime-stage4-sandbox") }
+  if str_eq(rt, "gui") != 0 || str_eq(rt, "runtime-stage4-gui") != 0 { return str_from_lit("runtime-stage4-gui") }
+  if str_eq(rt, "cuda") != 0 || str_eq(rt, "runtime-stage4-cuda") != 0 { return str_from_lit("runtime-stage4-cuda") }
   return 0
 }
 
-fn pkg_find_runtime(exe_dir: Int, prefix_dir: Int, proj_dir: Int, rt_spec: Int) -> Int {
+fn pkg_find_runtime_impl(exe_dir: Int, prefix_dir: Int, proj_dir: Int, rt_spec: Int, force_c: Int) -> Int {
   let base = pkg_rt_base_name(rt_spec)
   if base > 0 {
     let bo = buf_new()
@@ -1191,9 +1197,11 @@ fn pkg_find_runtime(exe_dir: Int, prefix_dir: Int, proj_dir: Int, rt_spec: Int) 
     let c_name = buf_to_str(bc)
     buf_free(bc)
 
-    // Prefer precompiled .o in exe_dir, then .c in prefix/runtime or repo stage4 dir
-    let o1 = pkg_try_candidate(path_join(exe_dir, obj_name))
-    if o1 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return o1 }
+    // Prefer precompiled .o in exe_dir unless force_c is set (e.g. synergy-shm requires -DR4_SYNERGY_SHM_ONLY).
+    if force_c == 0 {
+      let o1 = pkg_try_candidate(path_join(exe_dir, obj_name))
+      if o1 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return o1 }
+    }
     let c1 = pkg_try_candidate(path_join(path_join(prefix_dir, "runtime"), c_name))
     if c1 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return c1 }
     let c2 = pkg_try_candidate(path_join(exe_dir, c_name))
@@ -1202,8 +1210,10 @@ fn pkg_find_runtime(exe_dir: Int, prefix_dir: Int, proj_dir: Int, rt_spec: Int) 
     if c3 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return c3 }
     let c4 = pkg_try_candidate(path_join("bootstrap/linux/x64/stage4", c_name))
     if c4 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return c4 }
-    let o2 = pkg_try_candidate(path_join(path_join(prefix_dir, "runtime"), obj_name))
-    if o2 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return o2 }
+    if force_c == 0 {
+      let o2 = pkg_try_candidate(path_join(path_join(prefix_dir, "runtime"), obj_name))
+      if o2 > 0 { str_free(obj_name) str_free(c_name) str_free(base) return o2 }
+    }
 
     str_free(obj_name)
     str_free(c_name)
@@ -1213,6 +1223,10 @@ fn pkg_find_runtime(exe_dir: Int, prefix_dir: Int, proj_dir: Int, rt_spec: Int) 
   let direct = pkg_join_abs_or_rel(proj_dir, rt_spec)
   pkg_require_readable(direct, "runtime")
   return direct
+}
+
+fn pkg_find_runtime(exe_dir: Int, prefix_dir: Int, proj_dir: Int, rt_spec: Int) -> Int {
+  return pkg_find_runtime_impl(exe_dir, prefix_dir, proj_dir, rt_spec, 0)
 }
 
 fn pkg_run_or_fail(argv_b: Int, stdin_p: Int, stdout_p: Int, label: Int) -> Int {
@@ -1237,7 +1251,7 @@ fn pkg_unlink_all(paths_v: Int) -> Int {
   return vec_free(paths_v)
 }
 
-fn pkg_compile_c_obj(cc_bin: Int, c_path: Int, obj_path: Int, cflags_v: Int, need_pthread: Int) -> Int {
+fn pkg_compile_c_obj(cc_bin: Int, norm_dir: Int, c_path: Int, obj_path: Int, cflags_v: Int, need_pthread: Int, extra_def: Int) -> Int {
   let ab = buf_new()
   pkg_argv_push(ab, cc_bin)
   pkg_argv_push(ab, "-std=c11")
@@ -1245,10 +1259,28 @@ fn pkg_compile_c_obj(cc_bin: Int, c_path: Int, obj_path: Int, cflags_v: Int, nee
   if need_pthread != 0 {
     pkg_argv_push(ab, "-pthread")
   }
+  if extra_def > 0 {
+    pkg_argv_push(ab, extra_def)
+  }
   let cf_n = vec_len(cflags_v)
   let mut i = 0
   while i < cf_n {
-    pkg_argv_push(ab, vec_get(cflags_v, i))
+    let cf = vec_get(cflags_v, i)
+    if str_len(cf) > 2 && str_byte(cf, 0) == 45 && str_byte(cf, 1) == 73 && str_byte(cf, 2) != 47 {
+      let inc_rel = str_slice(cf, 2, str_len(cf))
+      let inc_abs = path_join(norm_dir, inc_rel)
+      let ib = buf_new()
+      buf_push_str(ib, "-I")
+      buf_push_str(ib, inc_abs)
+      let iflag = buf_to_str(ib)
+      buf_free(ib)
+      pkg_argv_push(ab, iflag)
+      str_free(iflag)
+      str_free(inc_abs)
+      str_free(inc_rel)
+    } else {
+      pkg_argv_push(ab, cf)
+    }
     i = i + 1
   }
   pkg_argv_push(ab, "-c")
@@ -1405,9 +1437,13 @@ fn pkg_build_one(dir_arg: Int) -> Int {
 
   i = 0
   let mut need_sys64 = 0
+  let mut use_portable = 0
   let mut need_scalar = if r4_get32(m, 10) != 0 { 1 } else { 0 }
   while i < vec_len(rts_v) {
     let rts = vec_get(rts_v, i)
+    if str_eq(rts, "portable") != 0 || str_eq(rts, "runtime-stage4-portable") != 0 {
+      use_portable = 1
+    }
     if str_eq(rts, "ecosys") != 0 || str_eq(rts, "runtime-stage4-ecosys") != 0 {
       need_pthread = 1
     }
@@ -1423,12 +1459,13 @@ fn pkg_build_one(dir_arg: Int) -> Int {
     vec_push(rts_v, str_from_lit("scalar"))
   }
 
-  // Always link base runtime first
-  let base_rt = pkg_find_runtime(exe_dir, prefix_dir, norm_dir, "runtime-stage4")
+  // Always link base runtime first (portable replaces runtime-stage4 to prevent duplicate r4_* symbols)
+  let base_spec = if use_portable != 0 { "runtime-stage4-portable" } else { "runtime-stage4" }
+  let base_rt = pkg_find_runtime(exe_dir, prefix_dir, norm_dir, base_spec)
   smap_put(seen_rt, base_rt, 1)
   if pkg_ends_with(base_rt, ".c") != 0 {
     let bo_path = path_join(out_dir, ".r4pkg_rt_base.o")
-    if pkg_compile_c_obj(cc_bin, base_rt, bo_path, cflags_v, 0) != 0 {
+    if pkg_compile_c_obj(cc_bin, norm_dir, base_rt, bo_path, cflags_v, 0, 0) != 0 {
       str_free(bo_path)
       pkg_unlink_all(tmp_files)
       pkg_free_str_vec(link_objs)
@@ -1445,7 +1482,8 @@ fn pkg_build_one(dir_arg: Int) -> Int {
   let r_cnt = vec_len(rts_v)
   while i < r_cnt {
     let rt_spec = vec_get(rts_v, i)
-    let rf = pkg_find_runtime(exe_dir, prefix_dir, norm_dir, rt_spec)
+    let is_shm_only = if str_eq(rt_spec, "synergy-shm") != 0 { 1 } else { 0 }
+    let rf = pkg_find_runtime_impl(exe_dir, prefix_dir, norm_dir, rt_spec, is_shm_only)
     if smap_has(seen_rt, rf) == 0 {
       smap_put(seen_rt, rf, 1)
       if pkg_ends_with(rf, ".c") != 0 {
@@ -1458,7 +1496,8 @@ fn pkg_build_one(dir_arg: Int) -> Int {
         let ro_path = path_join(out_dir, oname)
         str_free(oname)
         let use_pt = if str_eq(rt_spec, "ecosys") != 0 || str_eq(rt_spec, "runtime-stage4-ecosys") != 0 { 1 } else { 0 }
-        if pkg_compile_c_obj(cc_bin, rf, ro_path, cflags_v, use_pt) != 0 {
+        let extra_def = if is_shm_only != 0 { "-DR4_SYNERGY_SHM_ONLY" } else { 0 }
+        if pkg_compile_c_obj(cc_bin, norm_dir, rf, ro_path, cflags_v, use_pt, extra_def) != 0 {
           str_free(ro_path)
           pkg_unlink_all(tmp_files)
           pkg_free_str_vec(link_objs)
@@ -1490,7 +1529,7 @@ fn pkg_build_one(dir_arg: Int) -> Int {
     buf_free(nb)
     let co_path = path_join(out_dir, oname)
     str_free(oname)
-    if pkg_compile_c_obj(cc_bin, cf, co_path, cflags_v, need_pthread) != 0 {
+    if pkg_compile_c_obj(cc_bin, norm_dir, cf, co_path, cflags_v, need_pthread, 0) != 0 {
       str_free(cf)
       str_free(co_path)
       pkg_unlink_all(tmp_files)
