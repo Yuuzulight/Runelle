@@ -7,6 +7,48 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+// Decode the fixed ARM64 fixture's instructions independently of the
+// compiler. The Apple frame format packs complete pairs below FP.
+function checkCompactFrames(obj, count) {
+  const u = p => obj.readUInt32LE(p);
+  const text = u(104 + 48);
+  const section = 104 + (u(96) - 1) * 80;
+  assert.equal(obj.toString('ascii', section, section + 20), '__compact_unwind__LD');
+  assert.equal(Number(obj.readBigUInt64LE(section + 40)), 32 * count);
+  const base = u(section + 48), reloc = u(section + 56);
+  assert.equal(base % 8, 0);
+  assert.equal(u(section + 60), count);
+  const frames = [];
+  for (let i = 0; i < count; i++) {
+    const p = base + 32 * i, r = reloc + 8 * (count - i - 1);
+    assert.equal(u(r), 32 * i);
+    assert.equal(u(r + 4), 0x06000001);
+    assert.ok(obj.subarray(p + 16, p + 32).equals(Buffer.alloc(16)));
+    const start = Number(obj.readBigUInt64LE(p)), end = start + u(p + 8);
+    if (i) assert.equal(start, frames[i - 1].end);
+    const words = [];
+    for (let pc = start; pc < end; pc += 4) words.push(u(text + pc));
+    assert.deepEqual(words.slice(0, 2), [0xa9bf7bfd, 0x910003fd]);
+    const restore = [];
+    for (let k = 0; k < 10; k++) {
+      const store = 0xf80003a0 + ((512 - 8 * (k + 1)) << 12) + 19 + k;
+      if (words[3 + k] !== store) break;
+      restore.push(store + 0x400000);
+    }
+    assert.equal(restore.length % 2, 0);
+    const encoding = 0x04000000 + (1 << (restore.length / 2)) - 1;
+    assert.equal(u(p + 12), encoding);
+    restore.push(0x910003bf, 0xa8c17bfd, 0xd65f03c0);
+    assert.equal(words.at(-1), 0xd65f03c0);
+    words.forEach((w, j) => {
+      if (w === 0xd65f03c0) assert.deepEqual(words.slice(j + 1 - restore.length, j + 1), restore);
+    });
+    frames.push({start, end, encoding});
+  }
+  assert.equal(frames.at(-1).end, Number(obj.readBigUInt64LE(104 + 40)));
+  return frames;
+}
+
 const REPO_ROOT = path.resolve(__dirname, '..');
 const STAGE4_DIR = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage4');
 const STAGE6_DIR = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage6');
@@ -189,6 +231,7 @@ test('Stage-6 native CLI (runelle2) & .rmi content-hash incremental DAG build gr
           assert.ok(bytes.equals(build(copy)), target);
           assert.ok(!bytes.includes(tmp) && !bytes.includes('private-folder'));
           assert.ok(bytes.includes('divide.runelle'));
+          if (target === 'arm64-macho') checkCompactFrames(bytes, 3);
           if (target.endsWith('-elf')) {
             const lines = execFileSync('readelf', ['--debug-dump=decodedline', obj], { encoding: 'utf8', env: CLEAN_ENV });
             for (const n of [3, 6, 9]) assert.match(lines, new RegExp('divide\\.runelle\\s+' + n + '\\s+0x'));
@@ -402,7 +445,31 @@ fn main() -> i64 {
               continue;
             }
             tool('llvm-dwarfdump', '--verify', file);
-            if (!target.endsWith('-elf')) continue;
+            if (target === 'arm64-macho') {
+              const frames = checkCompactFrames(bytes, 4);
+              assert.match(tool('llvm-dwarfdump', '--debug-info', file), /DW_AT_comp_dir\s+\("\."\)/);
+              tool('ld64.lld', '-arch', 'arm64', '-platform_version', 'macos', '11', '11', '-oso_prefix', tmp + '/',
+                '-dylib', '-undefined', 'dynamic_lookup', '-o', 'loop.dylib', file);
+              const unwind = tool('llvm-objdump', '--unwind-info', 'loop.dylib');
+              const entries = Array.from(unwind.matchAll(/function offset=0x([\da-f]+), encoding\[\d+\]=0x([\da-f]+)/gi),
+                m => ({pc: parseInt(m[1], 16), encoding: parseInt(m[2], 16)}));
+              const origin = parseInt(tool('llvm-nm', 'loop.dylib').match(/([\da-f]+) T _runelle_stage6_entry/i)[1], 16);
+              for (const frame of frames) {
+                // Adjacent identical unwind rows may be coalesced by ld64.
+                for (const pc of [frame.start, frame.end - 4]) {
+                  assert.equal(entries.findLast(e => e.pc <= origin + pc)?.encoding, frame.encoding);
+                }
+              }
+              tool('dsymutil', 'loop.dylib', '-o', 'loop.dSYM');
+              tool('llvm-dwarfdump', '--verify', 'loop.dSYM');
+              assert.match(tool('llvm-dwarfdump', '--debug-info', 'loop.dSYM'),
+                /"state\$box\$q\$b"\)\s+DW_AT_type[^\n]+\s+DW_AT_location/);
+              const pressure = path.join(__dirname, 'fixtures', 'stage6-debug-pressure.runelle');
+              const build = runCli(['build', pressure, '-g', ...mode, '--target', target, '-o', path.join(tmp, 'pressure.o')]);
+              assert.equal(build.status, 0, build.stderr);
+              assert.equal(checkCompactFrames(fs.readFileSync(path.join(tmp, 'pressure.o')), 3)[1].encoding, 0x0400001f);
+              continue;
+            }
             const arm = target === 'arm64-elf';
             const dump = tool('llvm-dwarfdump', '--debug-frame', file);
             const fdes = Array.from(dump.matchAll(/ FDE .* pc=([\da-f]+)\.+([\da-f]+)/g), m =>
