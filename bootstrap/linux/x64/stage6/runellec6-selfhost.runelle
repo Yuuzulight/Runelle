@@ -349,7 +349,7 @@ const VR_COPY_BASE: i64 = 1227344       // 8192 (-1 or source vreg)
 const VR_USED_BASE: i64 = 1235536       // 8192
 const VR_ORDER_BASE: i64 = 1243728      // 8192
 const VR_KEEP_BASE: i64 = 1251920       // 8192 (CSE/DCE live mark)
-const LOC_BASE: i64 = 1265000           // 2048 * 8 (sym, ty, is_mut, vr, is_struct_hdr, field_loc_base, nfields, depth)
+const LOC_BASE: i64 = 1265000           // 2048 * 8 (sym, ty, is_mut, vr, is_struct_hdr, field_loc_base, nfields, scoped_owner)
 const LBL_OFF_BASE: i64 = 1285000       // 4096 text offsets
 const LBL_IDX_BASE: i64 = 1289096       // 4096 IR indices
 const LPATCH_BASE: i64 = 1293192        // 8192 * 2 (text_off, lbl_id)
@@ -2044,14 +2044,65 @@ fn end_scope(mark: i64) -> i64 {
 fn emit_unwind_all() -> i64 { return emit_cleanup(0) }
 
 // Contextual only. Existing defer(x), defer = ... and defer.field remain legal.
-fn starts_defer() -> i64 {
+fn cleanup_kind() -> i64 {
   if get(G_TOK) != TK_IDENT { return 0 }
-  if sym_eq_5(get(G_TOK_VAL), 100, 101, 102, 101, 114) == 0 { return 0 }
+  let sym = get(G_TOK_VAL)
+  let kind = if sym_eq_5(sym, 100, 101, 102, 101, 114) != 0 { 1 } else if sym_eq_5(sym, 117, 115, 105, 110, 103) != 0 { 2 } else { 0 }
+  if kind == 0 { return 0 }
   let p = get(G_POS)
   skip_ws_comments()
   let c = src_at(get(G_POS))
   put(G_POS, p)
-  return is_alpha(c)
+  if is_alpha(c) != 0 { return kind }
+  return 0
+}
+
+// Scoped ownership is introduced only by fresh allocations/literals.
+// Both signature tables must agree before calling a runtime primitive.
+fn owner_runtime(fid: i64, param: i64, result: i64) -> i64 {
+  let fb = FN_BASE + fid * 16
+  chk(get(fb + 1) == 0 && get(fb + 2) != 0 && get(fb + 4) == 0)
+  chk(get(fb + 5) == result && get(fb + 7) == 1 && get(fb + 9) == 1)
+  chk(get(FN_FPARAM_BASE + get(fb + 6)) == param)
+  chk(get(FN_SPARAM_BASE + get(fb + 8)) == param)
+  return fid
+}
+
+fn parse_using() -> i64 {
+  next_tok()
+  let name = expect_ident()
+  chk(loc_find(name) < 0)
+  expect_ch(61)
+  let drop = owner_runtime(get(G_R6_FREE_FID), TY_HANDLE, TY_I64)
+  put(F_HAS_DEFER, 1)
+  put(F_GUARD_ARITH, 1)
+  if get(G_TOK) == TK_STR {
+    let literal = get(G_STR_RO_FID)
+    chk(get(FN_BASE + literal * 16 + 1) == 0)
+    parse_primary()
+  } else {
+    let alloc = owner_runtime(get(G_R6_ALLOC_FID), TY_U64, TY_HANDLE)
+    let callee = expect_ident()
+    chk(find_fn(callee) == alloc && loc_find(callee) < 0)
+    expect_ch(40)
+    parse_expr()
+    chk(get(E_TY) == TY_U64)
+    expect_ch(41)
+    mark_ext_used(alloc)
+    ir_emit(IR_CALL_ARG, TY_U64, -1, get(E_VR0), 0, 0)
+    emit_call_finish(0, alloc, 1, TY_HANDLE, -1)
+  }
+  chk(get(E_TY) == TY_HANDLE)
+  let h = get(E_VR0)
+  let saved = get(F_LOC_CNT)
+  let id = loc_add_scalar(name, TY_HANDLE, 0, h)
+  put(LOC_BASE + id * 8 + 7, 1)
+  let mark = get(F_CLEAN_SP)
+  push_cleanup(drop, h, TY_HANDLE)
+  parse_block()
+  end_scope(mark)
+  put(F_LOC_CNT, saved)
+  return 0
 }
 
 fn parse_defer() -> i64 {
@@ -2853,6 +2904,7 @@ fn emit_struct_sret_reload(sid: i64, ret_ptr_vr: i64) -> i64 {
 }
 
 fn emit_call_finish(is_ind: i64, target_id: i64, acnt: i64, rty: i64, sptr_vr: i64) -> i64 {
+  if acnt > get(F_MAX_CALL_ARGS) { put(F_MAX_CALL_ARGS, acnt) }
   let cop = if is_ind != 0 { IR_CALL_IND } else { IR_CALL }
   put(F_HAS_CALL, 1)
   if ty_is_struct(rty) != 0 {
@@ -3521,7 +3573,7 @@ fn parse_closure_literal() -> i64 {
           if dup == 0 {
             chk(ncaps < 6)
             let lb = LOC_BASE + lid * 8
-            chk(get(lb + 4) == 0 && ty_is_vec(get(lb + 1)) == 0)
+            chk(get(lb + 4) == 0 && get(lb + 7) == 0 && ty_is_vec(get(lb + 1)) == 0)
             put(cb + 4 + ncaps, isym)
             put(cb + 10 + ncaps, get(LOC_BASE + lid * 8 + 1))
             ncaps = ncaps + 1
@@ -3898,7 +3950,7 @@ fn parse_expr_block() -> i64 {
   let mut has_val = 0
   while get(G_TOK) != 125 {
     chk(get(G_TOK) != TK_EOF)
-    if starts_defer() != 0 || is_kw(KW_LET) != 0 || is_kw(KW_WHILE) != 0 || is_kw(KW_FOR) != 0 || is_kw(KW_GEIS) != 0 || is_kw(KW_RETURN) != 0 || is_kw(KW_BREAK) != 0 || is_kw(KW_CONTINUE) != 0 || is_kw(KW_PROVIDE) != 0 || is_kw(KW_TETHER) != 0 {
+    if cleanup_kind() != 0 || is_kw(KW_LET) != 0 || is_kw(KW_WHILE) != 0 || is_kw(KW_FOR) != 0 || is_kw(KW_GEIS) != 0 || is_kw(KW_RETURN) != 0 || is_kw(KW_BREAK) != 0 || is_kw(KW_CONTINUE) != 0 || is_kw(KW_PROVIDE) != 0 || is_kw(KW_TETHER) != 0 {
       parse_stmt()
       has_val = 0
     } else {
@@ -4226,6 +4278,19 @@ fn parse_primary() -> i64 {
       ir_emit(IR_FN_ADDR, fty, d, rfid, 0, 0)
       put(E_TY, fty) put(E_VR0, d) put(E_LOC, -1)
       return 0
+    }
+    // Lower only a checked projection. No owned Handle can reach an
+    // expression result, a cast, a free call, a tether or a return.
+    if get(LOC_BASE + lid * 8 + 7) != 0 {
+      let h = get(LOC_BASE + lid * 8 + 3)
+      if get(G_TOK) == 91 { return parse_byte_index(h, 0) }
+      expect_ch(46)
+      chk(sym_eq_3(expect_ident(), 108, 101, 110) != 0)
+      expect_ch(40) expect_ch(41)
+      let fid = owner_runtime(get(G_R6_LEN_FID), TY_HANDLE, TY_U64)
+      mark_ext_used(fid)
+      ir_emit(IR_CALL_ARG, TY_HANDLE, -1, h, 0, 0)
+      return emit_call_finish(0, fid, 1, TY_U64, -1)
     }
     let lb = LOC_BASE + lid * 8
     let lty = get(lb + 1)
@@ -4629,7 +4694,9 @@ fn parse_compound(ty: i64, dst: i64) -> i64 {
 }
 
 fn parse_stmt() -> i64 {
-  if starts_defer() != 0 { return parse_defer() }
+  let cleanup = cleanup_kind()
+  if cleanup == 1 { return parse_defer() }
+  if cleanup == 2 { return parse_using() }
   if is_kw(KW_LET) != 0 {
     next_tok()
     let mut is_mut = 0

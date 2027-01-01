@@ -1,5 +1,37 @@
 # Stage 6 scoped cleanup and interpolation
 
+## A single scoped buffer owner
+
+[owned.runelle](../examples/stage6/ergonomics/owned.runelle) uses an
+ordinary string literal or a fresh allocation with a `u64` length.
+
+```runelle
+using bytes = "AB" {
+  using copy = r6_alloc(bytes.len()) {
+    for i in 0u64..copy.len() { copy[i] = bytes[i] }
+    return copy[1]
+  }
+}
+```
+
+Declare the runtime functions you use with their exact source signatures.
+The drop always requires `extern fn r6_free(h:Handle)->i64`. Allocation
+and length require `extern fn r6_alloc(n:u64)->Handle` and
+`extern fn r6_len(h:Handle)->u64` respectively. Use a fresh local name.
+`using` is contextual, so calls to a function named `using` still work.
+
+The owner exposes only checked byte projections, byte stores and
+`.len()`. It cannot be passed, copied into a record, captured, rebound,
+cast, explicitly freed, tethered or returned. A byte or length can be
+copied out. This rule applies to the scoped binding only. Ordinary
+Handle locals retain the previous explicit lifetime and alias rules.
+
+Register one release after acquiring each buffer. Inner defers run
+before that buffer drops and earlier defers run afterwards. A failed
+`?` during allocation size evaluation releases only previous owners.
+Loop exits dispose of owners inside the iteration and keep surrounding
+owners live. Fatal process termination never runs these cleanups.
+
 ## Cleanup on a lexical exit
 
 [scoped-cleanup.runelle](../examples/stage6/ergonomics/scoped-cleanup.runelle)
