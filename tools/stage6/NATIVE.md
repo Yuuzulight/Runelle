@@ -155,3 +155,15 @@ Keep the printed kit manifest digest and tool archive digest together.
 The archive is a local test candidate. It has no signature or publication
 step. This check exercises native commands with Node absent from PATH.
 It does not certify removal of Node from the entire host.
+
+On Debian x64 with a local Docker daemon and GCC, test the resulting
+archive in a minimal image containing neither Python nor Node. Supply
+the SHA-256 printed by the consumer gate for the trusted archive.
+
+```sh
+python3 -I tests/native-container.py tools.tar.gz "$EXPECTED_SHA256"
+```
+
+This optional smoke test imports only the tools, a shell, host link tools
+and runtime libraries. It runs as an unprivileged user with no network
+or host mounts and removes the temporary image. It never pulls images.
