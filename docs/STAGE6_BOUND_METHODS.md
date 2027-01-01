@@ -55,9 +55,28 @@ Each argument is evaluated once, left to right. Object parameters and results us
 
 Entry points, exports, extern declarations, C ABI mode, function references, service bindings and generic object signatures remain unsupported. No external ABI carries objects.
 
+## Scoped receiver closures on Linux x64
+
+[Receiver scope](../examples/stage6/ergonomics/receiver_scope.runelle) combines direct object calls, implicit buffer cleanup and integer interpolation. Inside a function taking an immutable `chosen:dyn Transform`, write
+
+```runelle
+using apply = |x:i64| -> i64 { chosen.apply(x) } {
+  return apply(6i64)
+}
+```
+
+The binding exists only inside the block. Its only use is a direct call.
+Capture exactly one immutable trait object, take zero or one explicit
+`i64` argument and return an `i64` expression. The receiver's tag and
+value occupy two hidden integer argument lanes. Its immutable local
+remains live throughout the block, including nested calls. No closure
+environment is allocated or returned. The compiler rejects assignment,
+aliasing, recapture, field access and collisions with the generated
+closure function name. Use ordinary scalar closures for other captures.
+
 ## Closure limits
 
-Closure literals accept up to seven distinct scalar parameter names and capture up to eight distinct enclosing scalar locals by value. A parameter hides an outer name. Repeated reads, including [interpolation holes](STAGE6_SCOPES.md), use one capture per distinct name. An excess capture, vector capture, aggregate capture or duplicate parameter causes a compile-time refusal (exit 2). Capture discovery scans names in the body and can conservatively count a reused local name inside a nested block. Use distinct local names in nested scopes. Handles are copied as values with the same lifetime obligations as the original handle. A multi-capture or floating-point closure still requires releasing its environment once after the final use, as in [showcase 03](../examples/stage6/03_generics_traits_closures.runelle).
+Ordinary closure literals accept up to seven distinct scalar parameter names and capture up to eight distinct enclosing scalar locals by value. A parameter hides an outer name. Repeated reads, including [interpolation holes](STAGE6_SCOPES.md), use one capture per distinct name. An excess capture, vector capture, aggregate capture or duplicate parameter causes a compile-time refusal (exit 2). Capture discovery scans names in the body and can conservatively count a reused local name inside a nested block. Use distinct local names in nested scopes. Handles are copied as values with the same lifetime obligations as the original handle. A multi-capture or floating-point closure still requires releasing its environment once after the final use, as in [showcase 03](../examples/stage6/03_generics_traits_closures.runelle).
 
 ## Local replay
 
@@ -65,6 +84,7 @@ With the self-hosted Linux x64 compiler and its Stage 6 runtime object, run
 
 ```sh
 node tests/stage6-dispatch.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
+node tests/stage6-receiver-scope.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
 node tests/stage6-object-calls.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
 ```
 

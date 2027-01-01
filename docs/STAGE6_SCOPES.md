@@ -115,7 +115,7 @@ operation between two names, as in `f"cost={units * price} left={total-used}"`.
 Both operands must have exactly the same integer type. The operators
 `+`, `-`, `*`, `/` and `%` allow ASCII spaces immediately around the operator.
 Signed overflow, zero divisors and signed minimum divided or reduced modulo
-negative one trap with exit 3. Unsigned arithmetic wraps. All arithmetic
+negative one trap with exit 3. Unsigned arithmetic wraps. Holes evaluate left to right, with the left operand first. All arithmetic
 runs before the hidden template handle is allocated.
 
 Values render in decimal for `i32`, `i64`, `u64`
@@ -139,7 +139,7 @@ other string, for example with `defer r6_free(line)`.
 
 On Linux x64 run `node --test tests/stage6c-lang-parity.test.js` from the
 repository root. This builds the compiler from source, compares rc6_2.o
-with rc6_3.o, exercises all six passes and checks repeated emission on
+with rc6_3.o, exercises all ten passes and checks repeated emission on
 four targets. The foreign object checks are static. To run just the
 scope cases use `node tests/stage6-cleanup.js <rc6_3> <runtime.o>`.
 
