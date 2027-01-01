@@ -1,0 +1,45 @@
+module scope_signal
+import s6_audio_dsp
+import s6_canvas2d
+
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_getf64(h: Handle, index: u64) -> f64
+
+// One 32 ms oscilloscope sweep at 8 kHz. Both views share the same samples.
+export fn sweep(high: Bool) -> Handle {
+  let samples: Handle = r6_alloc(2048u64)
+  let hz: f64 = if high { 250.0 } else { 125.0 }
+  let status: i64 = dsp_gen_sine(samples, 256i64, hz, 8000.0, 0.75)
+  geis status == 0i64
+  return samples
+}
+
+export fn trace(samples: Handle, high: Bool) -> Handle {
+  let c: Handle = canvas_new(256i64, 128i64)
+  let grid: u64 = canvas_rgba(34, 58, 77, 255)
+  let ink: u64 = canvas_rgba(106, 244, 197, 255)
+  let active: u64 = canvas_rgba(255, 183, 83, 255)
+  canvas_clear(c, canvas_rgba(11, 23, 38, 255))
+  let mut x: i64 = 0
+  while x < 256 {
+    canvas_draw_line(c, x, 16, x, 127, grid)
+    x = x + 32
+  }
+  let mut y: i64 = 24
+  while y < 128 {
+    canvas_draw_line(c, 0, y, 255, y, grid)
+    y = y + 24
+  }
+  canvas_fill_rect(c, 4, 4, 120, 8, if high { grid } else { active })
+  canvas_fill_rect(c, 132, 4, 120, 8, if high { active } else { grid })
+  x = 1
+  let mut prev: i64 = 72
+  while x < 256 {
+    let sample: f64 = r6_getf64(samples, u64(x))
+    y = 72 - i64_from_f64(sample * 60.0)
+    canvas_draw_line(c, x - 1, prev, x, y, ink)
+    prev = y
+    x = x + 1
+  }
+  return c
+}
