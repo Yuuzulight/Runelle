@@ -984,4 +984,5 @@ function main() {
   }
 }
 
-main();
+if (require.main === module) main();
+module.exports = { bootstrapRc6, makePoisonEnv, extractTextSection };
