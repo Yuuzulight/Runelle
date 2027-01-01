@@ -43,7 +43,10 @@ def build(work, image, compiler, target, run):
 
     # Inventory only. RMI1 erases callback identities. This cannot grant
     # checked admission, including with a matching compiler and target.
-    paths = [compiler, image/'bin/runelle2.target', image/'stdlib/stage6/pool.runelle',
+    shutil.copyfile(HERE/'contract.json', out/'contract.json')
+    suffix = '.exe' if target == 'win64-coff' else ''
+    paths = [compiler, image/'bin'/('rc6'+suffix), image/'bin/runelle2.target',
+             image/'stdlib/stage6/pool.runelle',
              image/'stdlib/stage6/reactor.runelle', *out.iterdir()]
     inventory = {p.relative_to(image).as_posix(): sha256(p.read_bytes()).hexdigest()
                  for p in paths}
