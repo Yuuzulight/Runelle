@@ -66,3 +66,18 @@ with tempfile.TemporaryDirectory(prefix='wait v1 ') as tmp:
         for _ in range(5):
             run(root/'client')
         print('PASS', client.name, 'installed check/run/build and five native replays')
+
+    # Qualify the optional numeric dial pair separately from the wait-only ABI.
+    run(*flags, here/'saturation.c', '-Wl,--wrap=getaddrinfo', '-pthread', '-o', 'saturation')
+    print(run(root/'saturation').decode().strip())
+    run(*flags, '-c', here/'connect.c', '-o', 'connect.o')
+    if symbols('connect.o') != symbols('wait.o') | {b'r6_tcp_start_numeric_v1', b'r6_tcp_finish_v1'}:
+        raise SystemExit('unexpected connect symbol delta')
+    dial = here/'dial.runelle'
+    dial_links = ['--runtime', 'connect.o', *links[2:]]
+    run(cli, 'check', dial, *imports)
+    run(cli, 'run', dial, *imports, *dial_links)
+    run(cli, 'build', dial, *imports, *dial_links, '-o', 'dial.o', '--emit-exe', 'dial')
+    for _ in range(5):
+        run(root/'dial')
+    print('PASS numeric dial, 16 connected, 4 cancelled, five native replays')

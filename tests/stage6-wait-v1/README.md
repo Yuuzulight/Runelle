@@ -66,3 +66,41 @@ socket slot under a new generation. Runelle covers cancellation after wake,
 generation replacement, inherited timeout and producer progress with the sole
 helper occupied. Both clients require exact cleanup counts and return to the
 entry live handle count. These are functional tests, with no throughput claim.
+
+## Independent numeric TCP candidate
+
+The optional `connect.c` object includes the private wait set and two more
+review-only symbols. No DNS admission is attempted for numeric inputs.
+`r6_tcp_start_numeric_v1(host: Handle, port: i64) -> Handle` accepts only
+a numeric IPv4 or IPv6 literal and a nonzero port. It configures a
+non-inheritable nonblocking socket before connect. Return zero on refusal.
+Publish every nonzero token to owner cleanup **before** requesting writable
+readiness. Even an immediate connection must use the completion transition.
+
+`r6_tcp_finish_v1(token: Handle) -> i64` claims a pending token exclusively.
+A zero result requires another writable arm. A 1 promotes the token to a
+stream after readiness, SO_ERROR and peer checks. A -1 means stop using the
+token and close it. Never repeat completion after promotion or failure.
+Only the owner can finish or close. The pending token cannot send or receive
+as a stream. The task loop checks cancellation and deadline around steps.
+Keep network budgets balanced. Neither dial operation accepts an active
+thread-local network scope. Closing on cancellation is required even if
+the OS has already completed the handshake.
+
+The Linux saturation fixture uses a linker wrapper to hold eight real
+resolver jobs before any name-service traffic. The ninth scoped #433 numeric
+connect returns zero while the scope ends without timeout. The new numeric
+path connects and transfers bytes on the same local listener before release
+of the eight workers. It also checks refusal on a bound non-listening port,
+pending close, stale finish and slot accounting. The installed client adds
+16 completed dials and four cancelled before promotion, checking per-socket
+cleanup. Only IPv4 loopback executed. This does not implement asynchronous
+hostname resolution or change existing eight-slot admission.
+
+Baseline 35c34ddc uses scoped numeric #433 connects in both clients.
+The synthetic saturation result is a possible explanation for an exit 2,
+not a diagnosis of the historical failures. Preserve all diagnostic samples.
+Trace the exact failed operation and resolver occupancy before any strict
+rerun. Coordinate equivalent numeric-address handling for the synchronous
+control, keep cancellation, protocol, checksum and timing work intact, and
+report any control changes separately. No benchmark is executed here.
