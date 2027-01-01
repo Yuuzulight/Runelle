@@ -100,3 +100,11 @@ loop. The count is a logical prefix length and the descriptor stride is
 always 32 bytes. The adapter checks the four-word tensor shape, descriptor
 range and workgroup limits before dispatch. Run check-flow.js for eight
 additional conditional calls that compose two typed helpers.
+
+Use `--matrix` to validate the 14-word matrix product fixture. Rebuild
+verify.c with its own generated score.h. Expect 257 exact rows plus
+the sentinel. The output remains a pair of 64-bit words. The header
+pins a 112-byte input stride and the verifier checks the complete
+input after dispatch. The second six-word view starts at byte 48.
+The BigInt reference checks each product and each running sum before
+advancing, including cases where a later term cancels an overflow.
