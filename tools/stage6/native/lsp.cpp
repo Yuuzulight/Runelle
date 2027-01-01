@@ -198,6 +198,7 @@ struct Document {
         // Map nominal owners before indexing nested method declarations.
         for(int i=0;i<n;i++) {
             auto &k=w(i);
+            if(k=="grant"&&w(i+2)!="for")continue; // grant art is an export
             if (one(k,{"struct","form","enum","element","trait","service","foundation","impl","grant","provide","channel"})&&at(i+1).kind==5) {
                 int body=findWord(i+2,"{",i+50);
                 if(body<0) continue;
@@ -250,18 +251,144 @@ struct Document {
             }
         }
     }
-    void check(const string &uri,bool effects) {
+    // Mirrors the Stage-6 RMI export categories, without reading .rmi files.
+    // A local declaration takes precedence. Only direct imports are visible.
+    struct Target {
+        const Document *doc=nullptr;
+        const Symbol *symbol=nullptr;
+    };
+    using Name=pair<string,string>; // owner and spelling
+    map<Name,Target> imported;
+    map<int,Target> importTokens;
+    map<int,int> imports; // module token -> selected name token, or -1 for all
+    map<string,const Document *> modules;
+    set<int> exported;
+    string module, uri;
+    size_t localIssues=0;
+
+    void indexExports() {
+        if(one(w(0),{"module","domain"}) && at(1).kind==5) {
+            module=w(1);
+            add(1,14,w(0));
+        }
+        for(int i=0;i<n;++i) {
+            if(at(i).parent!=-1||!one(w(i),{"import","access"})) continue;
+            if(at(i+1).kind!=5) {diag(at(i),"Syntax","Expected a module name");continue;}
+            // Also recognize the hosted editor's explicit mod.symbol selector.
+            imports[i+1]=w(i+2)=="."?i+3:-1;
+            if(imports.size()>64) throw length_error("ImportLimit");
+        }
+        for(auto &s:symbols) {
+            if(at(s.token).parent!=-1||!one(w(s.token-2),{"export","pub","grant","manifest"})) continue;
+            if(w(s.token+1)=="<") continue; // template, not a concrete RMI entry
+            if(one(w(s.token-1),{"fn","art","struct","form","enum","element","service","foundation"}))
+                exported.insert(s.token);
+        }
+        for(auto &s:symbols) {
+            if(s.owner.empty())continue;
+            int body=at(s.token).parent;
+            if(body<1)continue;
+            // An impl on an exported type does not export its methods.
+            auto owner=lookup(s.owner,0);
+            if(owner&&exported.count(owner->token)&&owner->token==body-1) exported.insert(s.token);
+        }
+    }
+    Target target(int i) const {
+        if(at(i).kind!=5) return {};
+        if(auto it=importTokens.find(i);it!=importTokens.end())return it->second;
+        if(auto s=resolve(i))return {this,s};
+        auto owner=ownerAt(i);
+        if(!owner.empty()&&lookup(owner,0)) return {};
+        auto it=imported.find({owner,w(i)});
+        return it==imported.end()?Target{}:it->second;
+    }
+    void link(const map<string,const Document *> &available) {
+        imported.clear();
+        importTokens.clear();
+        modules=available;
+        diagnostics.arr.resize(localIssues);
+        fixes.clear();
+        set<string> hidden;
+        bool incomplete=false;
+        for(auto [m,selected]:imports) {
+            importTokens[m]={};
+            if(selected>=0)importTokens[selected]={};
+            auto found=available.find(w(m));
+            if(found==available.end()||!found->second||!found->second->valid) {
+                bool ambiguous=found!=available.end()&&!found->second;
+                diag(at(m),ambiguous?"AmbiguousModule":"MissingModule",
+                    (ambiguous?"Multiple open modules named ":"No valid open module named ")+w(m));
+                incomplete=true;
+                continue;
+            }
+            const auto *lib=found->second;
+            if(lib==this) {
+                diag(at(m),"ImportCycle","A module cannot import itself");
+                incomplete=true;
+                continue;
+            }
+            importTokens[m]={lib,&lib->symbols[lib->declaration.at(1)]};
+            for(auto &s:lib->symbols) {
+                if(s.start!=0||s.kind==14)continue;
+                auto &name=lib->w(s.token);
+                if(selected>=0&&w(selected)!=(s.owner.empty()?name:s.owner))continue;
+                if(!lib->exported.count(s.token)) {
+                    if(s.owner.empty())hidden.insert(name);
+                    continue;
+                }
+                Target ref{lib,&s};
+                auto [it,first]=imported.emplace(Name{s.owner,name},ref);
+                if(!first&&it->second.symbol!=&s)it->second={};
+                if(selected>=0&&s.owner.empty())importTokens[selected]=it->second;
+                if(imported.size()>4096) {
+                    imported.clear();
+                    importTokens.clear();
+                    diag(at(m),"Limit","Import symbol limit exceeded");
+                    return;
+                }
+            }
+            if(selected>=0&&!importTokens[selected].symbol) {
+                bool missing=!lib->lookup(w(selected),0);
+                diag(at(selected),missing?"MissingExport":"PrivateExport","No unique export named "+w(selected));
+            }
+        }
+        // Members of ambiguous types cannot be resolved independently.
+        for(auto &[name,ref]:imported) if(!name.first.empty()) {
+            auto owner=imported.find({"",name.first});
+            if(owner==imported.end()||owner->second.doc!=ref.doc)ref={};
+        }
         for(int i=0;i<n;i++) {
-            if(one(w(i),{"provide","channel"})&&operations.count(w(i+1))&&w(i+2)=="{") {
+            if(at(i).kind!=5||importTokens.count(i)||resolve(i)) continue;
+            auto it=imported.find({ownerAt(i),w(i)});
+            if(it!=imported.end()&&!it->second.symbol) {
+                diag(at(i),"AmbiguousImport","Multiple declarations of "+w(i));
+            } else if(it==imported.end()&&w(i+1)=="("&&ownerAt(i).empty()&&!docs.obj.count(w(i))) {
+                if(hidden.count(w(i)))diag(at(i),"PrivateExport",w(i)+" is private");
+                else if(!incomplete&&!imports.empty()&&w(i).find("r6_")!=0&&!one(w(i),{"read","write","get","put"}))
+                    diag(at(i),"MissingExport","No declaration or open export named "+w(i));
+            }
+        }
+    }
+    void check() {
+        for(int i=0;i<n;i++) {
+            if(one(w(i),{"provide","channel"})&&w(i+2)=="{") {
+                const auto *unit=target(i+1).doc;
+                if(!unit||!unit->operations.count(w(i+1))) continue;
                 for(int j=i+3;j<at(i+2).peer;j=after(j)) {
-                    if(w(j+1)==":"&&!operations[w(i+1)].count(w(j)))
+                    if(w(j+1)==":"&&!unit->operations.at(w(i+1)).count(w(j)))
                         diag(at(j),"UnknownServiceOp","Unknown service operation "+w(j));
                 }
             }
             if(w(i)=="match"&&w(i+2)=="{") {
                 auto s=resolve(i+1);
-                if(!s||!variants.count(s->type)||at(i+2).peer<0) continue;
-                auto missing=variants[s->type];
+                if(!s||at(i+2).peer<0) continue;
+                const Document *unit=this;
+                if(!lookup(s->type,0)) {
+                    auto importedType=imported.find({"",s->type});
+                    if(importedType!=imported.end())unit=importedType->second.doc;
+                }
+                if(!unit||!unit->variants.count(s->type))continue;
+                auto missing=unit->variants.at(s->type);
                 for(int j=i+3;j<at(i+2).peer;j=after(j)) {
                     if(j!=i+3&&w(j-1)!=",") continue;
                     if(w(j)=="_") {missing.clear();break;}
@@ -270,50 +397,53 @@ struct Document {
                 if(!missing.empty()) diag(at(i),"NonExhaustiveMatch","Missing variant "+*missing.begin());
             }
         }
-        if (effects) checkEffects(uri);
     }
 
-    // Propagate each capability and fault once per caller. The work list
-    // terminates even for recursive cycles and preserves a concrete origin.
-    void checkEffects(const string &uri) {
-        struct Effects {
-            map<string,int> origin;
-            vector<int> callers;
-        };
-        map<int,Effects> graph;
-        vector<pair<int,string>> pending;
-        auto record = [&](int fn, const string &name, int token) {
-            if (graph[fn].origin.emplace(name, token).second) pending.emplace_back(fn,name);
-        };
-        for (auto [fn,body]: bodies) {
-            for (int i=body+1; i<at(body).peer; ++i) {
+    // The index is rebuilt after every buffer replacement. References
+    // never outlive that snapshot; queues follow deterministic URI order.
+    using Site=pair<const Document *,int>;
+    struct Effects {
+        map<string,Site> origin;
+        vector<Site> callers;
+    };
+    using Graph=map<Site,Effects>;
+    using Work=vector<pair<Site,string>>;
+    static void record(Graph &graph, Work &queue, Site caller, const string &name, Site leaf) {
+        if(graph[caller].origin.emplace(name,leaf).second) queue.emplace_back(caller,name);
+    }
+    void collectEffects(Graph &graph, Work &queue) const {
+        for(auto [fn,body]:bodies) {
+            for(int i=body+1;i<at(body).peer;++i) {
+                auto note=[&](const string &name) {record(graph,queue,{this,fn},name,{this,i});};
                 const auto &word=w(i);
-                if (one(word,{"/","%"})) record(fn,"!div0",i);
-                if (one(word,{"+","-","*"})) record(fn,"!overflow",i);
-                if (at(i).kind!=5 || !one(w(i+1),{"(","<"})) continue;
+                if(one(word,{"/","%"})) note("!div0");
+                if(one(word,{"+","-","*"})) note("!overflow");
+                if(at(i).kind!=5||!one(w(i+1),{"(","<"}))continue;
                 const auto &entry=docs[word].arr;
-                if (word.find("r6_")==0 && entry.size()>=4) {
-                    for (auto &cap:entry[2].arr) record(fn,cap.str,i);
-                    for (auto &fault:entry[3].arr) record(fn,"!"+fault.str,i);
-                } else if (word=="write_byte") {
-                    record(fn,"io",i);
-                    record(fn,"!io",i);
-                } else if (one(word,{"geis","ward"})) record(fn,"!geis",i);
-                else if (word.find("ptr_")==0) record(fn,"!bounds",i);
-                else if (auto callee=resolve(i); callee && bodies.count(callee->token))
-                    graph[callee->token].callers.push_back(fn);
+                if(word.find("r6_")==0&&entry.size()>=4) {
+                    for(auto &cap:entry[2].arr) note(cap.str);
+                    for(auto &fault:entry[3].arr) note("!"+fault.str);
+                } else if(word=="write_byte") {
+                    note("io");
+                    note("!io");
+                } else if(one(word,{"geis","ward"})) note("!geis");
+                else if(word.find("ptr_")==0) note("!bounds");
+                else {
+                    auto callee=target(i);
+                    if(callee.symbol&&callee.doc->bodies.count(callee.symbol->token))
+                        graph[{callee.doc,callee.symbol->token}].callers.emplace_back(this,fn);
+                }
             }
         }
-        for (size_t i=0;i<pending.size();++i) {
-            auto [fn,name]=pending[i];
-            auto &callee=graph[fn];
-            for (int caller:callee.callers) record(caller,name,callee.origin.at(name));
-        }
-
-        for (auto &[fn,info]:graph) {
+    }
+    void checkEffects(const Graph &graph) {
+        for(auto [fn,body]:bodies) {
+            auto it=graph.find({this,fn});
+            if(it==graph.end())continue;
+            const auto &info=it->second;
             // Collect contiguous annotation lines before the declaration.
             int start=fn-1;
-            if(one(w(start-1),{"pub","manifest","export","kernel","incantation"})) --start;
+            if(one(w(start-1),{"pub","manifest","export","grant","kernel","incantation"})) --start;
             int line=at(start).pos.line;
             int annotation[2]={-1,-1};
             bool pure=false;
@@ -337,7 +467,8 @@ struct Document {
                 set<string> allowed=declared[fault];
                 if(!fault&&pure) allowed.clear();
                 bool missing=false;
-                for(auto &[name,origin]:info.origin) {
+                for(auto &[name,site]:info.origin) {
+                    const auto &[leaf,origin]=site;
                     if((name[0]=='!')!=fault) continue;
                     auto key=name.substr(fault);
                     if(!allowed.insert(key).second)continue;
@@ -345,14 +476,14 @@ struct Document {
                     if(diagnostics.arr.size()>=100) return;
                     auto reason=fault?"UndeclaredFault":pure?"PureViolation":"UndeclaredCapability";
                     diag(at(fn),reason,"Function '"+w(fn)+"' requires "+
-                         (fault?"fault":"capability")+" '"+key+"' via '"+w(origin)+"'");
+                         (fault?"fault":"capability")+" '"+key+"' via '"+leaf->w(origin)+"'");
                     auto &issue=diagnostics.arr.back();
                     issue["source"]="runelle-effect";
-                    issue["data"]=J{{"functionName",w(fn)},{"leafLine",at(origin).pos.line},
-                        {"declLine",at(start).pos.line},{"callChainText",w(origin)},
+                    issue["data"]=J{{"functionName",w(fn)},{"leafLine",leaf->at(origin).pos.line},
+                        {"declLine",at(start).pos.line},{"callChainText",leaf->w(origin)},
                         {fault?"missingFault":"missingCapability",key}};
-                    issue["relatedInformation"]=J::array({J{{"location",location(uri,origin)},
-                        {"message","Triggered by "+w(origin)}}});
+                    issue["relatedInformation"]=J::array({J{{"location",leaf->location(leaf->uri,origin)},
+                        {"message","Triggered by "+leaf->w(origin)}}});
                 }
                 if(!missing) continue;
                 string replacement=fault?"//@fails":"//@needs";
@@ -366,8 +497,9 @@ struct Document {
             }
         }
     }
-    Document(int v,string text,const string &uri,bool effects):version(v),source(move(text)) {
-        lex(); index(); check(uri,effects);
+    Document(int v,string text,string path):version(v),source(move(text)),uri(move(path)) {
+        lex(); index(); indexExports();
+        localIssues=diagnostics.arr.size();
     }
     int tokenAt(int line,int col) const {
         for(int i=0;i<n;i++) {
@@ -388,6 +520,8 @@ struct Document {
         if(!prepare && (newName.tag!='s'||name.empty()||name.size()>256||!alpha(name[0])||
                 !all_of(name.begin(),name.end(),ident)||name=="_"||docs.obj.count(name)))
             throw invalid_argument("Invalid or reserved identifier");
+        if(imported.count({"",w(i)})||(!prepare&&imported.count({"",name})))
+            throw invalid_argument("Name collides with an import");
         int start=-1,stop=-1;
         for(auto [fn,body]:bodies) {
             if(fn<symbol->token && symbol->token<at(body).peer) {
@@ -431,11 +565,22 @@ struct Document {
         if(one(w(i-1),{".","::"})) owner=ownerAt(i);
         auto &words=one(w(0),{"spell","domain","system"})?spell:standard;
         map<string,int> labels;
+        if(one(w(i-1),{"import","access"})) {
+            J choices=J::array();
+            for(auto &[module,unit]:modules)
+                if(unit&&unit!=this&&unit->valid&&module.substr(0,prefix.size())==prefix)
+                    choices.arr.push_back(J{{"label",string(module)},{"kind",9}});
+            return J{{"isIncomplete",false},{"items",move(choices)}};
+        }
         if(owner.empty()) {
             for(auto &k:words.arr) labels[k.str]=14;
             for(auto &[key,d]:docs.obj)
                 if(d.arr[0].integer()>0) labels[key]=d.arr[0].integer()==1?3:7;
             labels["fn"]=14;
+        }
+        for(auto &[name,ref]:imported) {
+            if(ref.symbol&&name.first==owner&&(owner.empty()||!lookup(owner,0)))
+                labels[name.second]=ref.symbol->kind==1?3:ref.symbol->kind==11?5:7;
         }
         for(auto &s:symbols)
             if(s.owner==owner&&i>=s.start&&i<=s.stop) labels[w(s.token)]=s.kind==1?3:s.kind==11?5:6;
@@ -446,10 +591,14 @@ struct Document {
     }
     J hover(int i) const {
         auto &doc=docs[w(i)].arr;
-        auto s=resolve(i);
+        auto ref=target(i);
+        auto s=ref.symbol;
         string md;
         if(!doc.empty()) md=doc[1].str;
         else if(s) md=s->detail+" "+(s->owner.empty()?"":s->owner+"::")+w(i)+(s->type.empty()?"":" : "+s->type);
+        if(s&&ref.doc!=this) {
+            md="Module `"+ref.doc->module+"`\n\n"+md;
+        }
         if(md.empty())return {};
         return J{{"contents",J{{"kind","markdown"},{"value",md}}},{"range",at(i).range()}};
     }
@@ -463,7 +612,7 @@ struct Document {
                 auto &doc=docs[t.word].arr;
                 if(one(t.word,{"geis","ward","requires","ensures"})) kind=10;
                 else if(!doc.empty()) {kind=doc[0].integer();mods=8;}
-                else if(auto s=resolve(index)) kind=s->kind;
+                else if(auto s=target(index).symbol) kind=s->kind;
                 if(declaration.count(index)) mods|=1;
             }
             if(t.kind!=8) ++index;
@@ -553,7 +702,7 @@ struct Document {
         if(!valid) return J::array();
         auto out=layout();
         if(out==source) return J::array();
-        Document check(version,out,"",false);
+        Document check(version,out,"");
         if(check.tokens.size()!=tokens.size()||check.layout()!=out) return J::array();
         for(size_t i=0;i<tokens.size();++i)
             if(check.tokens[i].word!=tokens[i].word||check.tokens[i].kind!=tokens[i].kind) return J::array();
@@ -621,6 +770,39 @@ struct Server {
         send(J{{"method","textDocument/publishDiagnostics"},
             {"params",J{{"uri",uri},{"version",version},{"diagnostics",issues}}}});
     }
+    // The workspace is the open buffer set only. No path or URI is opened.
+    void refresh(const string &changed) {
+        map<string,const Document *> modules;
+        for(auto &[uri,doc]:buffers) {
+            if(!doc.module.empty()) {
+                auto [it,first]=modules.emplace(doc.module,&doc);
+                if(!first)it->second=nullptr;
+            }
+        }
+        map<string,string> previous;
+        for(auto &[uri,doc]:buffers) {
+            previous[uri]=doc.diagnostics.dump();
+            doc.link(modules);
+            doc.check();
+        }
+        if(effects) {
+            Document::Graph graph;
+            Document::Work queue;
+            for(auto &[uri,doc]:buffers)doc.collectEffects(graph,queue);
+            for(size_t i=0;i<queue.size();++i) {
+                auto [site,name]=queue[i];
+                auto &callee=graph.at(site);
+                for(auto caller:callee.callers)
+                    Document::record(graph,queue,caller,name,callee.origin.at(name));
+            }
+            for(auto &[uri,doc]:buffers)doc.checkEffects(graph);
+        }
+        auto opened=buffers.find(changed);
+        if(opened!=buffers.end())publish(changed,opened->second.version,opened->second.diagnostics);
+        for(auto &[uri,doc]:buffers) {
+            if(uri!=changed&&previous[uri]!=doc.diagnostics.dump())publish(uri,doc.version,doc.diagnostics);
+        }
+    }
     void notify(const string &method,const J &p) {
         auto &td=p["textDocument"];
         auto &uri=td["uri"].str;
@@ -628,6 +810,7 @@ struct Server {
         auto it=buffers.find(uri);
         if(method=="textDocument/didClose") {
             buffers.erase(uri);
+            refresh(uri);
             send(J{{"method","textDocument/publishDiagnostics"},
                 {"params",J{{"uri",uri},{"diagnostics",J::array()}}}});
             return;
@@ -646,7 +829,10 @@ struct Server {
             text=&changes.back()["text"];
         } else if(method!="textDocument/didOpen") return;
         if(text->tag!='s')return;
-        if(it!=buffers.end())buffers.erase(it);
+        if(it!=buffers.end()) {
+            if(version<=it->second.version)return;
+            buffers.erase(it);
+        }
         try {
             size_t total=text->str.size();
             size_t tokens=0;
@@ -655,14 +841,16 @@ struct Server {
                 tokens+=entry.second.tokens.size();
             }
             if(buffers.size()>=64||total>4*messageLimit)throw length_error("DocumentLimit");
-            Document next(version,text->str,uri,effects);
+            Document next(version,text->str,uri);
             if(tokens+next.tokens.size()>131072) throw length_error("DocumentLimit");
-            auto doc=buffers.emplace(uri,move(next)).first;
-            publish(uri,version,doc->second.diagnostics);
+            buffers.emplace(uri,move(next));
         } catch(const length_error &) {
+            refresh(uri);
             publish(uri,version,J::array({J{{"range",rangeOf({},{})},{"code","Limit"},
                 {"message","Native editor document limit exceeded"},{"severity",1}}}));
+            return;
         }
+        refresh(uri);
     }
     J query(const string &method,const J &p) {
         if(method=="workspace/symbol") {
@@ -698,13 +886,18 @@ struct Server {
         if(method=="textDocument/hover")return doc.hover(i);
         if(one(method,{"textDocument/prepareRename","textDocument/rename"}))
             return doc.renameLocal(i,uri,p["newName"],method=="textDocument/prepareRename");
-        auto sym=doc.resolve(i);
-        if(method=="textDocument/definition")return sym?doc.location(uri,sym->token):J();
+        auto ref=doc.target(i);
+        if(method=="textDocument/definition")
+            return ref.symbol?ref.doc->location(ref.doc->uri,ref.symbol->token):J();
         J result=J::array();
-        if(sym)for(int j=0;j<doc.n;j++) {
-            if(doc.resolve(j)==sym&&(sym->token!=j||p["context"]["includeDeclaration"].str=="true"))
-                result.arr.push_back(doc.location(uri,j));
-            if(result.arr.size()>2048)throw length_error("ResponseLimit");
+        if(ref.symbol)for(auto &[path,unit]:buffers) {
+            if(&unit!=ref.doc&&ref.doc->module.empty())continue;
+            for(int j=0;j<unit.n;j++) {
+                if(unit.w(j)!=doc.w(i)||unit.target(j).symbol!=ref.symbol) continue;
+                if(&unit==ref.doc&&ref.symbol->token==j&&p["context"]["includeDeclaration"].str!="true") continue;
+                result.arr.push_back(unit.location(path,j));
+                if(result.arr.size()>2048)throw length_error("ResponseLimit");
+            }
         }
         return result;
     }

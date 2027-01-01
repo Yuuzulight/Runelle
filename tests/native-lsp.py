@@ -94,6 +94,114 @@ art keep(x: i64) -> i64 { /* 🌙 x */ bind local: i64 = x return local }
     assert replies[6]["error"]["code"] == -32801
 
 
+def modules(binary, root):
+    def path(name):
+        return (root / (name + ".runelle")).as_uri()
+
+    def opened(name, text):
+        return rpc("textDocument/didOpen", textDocument=dict(uri=path(name), text=text, version=1))
+
+    def changed(name, text, version):
+        return rpc("textDocument/didChange", textDocument=dict(uri=path(name), version=version),
+                   contentChanges=[dict(text=text)])
+
+    def at(name, line, start):
+        return dict(textDocument=dict(uri=path(name)), position=dict(line=line, character=start))
+
+    provider = ('module leaf\r\nextern fn r6_print_i64(x: i64) -> i64\r\n'
+                'pub fn logval(x: i64) -> i64 { return r6_print_i64(x) }\r\n'
+                'fn secret() -> i64 { return 9i64 }\r\n'
+                'export struct Vec { value: i64 }\r\n'
+                'export service Tick { fn now() -> i64 }\r\n')
+    mid = ('domain bridge\naccess leaf\n'
+           'manifest art send(x: i64) -> i64 { return logval(x) }\n'
+           'grant art echo() -> i64 { return 3i64 }\n')
+    consumer = ('program\nimport bridge\n//@pure\nfn main() -> i64 { /* 🌙 */ return send(echo()) }\n'
+                'fn shadow(send: i64) -> i64 { return send }\n')
+    prefix = consumer.splitlines()[3].split("send")[0]
+    column = len(prefix.encode("utf-16-le")) // 2
+    use = at("main", 3, column)
+    read = ('program\nimport leaf\nfn getVal(v: Vec) -> i64 { return v.value }\n'
+            'fn nowTick() -> i64 { return Tick::now() }\n')
+    data = [
+        rpc("initialize", 0, capabilities={}),
+        opened("main", consumer),
+        opened("mid", mid),
+        opened("leaf", provider),
+        rpc("textDocument/definition", 1, **use),
+        rpc("textDocument/hover", 2, **use),
+        rpc("textDocument/references", 3, **at("mid", 2, 13), context={"includeDeclaration": True}),
+        rpc("textDocument/completion", 4, **at("main", 3, column)),
+        rpc("textDocument/definition", 5, **at("main", 1, 7)),
+        rpc("textDocument/definition", 6, **at("main", 4, consumer.splitlines()[4].rindex("send"))),
+        rpc("textDocument/definition", 7, **at("main", 3, column + 5)),
+        opened("read", read),
+        rpc("textDocument/definition", 8, **at("read", 2, read.splitlines()[2].index("value"))),
+        rpc("textDocument/definition", 9, **at("read", 3, read.splitlines()[3].index("now()"))),
+        rpc("textDocument/completion", 10, **at("read", 2, read.splitlines()[2].index("value"))),
+        rpc("textDocument/completion", 11, **at("read", 1, 7)),
+        changed("leaf", provider.replace("return r6_print_i64(x)", "return x"), 3),
+        changed("leaf", provider, 2),  # stale
+        changed("leaf", provider.replace("pub fn", "fn"), 4),
+        changed("leaf", provider.replace("logval", "changed"), 5),
+        changed("leaf", provider, 6),
+        opened("other", "domain bridge\nmanifest art send() -> i64 { return 0i64 }\n"),
+        rpc("textDocument/definition", 12, **use),
+        rpc("textDocument/didClose", textDocument=dict(uri=path("other"))),
+        opened("extra", "module extra\nexport fn send() -> i64 { return 1i64 }\n"),
+        changed("main", consumer + "import extra\n", 2),
+        rpc("textDocument/definition", 13, **use),
+        changed("main", consumer, 3),
+        rpc("textDocument/didClose", textDocument=dict(uri=path("leaf"))),
+        rpc("textDocument/definition", 14, **at("mid", 2, mid.splitlines()[2].index("logval"))),
+        opened("ops", "domain ops\nmanifest element State { Hot, Cold }\n"
+               "manifest foundation Clock { art tick() -> i64 }"),
+        opened("user", "spell\naccess ops\nart test(s: State) -> i64 {\n"
+               "  channel Clock { unknown: test } { return match s { State::Hot => 1i64 } }\n}"),
+        rpc("textDocument/definition", 15, **at("user", 3, len(
+            "  channel Clock { unknown: test } { return match s { State::"))),
+        changed("ops", "domain ops\nmanifest element State { Hot }\n"
+                "manifest foundation Clock { art unknown() -> i64 }", 2),
+        changed("ops", "domain ops\nmanifest element State { Hot", 3),
+        rpc("textDocument/definition", 16, **at("user", 2, 12)),
+        rpc("shutdown", 17),
+        rpc("exit"),
+    ]
+    messages = run(binary, root, b"".join(data))
+    res = {m["id"]: m["result"] for m in messages if "id" in m}
+    assert res[1]["uri"] == path("mid") and res[1]["range"]["start"] == dict(line=2, character=13)
+    assert "bridge" in res[2]["contents"]["value"] and "send" in res[2]["contents"]["value"]
+    assert [x["uri"] for x in res[3]] == [path("main"), path("mid")]
+    assert res[3][0]["range"]["start"]["character"] == column
+    symbols = {x["label"] for x in res[4]["items"]}
+    assert {"send", "echo"} <= symbols and not {"logval", "secret"} & symbols
+    assert res[5]["uri"] == path("mid") and res[5]["range"]["start"]["line"] == 0
+    assert res[6]["uri"] == path("main") and res[6]["range"]["start"]["line"] == 4
+    assert res[7]["uri"] == path("mid") and res[7]["range"]["start"]["line"] == 3
+    assert res[8]["uri"] == path("leaf") and res[8]["range"]["start"]["line"] == 4
+    assert res[9]["uri"] == path("leaf") and res[9]["range"]["start"]["line"] == 5
+    assert [item["label"] for item in res[10]["items"]] == ["value"]
+    assert [item["label"] for item in res[11]["items"]] == ["bridge", "leaf"]
+    assert res[12] is None and res[13] is None and res[14] is None
+    diags = [m["params"] for m in messages if "method" in m]
+    codes = lambda n: [[d["code"] for d in p["diagnostics"]] for p in diags if p["uri"] == path(n)]
+    assert codes("mid") == [["MissingModule"], [], ["PrivateExport"], ["MissingExport"], [], ["MissingModule"]], codes("mid")
+    assert codes("main") == [["MissingModule"], [], ["PureViolation"], [], ["PureViolation"],
+                             ["AmbiguousModule"], ["PureViolation"], ["AmbiguousImport"],
+                             ["PureViolation"], []], codes("main")
+    assert codes("read") == [[], ["MissingModule"]]
+    assert codes("user") == [["UnknownServiceOp", "NonExhaustiveMatch"], [], ["MissingModule"]], codes("user")
+    assert res[15]["uri"] == path("ops") and res[15]["range"]["start"]["line"] == 1
+    assert res[16] is None
+    for packet in diags:
+        for issue in packet["diagnostics"]:
+            if issue["code"] == "PureViolation":
+                assert issue["relatedInformation"][0]["location"]["uri"] == path("leaf")
+                assert issue["data"]["leafLine"] == 2
+    # The same frames give the same diagnostics, references and completion order.
+    assert run(binary, root, b"".join(data)) == messages
+
+
 def main(binary):
     with tempfile.TemporaryDirectory(prefix="native lsp ") as root:
         directory = pathlib.Path(root)
@@ -150,8 +258,9 @@ def main(binary):
         assert not run(binary, directory, b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}", 1)
         assert not run(binary, directory, b"Content-Length: 99\r\n\r\n{}", 1)
         effects_and_rename(binary, directory, uri)
+        modules(binary, directory)
         assert not list(directory.iterdir())
-    print("PASS native LSP protocol, CRLF/UTF-16 positions, versions, formatter and refusals")
+    print("PASS native LSP stdio, CRLF/UTF-16, versions, format, local rename, imports and effects")
 
 
 if __name__ == "__main__":
