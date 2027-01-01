@@ -129,8 +129,19 @@ the compilation unit.
 
 The compact records describe established frames. At partial prologues
 and epilogues the debugger needs instruction analysis. Entry stubs,
-trap handlers, exception handling and Win64 unwind tables are outside
-this coverage.
+trap handlers and exception handling are outside this coverage.
+
+Windows x64 ordinary debug objects include version 1 unwind codes in
+`.xdata` and image-relative function entries in `.pdata`. The compiler
+records the PC after each nonvolatile integer or XMM store. Slots are
+relative to the fixed body RSP. RBP still addresses local variables.
+Every debug return restores the registers, adds the fixed allocation to
+RSP, pops RBP and returns. This is the epilogue the Windows unwinder
+recognizes, so `-g` can change instruction addresses. Release builds and
+private C export routines keep their existing exits. Those exports use
+a separate trap path with transient stack space and a carry flag.
+The ordinary function records exclude entry and trap stubs. No exception
+handlers or additional stack probing are installed.
 
 Debug mode allows 200,000 source lines, 131,072 location
 rows and 65,536 x64 trace sites per object, within the existing buffer and
@@ -182,3 +193,11 @@ the named procedure from the verified COFF object and checks the live
 PDB source mappings. Linux uses GDB by default or LLDB
 with `RUNELLE_TEST_LLDB=1`. macOS uses LLDB. Windows requires CDB or LLDB.
 A missing debugger or unresolved breakpoint fails the native check.
+
+The Windows job also links a fixed three-function program against an
+SDK test driver. It calls `RtlLookupFunctionEntry` and `RtlVirtualUnwind`
+on synthetic contexts for the actual linked functions. It checks caller
+PC, stack, RBP, RBX and XMM14–15 at prologue and epilogue instruction
+boundaries, including both exits of the conditional. These contexts
+are never resumed. The driver separately calls the program normally.
+The live debugger checks remain independent of the SDK checks.
