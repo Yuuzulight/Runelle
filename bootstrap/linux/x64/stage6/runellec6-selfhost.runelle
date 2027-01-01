@@ -7042,9 +7042,9 @@ fn opt_loop_preheader() -> i64 {
   return 0
 }
 
-fn vr_touch(v: i64, idx: i64, is_def: i64) -> i64 {
+fn vr_touch(v: i64, idx: i64, depth: i64) -> i64 {
   if v < 0 || v >= get(F_VR_CNT) { return 0 }
-  if is_def == 0 { put(VR_USED_BASE + v, 1) }
+  if depth > get(VR_USED_BASE + v) { put(VR_USED_BASE + v, depth) }
   if idx < get(VR_START_BASE + v) { put(VR_START_BASE + v, idx) }
   if idx > get(VR_END_BASE + v) { put(VR_END_BASE + v, idx) }
   return 0
@@ -7094,6 +7094,7 @@ fn regalloc_class(is_xmm: i64, pool_base: i64, pool_cnt: i64, call_cnt: i64) -> 
   let mut spill_cur = spill_start
   let mut act_sp_n = 0
   let mut act_n = 0
+  let mut evicted = 0
   i = 0
   while i < pool_cnt { put(REG_FREE_BASE + i, 1) i = i + 1 }
   i = 0
@@ -7132,31 +7133,11 @@ fn regalloc_class(is_xmm: i64, pool_base: i64, pool_cnt: i64, call_cnt: i64) -> 
       }
     }
     let crosses = if call_cnt > 0 { has_call_in_range(st, en, call_cnt) } else { 0 }
-    // Non-leaf functions cannot hold XMM across calls (caller-saved in SysV/Win64/AAPCS64)
-    if is_xmm != 0 && crosses != 0 {
-      let mut slot = -1
-      let used_n = spill_cur - spill_start
-      let lim = if used_n < 1024 { used_n } else { 1024 }
-      let mut sk = 0
-      while sk < lim {
-        if get(1315000 + sk) != 0 { put(1315000 + sk, 0) slot = spill_start + sk break }
-        sk = sk + 1
-      }
-      if slot < 0 {
-        slot = spill_cur
-        spill_cur = spill_cur + 1
-        put(F_SPILL_CNT, spill_cur)
-        if slot - spill_start < 1024 { put(1315000 + (slot - spill_start), 0) }
-      }
-      put(VR_REG_BASE + vr, -(slot + 1))
-      if act_sp_n < 1024 { put(1313000 + act_sp_n, vr) act_sp_n = act_sp_n + 1 }
-      i = i + 1
-      continue
-    }
     // Find first free hardware reg (skip caller-saved r10/r11 on x86-64 when crossing a call!)
     let mut chosen = -1
     let mut p = 0
-    while p < pool_cnt {
+    // A value live across a call cannot use a volatile vector register.
+    while p < pool_cnt && (is_xmm == 0 || crosses == 0) {
       if get(REG_FREE_BASE + p) != 0 {
         let pr = get(pool_base + p)
         if is_xmm == 0 && call_cnt > 0 && get(G_TARGET) <= 1 && crosses != 0 && (pr == 10 || pr == 11) {
@@ -7168,6 +7149,32 @@ fn regalloc_class(is_xmm: i64, pool_base: i64, pool_cnt: i64, call_cnt: i64) -> 
         break
       }
       p = p + 1
+    }
+    // At saturation, prefer a deeper loop read to a colder interval.
+    // Assign homes before emission. A victim needs a fresh whole-lifetime
+    // slot: a free slot at st may have been occupied earlier in its life.
+    if chosen < 0 && is_xmm == 0 && crosses == 0 && evicted < 4 &&
+       get(F_HAS_VEC) != 0 && get(D_DEBUG) == 0 && get(D_NOOPT) == 0 &&
+       get(VR_USED_BASE + vr) >= 2 {
+      let mut best = get(VR_USED_BASE + vr)
+      let mut victim = -1
+      k = 0
+      while k < act_n {
+        let rank = get(VR_USED_BASE + get(ACTIVE_BASE + k))
+        if rank < best { best = rank victim = k }
+        k = k + 1
+      }
+      if victim >= 0 {
+        let old = get(ACTIVE_BASE + victim)
+        chosen = vr_location(old)
+        act_n = act_n - 1
+        put(ACTIVE_BASE + victim, get(ACTIVE_BASE + act_n))
+        put(VR_REG_BASE + old, -(spill_cur + 1))
+        if spill_cur - spill_start < 1024 { put(1315000 + spill_cur - spill_start, 0) }
+        spill_cur = spill_cur + 1
+        put(F_SPILL_CNT, spill_cur)
+        evicted = evicted + 1
+      }
     }
     if chosen >= 0 {
       put(VR_REG_BASE + vr, chosen)
@@ -7205,6 +7212,7 @@ fn live_intervals() -> i64 {
   let vc = get(F_VR_CNT)
   let mut i = 0
   while i < vc {
+    put(VR_USED_BASE + i, 0)
     put(VR_START_BASE + i, 1000000)
     put(VR_END_BASE + i, -1)
     put(VR_REG_BASE + i, -999999)
@@ -7213,8 +7221,9 @@ fn live_intervals() -> i64 {
   // Params start live in prologue (at -1, strictly before IR 0)
   let pc = get(F_PARAM_CNT)
   i = 0
-  while i < pc { vr_touch(get(PAR_VR_BASE + i), -1, 1) i = i + 1 }
+  while i < pc { vr_touch(get(PAR_VR_BASE + i), -1, 0) i = i + 1 }
 
+  let mut depth = 0
   let mut call_cnt = 0
   i = 0
   while i < n {
@@ -7229,10 +7238,12 @@ fn live_intervals() -> i64 {
       put(CALL_IR_BASE + call_cnt, i)
       call_cnt = call_cnt + 1
     }
+    if op == IR_LOOP_BEGIN { depth = depth + 1 }
+    if op == IR_LOOP_END { depth = depth - 1 }
     let inputs = ir_inputs(op)
-    if inputs >= 1 { vr_touch(a, i, 0) }
-    if inputs == 2 { vr_touch(b, i, 0) }
-    if dst >= 0 { vr_touch(dst, i, 1) }
+    if inputs >= 1 { vr_touch(a, i, depth) }
+    if inputs == 2 { vr_touch(b, i, depth) }
+    if dst >= 0 { vr_touch(dst, i, 0) }
     i = i + 1
   }
   // Structured-loop live-interval extension (outer loops first via reverse iteration or iterate twice)
