@@ -1,0 +1,63 @@
+.version 8.7
+.target sm_120
+.address_size 64
+.visible .entry runelle_map(.param .u64 inputs, .param .u64 outputs, .param .u32 rows)
+{
+.reg .b64 %v<8>;
+.reg .b64 %a,%b,%r,%t,%u,%src,%dst,%row,%status;
+.reg .u32 %block,%width,%lane,%count,%shift;
+.reg .pred %p,%q;
+mov.u32 %block, %ctaid.x;
+mov.u32 %width, %ntid.x;
+mov.u32 %lane, %tid.x;
+ld.param.u32 %count, [rows];
+mul.wide.u32 %row, %block, %width;
+cvt.u64.u32 %t, %lane;
+add.u64 %row, %row, %t;
+cvt.u64.u32 %t, %count;
+setp.ge.u64 %p, %row, %t;
+@%p bra DONE;
+ld.param.u64 %src, [inputs];
+ld.param.u64 %dst, [outputs];
+mul.lo.u64 %t, %row, 32;
+add.u64 %src, %src, %t;
+shl.b64 %t, %row, 4;
+add.u64 %dst, %dst, %t;
+mov.u64 %status, 0;
+ld.global.b64 %v0, [%src+0];
+ld.global.b64 %v1, [%src+8];
+ld.global.b64 %v2, [%src+16];
+ld.global.b64 %v3, [%src+24];
+mov.b64 %a, %v0;
+mov.b64 %b, %v1;
+mul.rn.f64 %r, %a, %b;
+mov.b64 %v4, %r;
+mov.b64 %a, %v4;
+mov.b64 %b, %v2;
+add.rn.f64 %r, %a, %b;
+mov.b64 %v5, %r;
+mov.b64 %a, %v5;
+mov.b64 %b, %v0;
+sub.rn.f64 %r, %a, %b;
+mov.b64 %v6, %r;
+mov.b64 %a, %v6;
+mov.b64 %b, %v3;
+div.rn.f64 %r, %a, %b;
+mov.b64 %v7, %r;
+mov.b64 %r, %v7;
+bra STORE;
+mov.u64 %r, 0;
+bra STORE;
+FAULT2:
+mov.u64 %status, 2;
+mov.u64 %r, 0;
+bra STORE;
+FAULT3:
+mov.u64 %status, 3;
+mov.u64 %r, 0;
+STORE:
+st.global.b64 [%dst], %r;
+st.global.b64 [%dst+8], %status;
+DONE:
+ret;
+}

@@ -290,6 +290,30 @@ fn main() -> i64 { return f(State::A) }
       fs.copyFileSync(rt6Obj, path.join(sibDir, 'runtime-stage6-vheap.o'));
       fs.chmodSync(sibCli, 0o755);
       fs.chmodSync(path.join(sibDir, 'rc6_3'), 0o755);
+      // Check installed sibling dispatch and implicit target-specific extensions.
+      const fixture = path.join(tmp,'compute.runelle');
+      fs.copyFileSync(path.join(REPO_ROOT,'tools/stage6/ptx-kit/score.runelle'),fixture);
+      for (const [target,extension] of [['wasm32','wasm'],['ptx','ptx'],['spirv','spv']]) {
+        const options = { env: { ...CLEAN_ENV, TMPDIR: tmp }, cwd: tmp, timeout: 10000 };
+        for (const command of ['check','build']) {
+          const result = spawnSync(sibCli,[command,'compute.runelle','--target',target],options);
+          assert.equal(result.status,0,String(result.stderr));
+        }
+        const direct = execFileSync(rc6,[fixture,'--target',target],options);
+        fs.writeFileSync(path.join(tmp,'bad.compute.runelle'),
+          'extern fn outside(x:i64)->i64 export fn f(x:i64)->i64{return outside(x)}');
+        for (const command of ['check','build']) {
+          const r=spawnSync(sibCli,[command,'bad.compute.runelle','--target',target],options);
+          assert.equal(r.status,2,String(r.stderr));
+          assert.match(String(r.stderr),new RegExp(target+' requires'));
+        }
+        for (const opt of ['--runtime','--link-obj','--emit-rmi','--import-rmi']) {
+          const r=spawnSync(sibCli,['build','compute.runelle','--target',target,opt,'unused'],options);
+          assert.equal(r.status,1,String(r.stderr));
+          assert.match(String(r.stderr),/direct compute targets/);
+        }
+        assert.deepEqual(fs.readFileSync(path.join(tmp,'compute.'+extension)),direct);
+      }
       const sibRun = spawnSync(sibCli, ['run', appSrc, '--import-rmi', depRmi, '--', 'sib'], {
         env: { ...CLEAN_ENV, TMPDIR: tmp },
         encoding: 'utf8',

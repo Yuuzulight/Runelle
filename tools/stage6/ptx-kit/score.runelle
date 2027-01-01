@@ -1,0 +1,5 @@
+export fn score(x: i64, scale: i64, bias: i64, divisor: i64) -> i64 {
+  geis scale >= 0
+  let y = x * scale + bias
+  return y / divisor
+}
