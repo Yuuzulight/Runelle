@@ -9,3 +9,4 @@
 *.txt text eol=lf
 tools/macos/SHA256SUMS text eol=lf
 bootstrap/darwin/.gitattributes text eol=lf
+tools/stage6/async-v1/*.inc text eol=lf

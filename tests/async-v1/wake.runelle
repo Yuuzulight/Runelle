@@ -1,0 +1,51 @@
+program
+import s6_reactor
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_set64(h: Handle, i: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, i: u64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_clock_ns() -> u64
+extern fn r6_wake_new_v1() -> Handle
+extern fn r6_wake_signal_v1(h: Handle) -> i64
+extern fn r6_wake_drain_v1(h: Handle) -> i64
+extern fn r6_net_wait_v1(rows: Handle, n: i64, limit: i64, token: Handle) -> i64
+extern fn r6_net_close(h: Handle) -> i64
+
+fn main() -> i64 {
+  let before = r6_vheap_live_handles()
+  let rows = r6_alloc(1536u64)
+  let tok = cancel_new()
+  let a = r6_wake_new_v1()
+  let b = r6_wake_new_v1()
+  geis u64(a) != 0u64 && u64(b) != 0u64 && u64(a) != u64(b)
+  r6_set64(rows,0u64,i64(u64(a)))
+  r6_set64(rows,1u64,1)
+  r6_set64(rows,3u64,i64(u64(b)))
+  r6_set64(rows,4u64,1)
+  geis r6_net_wait_v1(rows,2,0,tok) == 0
+  geis r6_wake_signal_v1(b) == 0
+  let limit = i64(r6_clock_ns()) + 1000000000
+  let mut ready = 0
+  let mut turns = 0
+  while ready == 0 && turns < 200 {
+    ready = r6_net_wait_v1(rows,2,limit,tok)
+    turns = turns + 1
+  }
+  geis ready == 1 && r6_get64(rows,2u64) == 0 && r6_get64(rows,5u64) == 1
+  geis r6_wake_drain_v1(b) == 0 && r6_net_wait_v1(rows,2,0,tok) == 0
+  geis r6_net_close(b) == 0
+  let c = r6_wake_new_v1()
+  geis u64(c) != 0u64 && u64(c) != u64(b)
+  geis r6_wake_signal_v1(b) == -1 && r6_wake_drain_v1(b) == -1
+  geis r6_net_wait_v1(rows,2,0,tok) == -3
+  r6_set64(rows,3u64,i64(u64(c)))
+  geis r6_net_wait_v1(rows,2,0,tok) == 0
+  cancel(tok)
+  geis r6_net_wait_v1(rows,2,0,tok) == -1
+  geis r6_net_close(a) == 0 && r6_net_close(c) == 0
+  cancel_free(tok)
+  r6_free(rows)
+  geis r6_vheap_live_handles() == before
+  return 0
+}
