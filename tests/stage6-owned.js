@@ -38,6 +38,7 @@ try {
   check(app);
   check(app.replace(/\bprogram\b/g,'spell').replace(/\bfn\b/g,'art')
     .replace(/\blet\b/g,'bind').replace(/\benum\b/g,'element').replace(/\bgeis\b/g,'ward'));
+  assert.deepEqual(fs.readFileSync(path.join(dir,'case0.o')), fs.readFileSync(path.join(dir,'case1.o')));
   check(main(`
     defer log(0u64)
     using outer = "abc" {
@@ -68,7 +69,7 @@ try {
   check(main('defer log(0u64) using h="x" { let n=h[1] }'),'',2);
   check(main('defer log(0u64) using h="x" { let mut x=9223372036854775807 x+=h[0] }'),'',3);
   for (const body of [
-    'let alias=h','return h','r6_free(h)','defer r6_free(h)','h="replaced"',
+    'let show=||->str { f"{h}" }','let s=f"{h}"','let alias=h','return h','r6_free(h)','defer r6_free(h)','h="replaced"',
     'let raw=u64(h)','let read=||->i64 { h[0] }','let n=h.len(1)',
     'using alias=h {}','using h="another" {}','tether h as p,n {}',
     'let b=if true { h } else { "x" }','r6_len(h)'
@@ -80,6 +81,8 @@ try {
   check(main('using h="x" {}').replace('extern fn r6_free(h:Handle)->i64','fn r6_free(h:Handle)->i64{return 0}'),null);
   check(main('using h="x" {}').replace('extern fn r6_free(h:Handle)->i64',''),null);
   check(main('using h="x" {}').replace('r6_free(h:Handle)','r6_free(h:i64)'),null);
+  check(main('using h="x" { let x=h[0] }').replace('program','program struct ByteBox { raw:Handle } extern fn r6_get8(h:ByteBox,i:u64)->i64'),null);
+  check(main('using h="x" {}').replace('program','program extern fn r6_str_from_ro(n:u64)->i64'),null);
   console.log({passed,refused,traps});
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});

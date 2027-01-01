@@ -285,7 +285,7 @@ const G_SAVED_VAL: i64 = 151
 const G_SAVED_LO: i64 = 152
 const G_SAVED_HI: i64 = 153
 const G_SAVED_SUF: i64 = 154
-const F_GUARD_ARITH: i64 = 155
+const F_GUARD_ARITH: i64 = 166
 
 // Per-function resettable state cells 40..99
 const F_IR_CNT: i64 = 40
@@ -395,7 +395,7 @@ const LEA_FIXUP_BASE: i64 = 1421000     // 4096 * 2 (patch_off, fid) for lea rsi
 // Stage-6c tables (non-overlapping, fits cleanly inside 3,000,000 i64 slots)
 const ENUM_BASE: i64 = 1440000          // 256 * 8 (sym, struct_sid, vstart, vcnt, payload_ty, exported, 0, 0)
 const EVAR_BASE: i64 = 1444000          // 2048 * 4 (enum_id, vsym, tag, payload_ty)
-const CLEAN_BASE: i64 = 2000000         // 768 x (fid or -1, argument vreg or service slot, type)
+const CLEAN_BASE: i64 = 2966000         // 768 x (fid or -1, argument vreg or service slot, type)
 const GFN_BASE: i64 = 1456000           // 256 * 16 (sym, tp_cnt, tp0..3, header_pos, is_exp, tb0..3, fn_sym_off, ...)
 const GSTRUCT_BASE: i64 = 1461000       // 256 * 12 (sym, tp_cnt, tp0..3, lbrace_pos, is_exp, ...)
 const FN_INST_BASE: i64 = 1465000       // 8192 * 8 (kind:0=norm,1=gfn,2=clos, id, tp_cnt, ty0..3, self_ty)
@@ -1416,7 +1416,7 @@ fn nested_type(ty: i64) -> i64 {
   }
   return 0
 }
-const NOMINAL_PARAM: i64 = 1840000 // 65536, indexed by flat parameter offset
+const NOMINAL_PARAM: i64 = 2900000 // 65536, indexed by flat parameter offset
 
 fn find_struct_field(sid: i64, fsym: i64) -> i64 {
   let cnt = struct_field_cnt(sid)
@@ -2077,8 +2077,13 @@ fn parse_using() -> i64 {
   put(F_HAS_DEFER, 1)
   put(F_GUARD_ARITH, 1)
   if get(G_TOK) == TK_STR {
-    let literal = get(G_STR_RO_FID)
-    chk(get(FN_BASE + literal * 16 + 1) == 0)
+    let literal = FN_BASE + get(G_STR_RO_FID) * 16
+    chk(get(literal + 1) == 0 && get(literal + 2) != 0)
+    if get(literal + 7) != 0 || get(literal + 5) != 0 {
+      let p = FN_SPARAM_BASE + get(literal + 8)
+      chk(get(literal + 9) == 2 && get(literal + 5) == TY_HANDLE)
+      chk(get(p) == TY_U64 && get(p + 1) == TY_U64)
+    }
     parse_primary()
   } else {
     let alloc = owner_runtime(get(G_R6_ALLOC_FID), TY_U64, TY_HANDLE)
@@ -3738,8 +3743,8 @@ fn checked_method(tid: i64, msym: i64, ty: i64) -> i64 {
 
 // Opaque, local-only objects. Two compiler-private scalar lanes contain
 // a concrete type tag and an inline snapshot. No field or constructor name.
-const OBJ_TRAIT: i64 = 2010000 // [128 struct ids] -> trait id + 1
-const OBJ_TYPE: i64 = 2010128  // [128 traits] -> anonymous type, or zero
+const OBJ_TRAIT: i64 = 2970000 // [128 struct ids] -> trait id + 1
+const OBJ_TYPE: i64 = 2970128  // [128 traits] -> anonymous type, or zero
 fn obj_trait(ty: i64) -> i64 {
   if ty < TY_STRUCT_BASE || ty >= TY_STRUCT_BASE + 128 { return -1 }
   return get(OBJ_TRAIT + ty - TY_STRUCT_BASE) - 1
@@ -4477,7 +4482,9 @@ fn parse_byte_index(h: i64, store: i64) -> i64 {
     let p = FN_FPARAM_BASE + get(fb + 6)
     chk(get(fb + 7) == 2 + store && get(fb + 5) == TY_I64)
     chk(get(p) == TY_HANDLE && get(p + 1) == TY_U64)
-    if store != 0 { chk(get(p + 2) == TY_I64) }
+    let src = FN_SPARAM_BASE + get(fb + 8)
+    chk(get(fb + 9) == 2 + store && get(src) == TY_HANDLE && get(src + 1) == TY_U64)
+    if store != 0 { chk(get(p + 2) == TY_I64 && get(src + 2) == TY_I64) }
   }
   mark_ext_used(fid)
   ir_emit(IR_CALL_ARG, TY_HANDLE, -1, h, 0, 0)
