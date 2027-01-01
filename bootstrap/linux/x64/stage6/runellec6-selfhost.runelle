@@ -2428,6 +2428,13 @@ fn parse_using() -> i64 {
   let name = expect_ident()
   chk(loc_find(name) < 0)
   expect_ch(61)
+  if get(G_TOK) == 124 || get(G_TOK) == OP_OROR {
+    let saved = get(F_LOC_CNT)
+    parse_closure_literal(name)
+    parse_block()
+    put(F_LOC_CNT, saved)
+    return 0
+  }
   let drop = owner_runtime(get(G_R6_FREE_FID), TY_HANDLE, TY_I64)
   put(F_HAS_DEFER, 1)
   put(F_GUARD_ARITH, 1)
@@ -3870,13 +3877,16 @@ fn add_capture(cb: i64, n: i64, sym: i64, save_ty: i64, pc: i64) -> i64 {
     i = i + 1
   }
   let lb = LOC_BASE + lid * 8
-  chk(n < 8 && get(lb + 4) == 0 && get(lb + 7) == 0 && ty_is_vec(get(lb + 1)) == 0)
+  chk(n < 8 && get(lb + 7) == 0)
+  if get(cb + 3) == 3 {
+    chk(n == 0 && obj_trait(get(lb + 1)) >= 0 && get(lb + 2) == 0)
+  } else { chk(get(lb + 4) == 0 && ty_is_vec(get(lb + 1)) == 0) }
   put(cb + 4 + n, sym)
   put(cb + 12 + n, get(lb + 1))
   return n + 1
 }
 
-fn parse_closure_literal() -> i64 {
+fn parse_closure_literal(scoped: i64) -> i64 {
   let save_ty = get(G_TY_STK_SP)
   chk(save_ty + 16 <= 512)
   put(G_TY_STK_SP, save_ty + 16)
@@ -3922,6 +3932,7 @@ fn parse_closure_literal() -> i64 {
   let cb = CLOS_CAP_BASE + cid * 20
   put(cb, body_pos)
   put(cb + 1, param_pos)
+  if scoped != 0 { put(cb + 3, 3) }
   let mut ncaps = 0
   let hs = geth(H_SRC)
   let sl = get(G_SLEN)
@@ -3978,7 +3989,11 @@ fn parse_closure_literal() -> i64 {
   }
   put(cb + 2, ncaps)
   let mut env_kind = 0
-  if ncaps == 1 && ty_is_float(get(cb + 12)) == 0 { env_kind = 1 }
+  if scoped != 0 {
+    chk(get(G_TARGET) < 4 && ncaps == 1 && rty == TY_I64 && pc <= 1)
+    if pc == 1 { chk(get(TY_ARG_STK_BASE + save_ty) == TY_I64) }
+    env_kind = 3
+  } else if ncaps == 1 && ty_is_float(get(cb + 12)) == 0 { env_kind = 1 }
   else if ncaps >= 1 { env_kind = 2 }
   put(cb + 3, env_kind)
   // Build env vreg
@@ -3990,7 +4005,7 @@ fn parse_closure_literal() -> i64 {
     let lid = loc_find(get(cb + 4))
     let cvr = get(LOC_BASE + lid * 8 + 3)
     env_vr = coerce_vr(cvr, get(cb + 12), TY_I64)
-  } else {
+  } else if env_kind == 2 {
     let afid = get(G_R6_ALLOC_FID)
     mark_ext_used(afid)
     emit_int_const(ncaps * 8, 0, TY_U64)
@@ -4024,13 +4039,28 @@ fn parse_closure_literal() -> i64 {
     env_vr = coerce_vr(env_h, TY_HANDLE, TY_I64)
   }
   // Allocate closure function symbol (compiled later in Pass 2!)
-  let cfid = fn_alloc(mangle_clos_sym(cid))
+  let csym = mangle_clos_sym(cid)
+  chk(find_fn(csym) < 0)
+  let cfid = fn_alloc(csym)
   put(FN_INST_BASE + cfid * 8, 2)
   put(FN_INST_BASE + cfid * 8 + 1, cid)
   let cfb = FN_BASE + cfid * 16
   put(cfb + 1, 1)
   put(cfb + 5, rty)
   put(FN_BODY_OFF_BASE + cfid, body_pos)
+  if scoped != 0 {
+    // No callable value or environment pointer is exposed. The immutable
+    // object's local dominates this block and both lanes are passed by value.
+    put(FN_SYM_HASH_BASE + (csym & 16383), get(FN_NEXT_BASE + cfid))
+    put(cfb + 15, 1)
+    let obj = loc_find(get(cb + 4))
+    let lb = LOC_BASE + loc_add_scalar(scoped, TY_VOID, 0, -1) * 8
+    put(lb + 5, get(LOC_BASE + obj * 8 + 5))
+    put(lb + 6, pc)
+    put(lb + 7, cfid + 3)
+    put(G_TY_STK_SP, save_ty)
+    return skip_balanced_braces()
+  }
   let clos_ty = intern_fnsig(1, rty, pc, save_ty)
   let clos_sid = clos_ty - TY_STRUCT_BASE
   put(G_TY_STK_SP, save_ty)
@@ -4614,6 +4644,20 @@ fn emit_format(template: i64, off: i64, len: i64) -> i64 {
   return 0
 }
 
+// Scoped literal with a single nominal trait capture. Evaluate the
+// explicit argument before staging the two hidden receiver arguments.
+fn scoped_call(lb: i64) -> i64 {
+  expect_ch(40)
+  let pc = get(lb + 6)
+  if pc != 0 { parse_expr() chk(get(E_TY) == TY_I64) }
+  expect_ch(41)
+  let first = LOC_BASE + get(lb + 5) * 8
+  ir_argument(TY_I64, get(first + 3), 0)
+  ir_argument(TY_I64, get(first + 11), 1)
+  if pc != 0 { ir_argument(TY_I64, get(E_VR0), 2) }
+  return emit_call_finish(0, get(lb + 7) - 3, pc + 2, TY_I64, -1)
+}
+
 fn parse_primary() -> i64 {
   let start_pos = get(D_POS)
   let tok = get(G_TOK)
@@ -4666,7 +4710,7 @@ fn parse_primary() -> i64 {
   if is_kw(KW_FALSE) != 0 { next_tok() emit_int_const(0, 0, TY_BOOL) return 0 }
   if is_kw(KW_IF) != 0 { return parse_if_expr() }
   if is_kw(KW_MATCH) != 0 { return parse_match_expr() }
-  if tok == 124 || tok == OP_OROR { return parse_closure_literal() }
+  if tok == 124 || tok == OP_OROR { return parse_closure_literal(0) }
   if tok == 40 {
     next_tok()
     parse_local_value()
@@ -4745,6 +4789,7 @@ fn parse_primary() -> i64 {
       let clid = loc_find(sym)
       if clid >= 0 {
         let lb = LOC_BASE + clid * 8
+        if get(lb + 7) >= 3 { return scoped_call(lb) }
         let lty = get(lb + 1)
         chk(obj_trait(lty) < 0)
         if ty_is_fn(lty) != 0 {
@@ -4794,6 +4839,7 @@ fn parse_primary() -> i64 {
     }
     // Lower only a checked projection. No owned Handle can reach an
     // expression result, a cast, a free call, a tether or a return.
+    chk(get(LOC_BASE + lid * 8 + 7) < 3)
     if get(LOC_BASE + lid * 8 + 7) != 0 {
       let h = get(LOC_BASE + lid * 8 + 3)
       if get(G_TOK) == 91 { return parse_byte_index(h, 0) }
@@ -8887,10 +8933,15 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
     // Compiled closure body: hidden __env: i64 param right after optional sret
     let cid = get(ib + 1)
     let cb = CLOS_CAP_BASE + cid * 20
-    let env_vr = vr_new(TY_I64, 0)
-    put(PAR_VR_BASE + p_idx, env_vr)
-    put(PAR_TY_BASE + p_idx, TY_I64)
-    p_idx = p_idx + 1
+    let mut env_vr = -1
+    if get(cb + 3) == 3 {
+      p_idx = bind_parameter(get(cb + 4), get(cb + 12), p_idx)
+    } else {
+      env_vr = vr_new(TY_I64, 0)
+      put(PAR_VR_BASE + p_idx, env_vr)
+      put(PAR_TY_BASE + p_idx, TY_I64)
+      p_idx = p_idx + 1
+    }
     put(G_POS, get(cb + 1))
     next_tok()
     if get(G_TOK) == OP_OROR {
