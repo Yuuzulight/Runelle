@@ -8198,7 +8198,11 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
         i = i + 2
         continue
       }
-      if ty != TY_VOID {
+      // A dead immutable result still executes the call and every check.
+      // Only its ABI return-register copy is redundant.
+      if ty != TY_VOID && !(get(G_TARGET) == 0 && get(D_NOOPT) == 0 && get(D_DEBUG) == 0 &&
+          dst >= 0 && get(VR_MUT_BASE + dst) == 0 &&
+          get(VR_START_BASE + dst) == i && get(VR_END_BASE + dst) == i) {
         if ty_is_float(ty) != 0 { store_xmm_to_vr(dst, xmm_fmt(ty), 0) }
         else { store_gpr_to_vr(dst, 0) }
       }
