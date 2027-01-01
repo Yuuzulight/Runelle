@@ -94,6 +94,13 @@ const OP_ARROW: i64 = 136
 const OP_COLONCOLON: i64 = 137
 const OP_FATARROW: i64 = 138
 
+const OP_RANGE: i64 = 139
+const OP_ADD_EQ: i64 = 140
+const OP_SUB_EQ: i64 = 141
+const OP_MUL_EQ: i64 = 142
+const OP_DIV_EQ: i64 = 143
+const OP_MOD_EQ: i64 = 144
+
 // IR Opcodes
 const IR_NOP: i64 = 0
 const IR_CONST_I: i64 = 1
@@ -278,6 +285,7 @@ const G_SAVED_VAL: i64 = 151
 const G_SAVED_LO: i64 = 152
 const G_SAVED_HI: i64 = 153
 const G_SAVED_SUF: i64 = 154
+const F_GUARD_ARITH: i64 = 155
 
 // Per-function resettable state cells 40..99
 const F_IR_CNT: i64 = 40
@@ -1350,6 +1358,12 @@ fn next_tok() -> i64 {
   }
   // Multi-char operators
   let c1 = src_at(p + 1)
+  if c == 46 && c1 == 46 { put(G_POS, p + 2) put(G_TOK, OP_RANGE) return OP_RANGE }
+  if c == 43 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_ADD_EQ) return OP_ADD_EQ }
+  if c == 45 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_SUB_EQ) return OP_SUB_EQ }
+  if c == 42 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_MUL_EQ) return OP_MUL_EQ }
+  if c == 47 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_DIV_EQ) return OP_DIV_EQ }
+  if c == 37 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_MOD_EQ) return OP_MOD_EQ }
   if c == 61 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_EQEQ) return OP_EQEQ }
   if c == 61 && c1 == 62 { put(G_POS, p + 2) put(G_TOK, OP_FATARROW) return OP_FATARROW }
   if c == 33 && c1 == 61 { put(G_POS, p + 2) put(G_TOK, OP_NEQ) return OP_NEQ }
@@ -2454,6 +2468,7 @@ fn fn_arena_reset() -> i64 {
   put(F_LOC_CNT, 0)
   put(F_LBL_CNT, 0)
   put(F_LOOP_CNT, 0)
+  put(F_GUARD_ARITH, 0)
   put(F_LOOP_SP, 0)
   put(F_BRK_SP, 0)
   put(F_CONT_SP, 0)
@@ -3756,7 +3771,7 @@ fn parse_expr_block() -> i64 {
   let mut has_val = 0
   while get(G_TOK) != 125 {
     chk(get(G_TOK) != TK_EOF)
-    if starts_defer() != 0 || is_kw(KW_LET) != 0 || is_kw(KW_WHILE) != 0 || is_kw(KW_GEIS) != 0 || is_kw(KW_RETURN) != 0 || is_kw(KW_BREAK) != 0 || is_kw(KW_CONTINUE) != 0 || is_kw(KW_PROVIDE) != 0 || is_kw(KW_TETHER) != 0 {
+    if starts_defer() != 0 || is_kw(KW_LET) != 0 || is_kw(KW_WHILE) != 0 || is_kw(KW_FOR) != 0 || is_kw(KW_GEIS) != 0 || is_kw(KW_RETURN) != 0 || is_kw(KW_BREAK) != 0 || is_kw(KW_CONTINUE) != 0 || is_kw(KW_PROVIDE) != 0 || is_kw(KW_TETHER) != 0 {
       parse_stmt()
       has_val = 0
     } else {
@@ -4417,6 +4432,26 @@ fn parse_block() -> i64 {
   return 0
 }
 
+fn is_compound() -> i64 {
+  return get(G_TOK) >= OP_ADD_EQ && get(G_TOK) <= OP_MOD_EQ
+}
+
+fn parse_compound(ty: i64, dst: i64) -> i64 {
+  chk(ty == TY_I64 || ty == TY_I32 || ty == TY_U64)
+  put(F_GUARD_ARITH, 1)
+  let tok = get(G_TOK)
+  let op = if tok == OP_ADD_EQ { IR_ADD } else if tok == OP_SUB_EQ { IR_SUB } else if tok == OP_MUL_EQ { IR_MUL } else if tok == OP_DIV_EQ { IR_DIV } else { IR_MOD }
+  next_tok()
+  let old = vr_new(ty, 0)
+  ir_emit(IR_MOV, ty, old, dst, 0, 0)
+  parse_expr()
+  chk(get(E_TY) == ty)
+  let result = vr_new(ty, 0)
+  ir_emit(op, ty, result, old, get(E_VR0), 0)
+  ir_emit(IR_MOV, ty, dst, result, 0, 0)
+  return 0
+}
+
 fn parse_stmt() -> i64 {
   if starts_defer() != 0 { return parse_defer() }
   if is_kw(KW_LET) != 0 {
@@ -4483,9 +4518,35 @@ fn parse_stmt() -> i64 {
     }
     return 0
   }
-  if is_kw(KW_WHILE) != 0 {
+  if is_kw(KW_WHILE) != 0 || is_kw(KW_FOR) != 0 {
+    let ranged = is_kw(KW_FOR)
     next_tok()
+    let saved_loc = get(F_LOC_CNT)
+    let mut iv = -1
+    let mut limit = -1
+    let mut ty = 0
+    let mut inclusive = 0
+    if ranged != 0 {
+      put(F_GUARD_ARITH, 1)
+      let sym = expect_ident()
+      chk(sym_eq_2(expect_ident(), 105, 110) != 0) // contextual "in"
+      // Both bounds see the outer scope and are evaluated exactly once.
+      parse_expr()
+      ty = get(E_TY)
+      chk(ty == TY_I64 || ty == TY_I32 || ty == TY_U64)
+      iv = vr_new(ty, 1)
+      ir_emit(IR_MOV, ty, iv, get(E_VR0), 0, 0)
+      expect_ch(OP_RANGE)
+      if get(G_TOK) == 61 { inclusive = 1 next_tok() }
+      parse_expr()
+      chk(get(E_TY) == ty)
+      limit = vr_new(ty, 0)
+      ir_emit(IR_MOV, ty, limit, get(E_VR0), 0, 0)
+      // The induction home is mutable only to the compiler.
+      loc_add_scalar(sym, ty, 0, iv)
+    }
     let l_cond = lbl_new()
+    let l_step = if ranged != 0 { lbl_new() } else { l_cond }
     let l_end = lbl_new()
     let lp_id = get(F_LOOP_CNT)
     chk(lp_id < 256)
@@ -4495,14 +4556,32 @@ fn parse_stmt() -> i64 {
     put(LOOP_STACK_BASE + sp, lp_id)
     put(F_LOOP_SP, sp + 1)
     put(BRK_STACK_BASE + sp, l_end)
-    put(CONT_STACK_BASE + sp, l_cond)
+    put(CONT_STACK_BASE + sp, l_step)
 
     let ir_beg = ir_emit(IR_LOOP_BEGIN, 0, -1, lp_id, 0, 0)
     put(LOOP_START_BASE + lp_id, ir_beg)
     emit_label_ir(l_cond)
-    parse_expr()
-    ir_emit(IR_BR_IF_NOT, get(E_TY), -1, get(E_VR0), l_end, 0)
+    if ranged != 0 {
+      let test = vr_new(TY_BOOL, 0)
+      ir_emit(if inclusive != 0 { IR_CMP_LE } else { IR_CMP_LT }, ty, test, iv, limit, 0)
+      ir_emit(IR_BR_IF_NOT, TY_BOOL, -1, test, l_end, 0)
+    } else {
+      parse_expr()
+      ir_emit(IR_BR_IF_NOT, get(E_TY), -1, get(E_VR0), l_end, 0)
+    }
     parse_block()
+    if ranged != 0 {
+      emit_label_ir(l_step)
+      if inclusive != 0 {
+        // Avoid forming MAX + 1, including on continue.
+        let last = vr_new(TY_BOOL, 0)
+        ir_emit(IR_CMP_EQ, ty, last, iv, limit, 0)
+        ir_emit(IR_BR_IF, TY_BOOL, -1, last, l_end, 0)
+      }
+      let one = emit_int_const(1, 0, ty)
+      ir_emit(IR_ADD, ty, iv, iv, one, 0)
+      put(F_LOC_CNT, saved_loc)
+    }
     ir_emit(IR_JMP, 0, -1, l_cond, 0, 0)
     emit_label_ir(l_end)
     let ir_end = ir_emit(IR_LOOP_END, 0, -1, lp_id, 0, 0)
@@ -4642,11 +4721,12 @@ fn parse_stmt() -> i64 {
     let sym = get(G_TOK_VAL)
     let saved_pos = get(G_POS)
     next_tok()
-    if get(G_TOK) == 61 {
+    if get(G_TOK) == 61 || is_compound() != 0 {
       let lid = loc_find(sym)
       chk(lid >= 0)
       let lb = LOC_BASE + lid * 8
       chk(get(lb + 2) != 0) // must be mut
+      if is_compound() != 0 { return parse_compound(get(lb + 1), get(lb + 3)) }
       next_tok()
       parse_expr()
       if get(lb + 4) != 0 {
@@ -4671,7 +4751,7 @@ fn parse_stmt() -> i64 {
     if get(G_TOK) == 46 {
       next_tok()
       let fsym = expect_ident()
-      if get(G_TOK) == 61 {
+      if get(G_TOK) == 61 || is_compound() != 0 {
         let lid = loc_find(sym)
         chk(lid >= 0)
         let lb = LOC_BASE + lid * 8
@@ -4679,11 +4759,12 @@ fn parse_stmt() -> i64 {
         let sid = get(lb + 1) - TY_STRUCT_BASE
         let fi = find_struct_field(sid, fsym)
         chk(fi >= 0)
+        let fty = struct_field_ty(sid, fi)
+        let dvr = get(LOC_BASE + (get(lb + 5) + fi) * 8 + 3)
+        if is_compound() != 0 { return parse_compound(fty, dvr) }
         next_tok()
         parse_expr()
-        let fty = struct_field_ty(sid, fi)
         let sv = coerce_vr(get(E_VR0), get(E_TY), fty)
-        let dvr = get(LOC_BASE + (get(lb + 5) + fi) * 8 + 3)
         ir_emit(IR_MOV, fty, dvr, sv, 0, 0)
         return 0
       }
@@ -7684,7 +7765,9 @@ fn compile_fn_body(fid: i64) -> i64 {
   opt_local_cse()
   // Explicit frees and region marks must keep their source lifetime.
   if get(F_HAS_DEFER) == 0 { opt_escape_to_region() }
-  opt_refinement()
+  // Linear range facts can become stale across loop backedges or mutable
+  // updates. Keep arithmetic and bounds checks until a CFG proof is available.
+  if get(F_GUARD_ARITH) == 0 { opt_refinement() }
   opt_dce()
   opt_coalesce_dst()
   if get(G_TARGET) == 2 || get(G_TARGET) == 3 {
