@@ -7,7 +7,7 @@ import shutil
 HERE = Path(__file__).resolve().parent
 
 
-def numeric_source(work):
+def build(work, image, compiler, target, run):
     # No changes to the frozen runtime file or the default compiler/link path.
     base = (work/'runtime.c').read_bytes()
     if sha256(base).hexdigest() != '66a74faa6b7970e94a49df81836e45caf3cc41fc26ae0a497d1d9f5b668ad0da':
@@ -18,11 +18,6 @@ def numeric_source(work):
     # Must match the independently tested numeric.patch result.
     if sha256(numeric).hexdigest() != '9d7f07efeba14c68d18117dddf34b14b6804b2506281b7bbc1813849aeb21f19':
         raise ValueError('async-v1 numeric resolution source mismatch')
-    return numeric
-
-
-def build(work, image, compiler, target, run):
-    numeric = numeric_source(work)
     out = image/'async-v1'
     out.mkdir()
     (work/'async-runtime.c').write_bytes(numeric + b'\n' + (HERE/'wait.inc').read_bytes()
