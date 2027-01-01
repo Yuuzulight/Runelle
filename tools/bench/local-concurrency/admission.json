@@ -1,0 +1,213 @@
+{
+  "files": {
+    "runelle2": "3195b4af06d12cab15960b89c59ba4826fb92d01d4f9fd8a641a2e7c0d0fea38",
+    "rc6_3": "9304b11362b785a1e3a5c4e5e5a228b466ae061177323fc02db8761478b93048",
+    "runtime-stage6-vheap.o": "892f29c8e39a38fc88a38fbbab610be87a33242ee558c8962e6ffdbd08725267",
+    "thread.runelle": "f8597138dfe085cf612efbe0bc771ea044c1feebbf72b00671d9a5bea15fbda7",
+    "client.runelle": "8e75cc1afc9a86b34762c12f5a6e8674ab2ac85d089d8d5ff7857489697ea771",
+    "run.py": "3ff96cd9b30ca07d7f320cc37ef9bd0bc28fcab51c714e3c407f1ee52be073d0",
+    "runelle-thread": "79a276df892011e383720b2a1614b5a16b41409a19cc4fff3206d023eb41fa61",
+    "client.o": "2c7f6ac5dbb2c6742a4b231166e89f64672b110e6205b56263aa5c412d92c439",
+    "thread.o": "979c1e63a36052e92140b257a9a9b920c44bc2641c8d16e30eed83f27e7a9349",
+    "admission.c": "0ec46a55759bb7be04a15d0c6ed1e4b4ea3f80a72c31239dd5b58e119b07d469",
+    "admission.py": "cc0cf380d386b882c71a82983b3598f493d846b5431c225c89479ba306daaae8",
+    "trace": "23880189c3f73e6da400eeaf010bf85deeeb54f7ed4a3b090e8554b8c68f4760",
+    "hold": "ea0cdc23bc23bf3f2b397e67c0e434b220a589931f590ec4596f2a88aaefdc70"
+  },
+  "records": [
+    {
+      "client": "runelle-thread",
+      "clients": 32,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 32,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "runelle-thread",
+      "clients": 32,
+      "delay_ms": 0,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 32,
+      "delay_ms": 0,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "runelle-thread",
+      "clients": 32,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 32,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "runelle-thread",
+      "clients": 64,
+      "delay_ms": 10,
+      "exit": 0,
+      "verified": 192,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 64,
+      "delay_ms": 10,
+      "exit": 0,
+      "verified": 192,
+      "null_events": []
+    },
+    {
+      "client": "runelle-thread",
+      "clients": 64,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 192,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 64,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 192,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 32,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "runelle-thread",
+      "clients": 32,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 32,
+      "delay_ms": 0,
+      "exit": 2,
+      "null_events": [
+        [
+          1,
+          1,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "client": "runelle-thread",
+      "clients": 32,
+      "delay_ms": 0,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 32,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "runelle-thread",
+      "clients": 32,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 96,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 64,
+      "delay_ms": 10,
+      "exit": 0,
+      "verified": 192,
+      "null_events": []
+    },
+    {
+      "client": "runelle-thread",
+      "clients": 64,
+      "delay_ms": 10,
+      "exit": 0,
+      "verified": 192,
+      "null_events": []
+    },
+    {
+      "client": "trace",
+      "clients": 64,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 192,
+      "null_events": []
+    },
+    {
+      "client": "runelle-thread",
+      "clients": 64,
+      "delay_ms": 50,
+      "exit": 0,
+      "verified": 192,
+      "null_events": []
+    },
+    {
+      "client": "hold",
+      "clients": 8,
+      "delay_ms": 0,
+      "exit": 0,
+      "verified": 24,
+      "null_events": []
+    },
+    {
+      "client": "hold",
+      "clients": 16,
+      "delay_ms": 0,
+      "exit": 2,
+      "null_events": [
+        [
+          1,
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          1,
+          0,
+          0
+        ]
+      ]
+    }
+  ]
+}
