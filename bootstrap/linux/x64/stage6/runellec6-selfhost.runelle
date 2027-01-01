@@ -4040,10 +4040,10 @@ fn sym_eq_1(sym: i64) -> i64 {
   return r6_get8(geth(H_POOL), get(sb)) == 95
 }
 
-const FMT_ARGS: i64 = 157 // eight symbols, then eight scalar vregs in the same slots
+const FMT_ARGS: i64 = 157 // eight scalar result vregs
 const G_FMT8_FID: i64 = 165
-const FMT_RHS: i64 = 170 // eight optional right operand symbols
-const FMT_OP: i64 = 178  // eight arithmetic opcodes, zero for simple names
+const FMT_RHS: i64 = 170 // one hole: up to eight operand symbols
+const FMT_OP: i64 = 178  // one hole: seven infix operators and a zero terminator
 
 fn add_capture(cb: i64, n: i64, sym: i64, save_ty: i64, pc: i64) -> i64 {
   let lid = loc_find(sym)
@@ -4147,17 +4147,11 @@ fn parse_closure_literal(scoped: i64) -> i64 {
         let resume = get(G_POS) let saved_position = get(D_POS)
         put(G_POS, p)
         chk(next_tok() == TK_STR)
-        let holes = format_symbols(get(G_TOK_LO), get(G_TOK_HI))
+        ncaps = format_holes(get(G_TOK_LO), get(G_TOK_HI), cb, ncaps, save_ty, pc)
         p = get(G_POS)
         put(G_RODATA_LEN, get(G_TOK_LO))
         put(G_POS, resume) put(D_POS, saved_position)
         put(G_TOK, 123)
-        let mut i = 0
-        while i < holes {
-          ncaps = add_capture(cb, ncaps, get(FMT_ARGS + i), save_ty, pc)
-          if get(FMT_OP + i) != 0 { ncaps = add_capture(cb, ncaps, get(FMT_RHS + i), save_ty, pc) }
-          i = i + 1
-        }
       } else {
         let mut prev = st
         while prev > 0 && src_at(prev - 1) <= 32 { prev = prev - 1 }
@@ -4777,7 +4771,52 @@ fn expect_kw_else() -> i64 { chk(is_kw(KW_ELSE) != 0) next_tok() return 0 }
 // Interpolation has no expression parser re-entry or user format strings.
 const G_FMT_FID: i64 = 156
 
-fn format_symbols(off: i64, len: i64) -> i64 {
+fn format_bin(op: i64, ty: i64, a: i64, b: i64) -> i64 {
+  put(F_GUARD_ARITH, 1)
+  let result = vr_new(ty, 0)
+  ir_emit(op, ty, result, a, b, 0)
+  return result
+}
+
+// Each term folds */% left to right. Reduce the pending +/- before
+// starting the next term, without negating or reassociating operands.
+fn format_value(slot: i64) -> i64 {
+  let mut i = 0
+  let mut ty = 0
+  let mut sum = 0
+  let mut pending = 0
+  let mut term = 0
+  let mut product = 0
+  while 1 {
+    let loc = loc_find(get(FMT_RHS + i))
+    chk(loc >= 0)
+    let t = get(LOC_BASE + loc * 8 + 1)
+    if i == 0 {
+      chk(t == TY_I32 || t == TY_I64 || t == TY_U64 || t == TY_BOOL)
+      ty = t
+    } else { chk(t == ty && t != TY_BOOL) }
+    let value = local_vr(loc)
+    term = if product == 0 { value } else { format_bin(product, ty, term, value) }
+    let op = get(FMT_OP + i)
+    if op == IR_MUL || op == IR_DIV || op == IR_MOD {
+      product = op
+    } else {
+      sum = if pending == 0 { term } else { format_bin(pending, ty, sum, term) }
+      if op == 0 { break }
+      pending = op
+      product = 0
+    }
+    i = i + 1
+  }
+  put(FMT_ARGS + slot, sum)
+  return ty
+}
+
+// Capture discovery (cb != 0) and emission share the decoded grammar.
+// Neither phase recursively invokes the expression parser.
+fn format_holes(off: i64, len: i64, cb: i64, captures: i64, save_ty: i64, pc: i64) -> i64 {
+  let mut ncaps = captures
+  let mut kinds = 0
   chk(len <= 4096)
   let ro = geth(H_RODATA)
   let end = off + len
@@ -4790,36 +4829,36 @@ fn format_symbols(off: i64, len: i64) -> i64 {
       chk(pos < end)
       if r6_get8(ro, pos) == c { pos = pos + 1 continue }
       chk(c == 123 && count < 8)
-      let mut op = 0
+      let mut i = 0
       while 1 {
-        chk(pos < end && is_alpha(r6_get8(ro, pos)) != 0)
+        chk(i < 8 && pos < end && is_alpha(r6_get8(ro, pos)) != 0)
         let start = pos
         while pos < end && is_alnum(r6_get8(ro, pos)) != 0 { pos = pos + 1 }
         chk(pos - start <= 512)
         let sym = intern_bytes(ro, start, pos - start)
-        if op != 0 {
-          put(FMT_RHS + count, sym)
-          break
-        }
-        put(FMT_ARGS + count, sym)
+        if cb != 0 { ncaps = add_capture(cb, ncaps, sym, save_ty, pc) }
+        put(FMT_RHS + i, sym)
         chk(pos < end)
         let ch = r6_get8(ro, pos)
         if ch == 125 { break }
         while pos < end && r6_get8(ro, pos) == 32 { pos = pos + 1 }
         chk(pos < end)
         let token = r6_get8(ro, pos)
-        op = if token == 43 { IR_ADD } else if token == 45 { IR_SUB } else if token == 42 { IR_MUL } else if token == 47 { IR_DIV } else { IR_MOD }
+        let op = if token == 43 { IR_ADD } else if token == 45 { IR_SUB } else if token == 42 { IR_MUL } else if token == 47 { IR_DIV } else { IR_MOD }
         chk(op != IR_MOD || token == 37)
+        put(FMT_OP + i, op)
+        i = i + 1
         pos = pos + 1
         while pos < end && r6_get8(ro, pos) == 32 { pos = pos + 1 }
       }
-      chk(pos < end && r6_get8(ro, pos) == 125)
       pos = pos + 1
-      put(FMT_OP + count, op)
+      put(FMT_OP + i, 0)
+      if cb == 0 { kinds = kinds | shl(format_value(count), count * 4) }
       count = count + 1
     }
   }
-  return count
+  if cb != 0 { return ncaps }
+  return emit_format(off, len, count, kinds)
 }
 
 fn literal_handle(ro_off: i64, slen: i64) -> i64 {
@@ -4837,30 +4876,7 @@ fn literal_handle(ro_off: i64, slen: i64) -> i64 {
   return dst
 }
 
-fn emit_format(off: i64, len: i64) -> i64 {
-  let count = format_symbols(off, len)
-  let mut kinds = 0
-  let mut slot = 0
-  while slot < count {
-    let loc = loc_find(get(FMT_ARGS + slot))
-    chk(loc >= 0)
-    let b = LOC_BASE + loc * 8
-    let ty = get(b + 1)
-    chk(ty == TY_I32 || ty == TY_I64 || ty == TY_U64 || ty == TY_BOOL)
-    kinds = kinds | shl(ty, slot * 4)
-    let mut value = get(b + 3)
-    let op = get(FMT_OP + slot)
-    if op != 0 {
-      let rhs = loc_find(get(FMT_RHS + slot))
-      chk(ty != TY_BOOL && rhs >= 0 && get(LOC_BASE + rhs * 8 + 1) == ty)
-      put(F_GUARD_ARITH, 1)
-      let result = vr_new(ty, 0)
-      ir_emit(op, ty, result, value, local_vr(rhs), 0)
-      value = result
-    }
-    put(FMT_ARGS + slot, value)
-    slot = slot + 1
-  }
+fn emit_format(off: i64, len: i64, count: i64, kinds: i64) -> i64 {
   // Finish every potentially trapping computation before acquiring the literal.
   let template = literal_handle(off, len)
   let width = if count > 4 { 8 } else { 4 }
@@ -4943,7 +4959,7 @@ fn parse_primary() -> i64 {
     let ro_off = get(G_TOK_LO)
     let slen = get(G_TOK_HI)
     next_tok()
-    if fmt != 0 { return emit_format(ro_off, slen) }
+    if fmt != 0 { return format_holes(ro_off, slen, 0, 0, 0, 0) }
     return scalar_result(TY_HANDLE, literal_handle(ro_off, slen))
   }
   if is_kw(KW_TRUE) != 0 { next_tok() emit_int_const(1, 0, TY_BOOL) return 0 }

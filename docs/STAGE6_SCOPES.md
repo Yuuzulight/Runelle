@@ -174,23 +174,35 @@ opening quote. Ordinary literals retain their bytes, including braces.
 Use doubled braces for literal braces in a formatted string.
 
 The template evaluates up to eight substitutions from left to right.
-A hole accepts a local name (including a parameter) or a single arithmetic
-operation between two names, as in `f"cost={units * price} left={total-used}"`.
-Both operands must have exactly the same integer type. The operators
-`+`, `-`, `*`, `/` and `%` allow ASCII spaces immediately around the operator.
-Signed overflow, zero divisors and signed minimum divided or reduced modulo
-negative one trap with exit 3. Unsigned arithmetic wraps. Holes evaluate left to right, with the left operand first. All arithmetic
-runs before the hidden template handle is allocated.
+A hole accepts one to eight local names (including parameters) separated
+by arithmetic operators. For example, `f"due={base + units * price - credit}"`
+multiplies `units` by `price`, adds that product to `base`, then subtracts
+`credit`. The operators `*`, `/` and `%` bind more tightly than `+` and
+`-`. Operators of equal precedence group left to right. ASCII spaces
+are allowed around operators, but not adjacent to the braces.
+
+Every arithmetic operand must have the same integer type. A lone Boolean
+name remains valid. Each occurrence counts toward the eight-name limit,
+even for repeated names. One name may contain at most 512 bytes.
+Bind literals, calls, field accesses and parenthesized or longer expressions
+to local names first.
+
+Each term evaluates eagerly, and a completed addition or subtraction
+runs before the next term. Signed overflow, zero divisors and signed
+minimum divided or reduced modulo negative one trap with exit 3. For
+example, `{max+one-one}` still traps when the first sum overflows.
+Unsigned arithmetic wraps. All arithmetic runs before allocation of the
+hidden template handle.
 
 Values render in decimal for `i32`, `i64`, `u64`
-or as `true` and `false` for `Bool`. Bind literals, calls, field accesses and
-longer expressions to local names first. Invalid names, unpaired braces, unsupported types and templates
+or as `true` and `false` for `Bool`. Invalid names, unpaired braces,
+unsupported types and templates
 over 4,096 decoded bytes fail at compile time. The closure capture scanner
 uses the same decoded hole parser as the emitter. For example,
 `let show = || -> str { f"count={count} {{units}}" }` captures the
 current value of `count` directly. Ordinary strings and doubled braces
-create no captures. Each occurrence uses a substitution slot, even when
-several holes refer to one captured value.
+create no captures. Each distinct captured name uses one capture slot,
+even when several terms or holes refer to it.
 
 Link the matching Stage 6 vheap runtime. Its private format helpers consume
 the hidden literal handle and return one owned string. Templates with
