@@ -46,6 +46,12 @@ jobs:
       - name: Setup Wasmtime
         uses: bytecodealliance/actions/wasmtime/setup@v1
 
+      - name: Stage 6 native I/O fixtures
+        run: python3 tests/stage6-io.py
+
+      - name: Stage 6 OpenSSL verification on loopback
+        run: python3 tests/stage6-tls.py
+
       - name: Verify toolchains
         run: |
           set -euo pipefail
@@ -300,6 +306,9 @@ jobs:
         with:
           arch: x64
 
+      - name: Stage 6 native I/O fixtures
+        run: python tests/stage6-io.py
+
       - name: Verify toolchains
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -464,6 +473,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Stage 6 native I/O fixtures
+        run: python3 tests/stage6-io.py
 
       - name: Verify Apple Silicon host and toolchains
         run: |
@@ -640,6 +652,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc binutils
+
+      - name: Stage 6 native I/O fixtures
+        run: python3 tests/stage6-io.py
+
+      - name: Stage 6 OpenSSL verification on loopback
+        run: python3 tests/stage6-tls.py
 
       - name: Verify Linux ARM64 host and toolchains
         run: |
