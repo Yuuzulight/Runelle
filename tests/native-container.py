@@ -100,6 +100,10 @@ skip link'
 skip app
 link app'
     test "$("./core cache/app")" = 41
+    printf '%s' '{"entry":"app","modules":{"app":{"src":"app.runelle","deps":["base"]},"base":{"src":"base.runelle"}}}' > project.json
+    runelle2-graph-core build --rc6 /tools/bin/rc6_3 --rt6 /tools/bin/runtime-stage6-vheap.o \
+        --cc /usr/bin/cc --cache-dir "/tmp/from manifest" --manifest project.json --json
+    test "$("./from manifest/app")" = 41
 fi
 printf '%s' '{"entry":"main","out":"build/demo","modules":{"main":{"src":"clean.runelle"}}}' > runelle2.json
 runelle2 build-graph --json

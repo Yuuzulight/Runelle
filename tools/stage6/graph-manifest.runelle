@@ -1,0 +1,517 @@
+// Private, host-only graph-core manifest adapter. No tools or arbitrary
+// arguments may be selected by project data.
+module graph_manifest
+import s6_json
+import s6_utf8
+
+extern fn r6_eprint_str(s: str) -> i64
+extern fn r6_graph_host() -> i64
+extern fn r6_file_open(path: Handle, mode: i64) -> Handle
+extern fn r6_stream_read(stream: Handle, n: u64) -> Handle
+extern fn r6_file_close(stream: Handle) -> i64
+extern fn r6_cwd() -> Handle
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_realloc(h: Handle, n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_copy(dst: Handle, off: u64, src: Handle, start: u64, n: u64) -> i64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+
+// Read through short reads, check an extra byte and close on every exit.
+export fn graph_bounded_read(path: Handle, cap: u64) -> Handle {
+  let stream = r6_file_open(path, 0)
+  if u64(stream) == 0u64 { return Handle(0u64) }
+  let mut data = r6_alloc(0u64)
+  let mut used = 0u64
+  let mut ok = 0
+  while used <= cap {
+    let mut want = cap + 1u64 - used
+    if want > 16384u64 { want = 16384u64 }
+    let chunk = r6_stream_read(stream, want)
+    if u64(chunk) == 0u64 { break }
+    let n = r6_len(chunk)
+    if n == 0u64 {
+      r6_free(chunk)
+      ok = 1
+      break
+    }
+    if used + n > cap {
+      r6_free(chunk)
+      break
+    }
+    data = r6_realloc(data, used + n)
+    r6_copy(data, used, chunk, 0u64, n)
+    r6_free(chunk)
+    used = used + n
+  }
+  let closed = r6_file_close(stream)
+  if closed != 0 || ok == 0 {
+    r6_free(data)
+    return Handle(0u64)
+  }
+  return data
+}
+
+// Validate once with the standard library. Then walk the validated tokens in
+// document order. Each row owns its decoded key/string and records the row
+// after its subtree. Row zero represents an absent field, and owns no strings.
+const MAX_VALUES: i64 = 4096
+const MAX_BYTES: u64 = 1048576u64
+
+fn ref_at(table: Handle, idx: i64) -> Handle {
+  return Handle(u64(r6_get64(table, u64(idx))))
+}
+
+fn skip_ws(src: Handle, pos: u64) -> u64 {
+  let mut i = pos
+  while i < r6_len(src) && r6_get8(src,i) <= 32 { i = i+1u64 }
+  return i
+}
+
+fn read_string(src: Handle, pos: u64, tree: Handle, slot: i64) -> u64 {
+  let mut i = pos+1u64
+  let mut escaped = 0
+  while r6_get8(src,i) != 34 {
+    if r6_get8(src,i) == 92 {
+      escaped = 1
+      i = i+1u64
+    }
+    i = i+1u64
+  }
+  let mut value = Handle(0u64)
+  if escaped == 0 {
+    value = r6_alloc(i-pos-1u64)
+    r6_copy(value,0u64,src,pos+1u64,i-pos-1u64)
+  } else {
+    // json_get_str expects an object. Wrap just this validated token.
+    let field = "{\"s\":"
+    let key = "s"
+    let buf = r6_alloc(i-pos+7u64)
+    r6_copy(buf,0u64,field,0u64,5u64)
+    r6_copy(buf,5u64,src,pos,i-pos+1u64)
+    r6_set8(buf,i-pos+6u64,125)
+    value = json_get_str(buf,key)
+    r6_free(field)
+    r6_free(key)
+    r6_free(buf)
+    // Nonempty escaped input decoding to empty signals an unpaired surrogate.
+    if r6_len(value) == 0u64 { r6_free(value) return 0u64 }
+    let mut j = 0u64
+    while j < r6_len(value) {
+      if r6_get8(value,j) == 0 { r6_free(value) return 0u64 }
+      j = j+1u64
+    }
+  }
+  r6_set64(tree,u64(slot),i64(u64(value)))
+  return i+1u64
+}
+
+fn after(tree: Handle, idx: i64) -> i64 { return r6_get64(tree,u64(idx*4)) }
+fn kind(tree: Handle, idx: i64) -> i64 { return r6_get64(tree,u64(idx*4+1)) }
+fn value_at(tree: Handle, idx: i64) -> Handle { return ref_at(tree,idx*4+3) }
+
+fn index_value(src: Handle, pos: u64, tree: Handle, row: i64) -> u64 {
+  let tag = r6_get8(src,pos)
+  r6_set64(tree,u64(row*4+1),tag)
+  let mut i = pos
+  if tag == 34 {
+    i = read_string(src,i,tree,row*4+3)
+  } else if tag == 123 || tag == 91 {
+    i = skip_ws(src,i+1u64)
+    let mut children = 0
+    while r6_get8(src,i) != tag+2 {
+      let child = r6_get64(tree,0u64)+1
+      if child > MAX_VALUES { return 0u64 }
+      r6_set64(tree,0u64,child)
+      if tag == 123 {
+        // Limit per-object duplicate checking, including ignored metadata.
+        if children >= 256 { return 0u64 }
+        i = read_string(src,i,tree,child*4+2)
+        if i == 0u64 { return 0u64 }
+        let mut prev = row+1
+        while prev < child {
+          if r6_str_eq(ref_at(tree,prev*4+2),ref_at(tree,child*4+2)) != 0 { return 0u64 }
+          prev = after(tree,prev)
+        }
+        i = skip_ws(src,skip_ws(src,i)+1u64)
+      }
+      i = index_value(src,i,tree,child)
+      if i == 0u64 { return 0u64 }
+      children = children+1
+      i = skip_ws(src,i)
+      if r6_get8(src,i) == 44 { i = skip_ws(src,i+1u64) }
+    }
+    i = i+1u64
+  } else {
+    while i < r6_len(src) {
+      let c = r6_get8(src,i)
+      if c <= 32 || c == 44 || c == 93 || c == 125 { break }
+      i = i+1u64
+    }
+  }
+  r6_set64(tree,u64(row*4),r6_get64(tree,0u64)+1)
+  return i
+}
+
+fn lookup(tree: Handle, row: i64, key: str) -> i64 {
+  let mut idx = row+1
+  let mut found = 0
+  while idx < after(tree,row) {
+    if r6_str_eq(ref_at(tree,idx*4+2),key) != 0 {
+      if kind(tree,idx) != 110 { found = idx }
+      break
+    }
+    idx = after(tree,idx)
+  }
+  r6_free(key)
+  return found
+}
+
+// Boolean flags default when absent. A type mismatch can never match zero/one.
+fn flag_at(tree: Handle, row: i64, key: str, fallback: i64) -> i64 {
+  let idx = lookup(tree,row,key)
+  if idx == 0 { return fallback }
+  if kind(tree,idx) == 116 { return 1 }
+  if kind(tree,idx) == 102 { return 0 }
+  return -1
+}
+
+fn complain(msg: str) -> i64 {
+  r6_eprint_str(msg)
+  r6_free(msg)
+  return -1
+}
+
+fn equals_lit(value: Handle, lit: str) -> i64 {
+  let result = r6_str_eq(value,lit)
+  r6_free(lit)
+  return result
+}
+
+fn clone_arg(value: Handle) -> Handle {
+  let copy = r6_alloc(r6_len(value))
+  r6_copy(copy,0u64,value,0u64,r6_len(value))
+  return copy
+}
+
+fn sep(c: i64) -> i64 {
+  if c == 47 || (c == 92 && r6_graph_host() == 3) { return 1 }
+  return 0
+}
+
+// Resolve from a normalized, absolute directory. Do not collapse parent
+// traversal across potential symlinks, or accept drive-relative/UNC paths.
+fn resolve_path(dir: Handle, file: Handle) -> Handle {
+  if u64(file) == 0u64 { return file }
+  let n = r6_len(file)
+  let null_h = Handle(0u64)
+  if n == 0u64 || n > 4096u64 || r6_len(dir) > 4096u64 { return null_h }
+  let win = r6_graph_host() == 3
+  let mut slash_byte = 47
+  let mut start = 0u64
+  let first = r6_get8(file,0u64)
+  if win {
+    slash_byte = 92
+    if sep(first) != 0 { return null_h }
+    if n > 1u64 && r6_get8(file,1u64) == 58 {
+      if n < 3u64 || sep(r6_get8(file,2u64)) == 0 { return null_h }
+      if (first < 65 || first > 90) && (first < 97 || first > 122) { return null_h }
+      start = 3u64
+    }
+  } else if first == 47 { start = 1u64 }
+  let buf = r6_alloc(n+r6_len(dir)+1u64)
+  let mut used = start
+  if start == 0u64 {
+    used = r6_len(dir)
+    r6_copy(buf,0u64,dir,0u64,used)
+  } else {
+    r6_copy(buf,0u64,file,0u64,start)
+    r6_set8(buf,used-1u64,slash_byte)
+  }
+  let mut i = start
+  while i <= n {
+    if i == n || sep(r6_get8(file,i)) != 0 {
+      let size = i-start
+      if size > 0u64 && (size != 1u64 || r6_get8(file,start) != 46) {
+        if (size == 2u64 && r6_get8(file,start) == 46 && r6_get8(file,start+1u64) == 46) || (win && (r6_get8(file,i-1u64) == 46 || r6_get8(file,i-1u64) == 32)) {
+          r6_free(buf)
+          return null_h
+        }
+        if sep(r6_get8(buf,used-1u64)) == 0 {
+          r6_set8(buf,used,slash_byte)
+          used = used+1u64
+        }
+        r6_copy(buf,used,file,start,size)
+        used = used+size
+      }
+      start = i+1u64
+    } else if win && r6_get8(file,i) == 58 {
+      r6_free(buf)
+      return null_h
+    }
+    i = i+1u64
+  }
+  return r6_realloc(buf,used)
+}
+
+fn overlap(file: Handle, dir: Handle) -> i64 {
+  let n = r6_len(dir)
+  if r6_len(file) < n { return 0 }
+  let mut i = 0u64
+  while i < n {
+    let mut a = r6_get8(file,i)
+    let mut b = r6_get8(dir,i)
+    if r6_graph_host() >= 2 {
+      if a >= 65 && a <= 90 { a = a+32 }
+      if b >= 65 && b <= 90 { b = b+32 }
+    }
+    if a != b { return 0 }
+    i = i+1u64
+  }
+  if r6_len(file) == n { return 1 }
+  return sep(r6_get8(file,n))
+}
+
+fn is_json_file(file: Handle) -> i64 {
+  let n = r6_len(file)
+  if n < 5u64 { return 0 }
+  let tail = r6_alloc(5u64)
+  r6_copy(tail,0u64,file,n-5u64,5u64)
+  let result = equals_lit(tail,".json")
+  r6_free(tail)
+  return result
+}
+
+// Option slots contain borrowed CLI handles. A manifest can only supply
+// graph data, never a compiler, runtime, linker or free-form flags.
+const CACHE_OPT: i64 = 0
+const ENTRY_OPT: i64 = 1
+const TARGET_OPT: i64 = 2
+const JSON_OPT: i64 = 3
+
+fn project_file(args: Handle, argc: i64, opts: Handle, cwd: Handle) -> Handle {
+  let null_h = Handle(0u64)
+  if argc < 8 || equals_lit(ref_at(args,2),"--rc6") == 0 || equals_lit(ref_at(args,4),"--rt6") == 0 || equals_lit(ref_at(args,6),"--cc") == 0 { return null_h }
+  let mut file = null_h
+  let mut project = 0
+  let mut i = 8
+  while i < argc {
+    let opt = ref_at(args,i)
+    i = i+1
+    if r6_len(opt) == 0u64 { return null_h }
+    if equals_lit(opt,"--json") != 0 {
+      r6_set64(opts,u64(JSON_OPT),1)
+    } else if r6_get8(opt,0u64) != 45 {
+      if u64(file) != 0u64 { return null_h }
+      file = opt
+      project = 1-is_json_file(file)
+    } else {
+      if i >= argc { return null_h }
+      let value = ref_at(args,i)
+      if r6_len(value) == 0u64 { return null_h }
+      i = i+1
+      let mut slot = -1
+      if equals_lit(opt,"--cache-dir") != 0 { slot = CACHE_OPT }
+      else if equals_lit(opt,"--entry") != 0 { slot = ENTRY_OPT }
+      else if equals_lit(opt,"--target") != 0 { slot = TARGET_OPT }
+      else {
+        if u64(file) != 0u64 { return null_h }
+        if equals_lit(opt,"--project") != 0 || equals_lit(opt,"-p") != 0 { project = 1 }
+        else if equals_lit(opt,"--manifest") == 0 && equals_lit(opt,"-m") == 0 { return null_h }
+        file = value
+      }
+      if slot >= 0 { r6_set64(opts,u64(slot),i64(u64(value))) }
+    }
+  }
+  let mut path = file
+  if u64(file) == 0u64 { path = "runelle2.json" }
+  if project != 0 {
+    let tail = "/runelle2.json"
+    path = r6_str_concat(file,tail)
+    r6_free(tail)
+  }
+  let full = resolve_path(cwd,path)
+  if u64(path) != u64(file) { r6_free(path) }
+  return full
+}
+
+fn native_target(target: Handle) -> i64 {
+  if u64(target) == 0u64 { return 1 }
+  let host = r6_graph_host()
+  if host == 1 { return equals_lit(target,"arm64-elf") }
+  if host == 2 { return equals_lit(target,"arm64-macho") }
+  if host == 3 { return equals_lit(target,"win64-coff") }
+  return equals_lit(target,"linux-x64") | equals_lit(target,"x64-elf")
+}
+
+fn append_owned(out: Handle, value: Handle) -> i64 {
+  let slot = r6_get64(out,0u64)
+  r6_set64(out,u64(slot),i64(u64(value)))
+  return r6_set64(out,0u64,slot+1)
+}
+
+fn schema(tree: Handle, opts: Handle, file: Handle, dir: Handle, cwd: Handle, out: Handle) -> i64 {
+  if flag_at(tree,1,"stage4Compat",0) != 0 {
+    return complain("error: manifest requires host Stage-6 with output in the private cache")
+  }
+  let mut target = ref_at(opts,TARGET_OPT)
+  if u64(target) == 0u64 {
+    let idx = lookup(tree,1,"target")
+    if idx != 0 && kind(tree,idx) != 34 { return 0 }
+    target = value_at(tree,idx)
+  }
+  if native_target(target) == 0 { return complain("error: manifest target differs from host") }
+
+  let cache_opt = ref_at(opts,CACHE_OPT)
+  let mut cache = Handle(0u64)
+  if u64(cache_opt) != 0u64 {
+    cache = resolve_path(cwd,cache_opt)
+  } else {
+    let idx = lookup(tree,1,"cacheDir")
+    if idx == 0 {
+      let fallback = ".runelle-graph-core"
+      cache = resolve_path(dir,fallback)
+      r6_free(fallback)
+    } else { cache = resolve_path(dir,value_at(tree,idx)) }
+  }
+  if u64(cache) == 0u64 { return 0 }
+  append_owned(out,"--cache-dir")
+  append_owned(out,cache)
+  if overlap(file,cache) != 0 { return 0 }
+  let output = lookup(tree,1,"out")
+  if output != 0 {
+    let requested = resolve_path(dir,value_at(tree,output))
+    if u64(requested) == 0u64 { return 0 }
+    let tail = if r6_graph_host() == 3 { "app.exe" } else { "app" }
+    let expected = resolve_path(cache,tail)
+    r6_free(tail)
+    let matches = u64(expected) != 0u64 && r6_str_eq(requested,expected) != 0
+    r6_free(requested)
+    if u64(expected) != 0u64 { r6_free(expected) }
+    if matches == 0 { return complain("error: manifest out must match the private cache application path") }
+  }
+
+  let list = lookup(tree,1,"modules")
+  if kind(tree,list) != 123 && kind(tree,list) != 91 { return 0 }
+  let mut entry = ref_at(opts,ENTRY_OPT)
+  if u64(entry) == 0u64 {
+    let idx = lookup(tree,1,"entry")
+    if idx != 0 && kind(tree,idx) != 34 { return 0 }
+    entry = value_at(tree,idx)
+  }
+  append_owned(out,"--entry")
+  // A row-local entry or lib:false may determine the entry later.
+  append_owned(out,"")
+  if r6_get64(opts,u64(JSON_OPT)) != 0 { append_owned(out,"--json") }
+
+  let mut row = list+1
+  let mut modules = 0
+  let mut edges = 0
+  let mut selected = Handle(0u64)
+  while row < after(tree,list) {
+    if kind(tree,row) != 123 || modules >= 128 { return 0 }
+    modules = modules+1
+    let mut name = ref_at(tree,row*4+2)
+    if kind(tree,list) == 91 { name = value_at(tree,lookup(tree,row,"name")) }
+    if u64(name) == 0u64 || r6_len(name) == 0u64 { return 0 }
+    let mut main_row = flag_at(tree,row,"entry",0)
+    if main_row < 0 { return 0 }
+    if u64(entry) != 0u64 && r6_str_eq(entry,name) != 0 { main_row = 1 }
+    let lib = flag_at(tree,row,"lib",1-main_row)
+    if lib < 0 || (main_row != 0 && lib != 0) { return 0 }
+    if lib == 0 {
+      if u64(selected) != 0u64 { return 0 }
+      selected = name
+    }
+    let source = resolve_path(dir,value_at(tree,lookup(tree,row,"src")))
+    if u64(source) == 0u64 { return 0 }
+    append_owned(out,"--module")
+    append_owned(out,clone_arg(name))
+    append_owned(out,source)
+    let deps = lookup(tree,row,"deps")
+    if deps != 0 {
+      if kind(tree,deps) != 91 { return 0 }
+      let mut dep = deps+1
+      while dep < after(tree,deps) {
+        if edges >= 1024 || kind(tree,dep) != 34 { return 0 }
+        edges = edges+1
+        append_owned(out,"--dep")
+        append_owned(out,clone_arg(value_at(tree,dep)))
+        dep = after(tree,dep)
+      }
+    }
+    row = after(tree,row)
+  }
+  if u64(selected) == 0u64 || (u64(entry) != 0u64 && r6_str_eq(entry,selected) == 0) {
+    return complain("error: manifest requires exactly one application entry")
+  }
+  r6_free(ref_at(out,11))
+  r6_set64(out,11u64,i64(u64(clone_arg(selected))))
+  return 1
+}
+
+fn expand_project(file: Handle, cwd: Handle, opts: Handle, args: Handle, out: Handle) -> i64 {
+  let src = graph_bounded_read(file,MAX_BYTES)
+  if u64(src) == 0u64 { return complain("error: unreadable manifest or exceeds 1 MiB") }
+  let tree = r6_alloc(u64(MAX_VALUES+1)*32u64)
+  r6_set64(tree,0u64,1)
+  let mut ok = 0
+  if utf8_valid(src) != 0 && json_validate(src) != 0 && index_value(src,skip_ws(src,0u64),tree,1) != 0u64 && kind(tree,1) == 123 {
+    let mut n = r6_len(file)
+    while n > 0u64 && sep(r6_get8(file,n-1u64)) == 0 { n = n-1u64 }
+    let dir = r6_alloc(n)
+    r6_copy(dir,0u64,file,0u64,n)
+    let mut i = 1
+    while i < 8 {
+      append_owned(out,clone_arg(ref_at(args,i)))
+      i = i+1
+    }
+    ok = schema(tree,opts,file,dir,cwd,out)
+    r6_free(dir)
+  }
+  r6_free(src)
+  let mut j = 1
+  while j <= r6_get64(tree,0u64) {
+    let key = ref_at(tree,j*4+2)
+    let value = value_at(tree,j)
+    if u64(key) != 0u64 { r6_free(key) }
+    if u64(value) != 0u64 { r6_free(value) }
+    j = j+1
+  }
+  r6_free(tree)
+  return ok
+}
+
+// Borrow CLI handles. On success the caller owns slots [1,argc) and the
+// returned table. No input handle or JSON handle escapes the expansion.
+export fn manifest_args(args: Handle, argc: i64) -> Handle {
+  let opts = r6_alloc(32u64)
+  let cwd = r6_cwd()
+  // 13 fixed slots, 128 module triples and 1024 dependency pairs.
+  let out = r6_alloc(2445u64*8u64)
+  r6_set64(out,0u64,1)
+  let mut ok = 0
+  if u64(cwd) != 0u64 {
+    let file = project_file(args,argc,opts,cwd)
+    if u64(file) != 0u64 {
+      ok = expand_project(file,cwd,opts,args,out)
+      r6_free(file)
+    }
+    r6_free(cwd)
+  }
+  r6_free(opts)
+  if ok == 1 { return out }
+  let mut i = 1
+  while i < r6_get64(out,0u64) {
+    r6_free(ref_at(out,i))
+    i = i+1
+  }
+  r6_free(out)
+  if ok == 0 { complain("error: invalid graph manifest, unsupported options or limits exceeded") }
+  return Handle(0u64)
+}

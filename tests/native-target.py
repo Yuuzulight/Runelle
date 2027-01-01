@@ -159,8 +159,8 @@ def exercise(kit, work, cores, output):
     run(sys.executable, '-I', TESTS / 'native-migrate.py', tool('-migrate'), '--preview-only')
     if cores:
         run(sys.executable, '-I', TESTS / 'native-graph-core.py', binaries)
-        if manifest['target'] == 'linux-x64':
-            run(sys.executable, '-I', TESTS / 'native-graph-build.py', binaries, timeout=180)
+        for check in ('build', 'manifest', 'lock'):
+            run(sys.executable, '-I', TESTS / f'native-graph-{check}.py', binaries, timeout=240)
         if not WIN:
             # Simulate modifications between the Runelle preflight and commit.
             probe = work / 'replace probe'

@@ -1,9 +1,14 @@
 program
+import graph_manifest
 
 // Pure Stage-6, read-only preparation of a topological rebuild plan.
 // Supply compiler-emitted RMI1 snapshots of one target, compiler and graph.
 // "-" as the previous RMI marks a cold module. Optional --sources detects
 // body-only edits. Only explicit build mode invokes the compiler and linker.
+extern fn r6_graph_host() -> i64
+extern fn r6_graph_executable(path: Handle) -> i64
+extern fn r6_graph_lock(cache: Handle) -> i64
+extern fn r6_graph_sha256(path: Handle) -> Handle
 extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
 extern fn r6_spawn_capture_timed(cmd: Handle, ms: i64, cancel: Handle) -> Handle
 extern fn r6_rename(src: Handle, dst: Handle) -> i64
@@ -26,9 +31,6 @@ extern fn r6_str_eq(a: str, b: str) -> i64
 extern fn r6_str_concat(a: str, b: str) -> String
 extern fn r6_print_str(s: str) -> i64
 extern fn r6_eprint_str(s: str) -> i64
-extern fn r6_file_open(path: Handle, mode: i64) -> Handle
-extern fn r6_stream_read(stream: Handle, n: u64) -> Handle
-extern fn r6_file_close(stream: Handle) -> i64
 extern fn r6_vheap_live_handles() -> u64
 
 const FILE_LIMIT: u64 = 1048576u64
@@ -50,41 +52,7 @@ fn same(value: Handle, expected: str) -> i64 {
 // Borrow the path, return an owned snapshot or null. Read through short
 // reads and probe one byte past the limit. Always consume the stream.
 fn snapshot(path: Handle) -> Handle {
-  return bounded_read(path, FILE_LIMIT)
-}
-
-fn bounded_read(path: Handle, cap: u64) -> Handle {
-  let stream = r6_file_open(path, 0)
-  if u64(stream) == 0u64 { return Handle(0u64) }
-  let mut data = r6_alloc(0u64)
-  let mut used = 0u64
-  let mut ok = 0
-  while used <= cap {
-    let mut want = cap + 1u64 - used
-    if want > 16384u64 { want = 16384u64 }
-    let chunk = r6_stream_read(stream, want)
-    if u64(chunk) == 0u64 { break }
-    let n = r6_len(chunk)
-    if n == 0u64 {
-      r6_free(chunk)
-      ok = 1
-      break
-    }
-    if used + n > cap {
-      r6_free(chunk)
-      break
-    }
-    data = r6_realloc(data, used + n)
-    r6_copy(data, used, chunk, 0u64, n)
-    r6_free(chunk)
-    used = used + n
-  }
-  let closed = r6_file_close(stream)
-  if closed != 0 || ok == 0 {
-    r6_free(data)
-    return Handle(0u64)
-  }
-  return data
+  return graph_bounded_read(path, FILE_LIMIT)
 }
 
 fn prefix(data: Handle, off: u64, text: str) -> i64 {
@@ -165,7 +133,8 @@ const STOP: i64 = 3
 const COLOR: i64 = 4
 const ABI_DIRTY: i64 = 5
 const REBUILD: i64 = 6
-const WIDTH: i64 = 7
+const RMI_CHANGED: i64 = 7
+const WIDTH: i64 = 8
 
 fn get(rows: Handle, node: i64, field: i64) -> i64 {
   return r6_get64(rows, u64(node*WIDTH+field))
@@ -290,6 +259,24 @@ fn suffix(path: Handle, lit: str) -> Handle {
   return out
 }
 
+fn target_name() -> Handle {
+  let host = r6_graph_host()
+  if host == 1 { return "arm64-elf" }
+  if host == 2 { return "arm64-macho" }
+  if host == 3 { return "win64-coff" }
+  return "x64-elf"
+}
+
+fn object_path(base: Handle) -> Handle {
+  if r6_graph_host() == 3 { return suffix(base,".obj") }
+  return suffix(base,".o")
+}
+
+fn app_path(cache: Handle) -> Handle {
+  if r6_graph_host() == 3 { return suffix(cache,"/app.exe") }
+  return suffix(cache,"/app")
+}
+
 fn node_path(args: Handle, rows: Handle, node: i64) -> Handle {
   let dir = suffix(arg(args, CACHE), "/")
   let path = r6_str_concat(dir, arg(args, get(rows, node, NAME)))
@@ -329,7 +316,7 @@ fn mark(rows: Handle, edges: Handle, node: i64) -> i64 {
 
 fn current(stamp: Handle, key: Handle) -> i64 {
   if u64(key) == 0u64 { return 0 }
-  let saved = bounded_read(stamp, 8388608u64)
+  let saved = graph_bounded_read(stamp, 8388608u64)
   if u64(saved) == 0u64 { return 0 }
   let hit = r6_str_eq(saved, key)
   r6_free(saved)
@@ -352,7 +339,7 @@ fn publish(stamp: Handle, key: Handle) -> i64 {
 // or a broken RMI must never be reused. No-op runs perform no cache writes.
 fn build_step(cmd: Handle, key: Handle, stem: Handle, is_link: i64) -> i64 {
   if u64(key) == 0u64 { r6_free(cmd) return -1 }
-  let obj = if is_link != 0 { suffix(stem, "/app") } else { suffix(stem, ".o") }
+  let obj = if is_link != 0 { app_path(stem) } else { object_path(stem) }
   let stamp = if is_link != 0 { suffix(stem, "/app.link") } else { suffix(stem, ".stamp") }
   let rmi = suffix(stem, ".rmi")
   let obj_tmp = suffix(obj, ".tmp")
@@ -362,14 +349,22 @@ fn build_step(cmd: Handle, key: Handle, stem: Handle, is_link: i64) -> i64 {
     argv = push_literal(argv, "--emit-rmi")
     argv = push_arg(argv, rmi_tmp)
   }
-  argv = push_literal(argv, "-o")
-  argv = push_arg(argv, obj_tmp)
+  if is_link != 0 && r6_graph_host() == 3 {
+    let flag = "/OUT:"
+    let dest = r6_str_concat(flag, obj_tmp)
+    r6_free(flag)
+    argv = push_arg(argv, dest)
+    r6_free(dest)
+  } else {
+    argv = push_literal(argv, "-o")
+    argv = push_arg(argv, obj_tmp)
+  }
   let inputs = record(key, argv)
   let mut action = -1
   if u64(inputs) != 0u64 {
     let mut disk = add_file(suffix(inputs, ""), obj, 0)
     if is_link == 0 { disk = add_file(disk, rmi, 1) }
-    if current(stamp, disk) != 0 {
+    if current(stamp, disk) != 0 && (is_link == 0 || r6_graph_executable(obj) != 0) {
       action = 0
     } else {
       r6_remove(obj_tmp)
@@ -406,7 +401,7 @@ fn compile_node(args: Handle, rows: Handle, order: Handle, index: i64, entry: i6
   cmd = push_arg(cmd, src)
   if node != entry { cmd = push_literal(cmd, "--lib") }
   cmd = push_literal(cmd, "--target")
-  cmd = push_literal(cmd, "x64-elf")
+  cmd = push_literal(cmd, target_name())
   let mut key = add_file(r6_alloc(0u64), arg(args, RC), 0)
   key = add_file(key, src, 0)
   let mut i = 0
@@ -424,18 +419,34 @@ fn compile_node(args: Handle, rows: Handle, order: Handle, index: i64, entry: i6
     i = i + 1
   }
   let path = node_path(args, rows, node)
+  let rmi_path = suffix(path,".rmi")
+  let old = snapshot(rmi_path)
   let action = build_step(cmd, key, path, 0)
+  let fresh = snapshot(rmi_path)
+  let mut changed = 1
+  if u64(old) != 0u64 && u64(fresh) != 0u64 { changed = 1 - r6_str_eq(old,fresh) }
+  put(rows,node,RMI_CHANGED,changed)
+  drop_opt(old)
+  drop_opt(fresh)
+  r6_free(rmi_path)
   r6_free(path)
   return action
 }
 
 fn link_app(args: Handle, rows: Handle, order: Handle, count: i64, entry: i64) -> i64 {
   let mut cmd = push_arg(r6_alloc(0u64), arg(args, CC))
-  cmd = push_literal(cmd, "-no-pie")
-  let linker = bounded_read(arg(args, CC), 4194304u64)
+  let host = r6_graph_host()
+  if host == 3 {
+    cmd = push_literal(cmd,"/nologo")
+    cmd = push_literal(cmd,"/INCREMENTAL:NO")
+    cmd = push_literal(cmd,"/Brepro")
+  } else if host != 2 {
+    cmd = push_literal(cmd, "-no-pie")
+  }
+  let linker = r6_graph_sha256(arg(args, CC))
   if u64(linker) == 0u64 {
     r6_free(cmd)
-    return -error("error: link step failed: missing linker or linker exceeds 4 MiB")
+    return -error("error: link step failed: unreadable linker")
   }
   let mut key = record(r6_alloc(0u64), linker)
   r6_free(linker)
@@ -446,7 +457,7 @@ fn link_app(args: Handle, rows: Handle, order: Handle, count: i64, entry: i64) -
     let node = if i == count { entry } else { r6_get64(order, u64(i)) }
     if i == count || node != entry {
       let base = node_path(args, rows, node)
-      let obj = suffix(base, ".o")
+      let obj = object_path(base)
       cmd = push_arg(cmd, obj)
       key = add_file(key, obj, 0)
       r6_free(obj)
@@ -455,19 +466,108 @@ fn link_app(args: Handle, rows: Handle, order: Handle, count: i64, entry: i64) -
     i = i - 1
   }
   cmd = push_arg(cmd, arg(args, RT))
-  cmd = push_literal(cmd, "-Wl,-z,noexecstack")
+  if host == 3 {
+    cmd = push_literal(cmd,"kernel32.lib")
+  } else if host == 2 {
+    cmd = push_literal(cmd,"-Wl,-no_uuid")
+  } else {
+    cmd = push_literal(cmd, "-Wl,-z,noexecstack")
+  }
   return build_step(cmd, key, arg(args, CACHE), 1)
 }
 
 // Cache trust boundary: use normalized names in an exclusive directory.
 // Reject lexical overlaps. Symlinks and other physical aliases must be
 // excluded by the trusted caller since the file ABI follows symlinks.
+fn slash(c: i64) -> i64 {
+  if c == 47 || (r6_graph_host() == 3 && c == 92) { return 1 }
+  return 0
+}
+
+fn absolute_path(path: Handle) -> i64 {
+  if r6_len(path) == 0u64 { return 0 }
+  let first = r6_get8(path,0u64)
+  if r6_graph_host() == 3 {
+    if r6_len(path) < 4u64 || r6_get8(path,1u64) != 58 { return 0 }
+    if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) {
+      return slash(r6_get8(path,2u64))
+    }
+    return 0
+  }
+  return slash(first)
+}
+
+fn full_path(path: Handle) -> Handle {
+  if absolute_path(path) != 0 { return suffix(path,"") }
+  if slash(r6_get8(path,0u64)) != 0 { return Handle(0u64) }
+  let cwd = r6_cwd()
+  if u64(cwd) == 0u64 { return cwd }
+  let mut dir = cwd
+  if slash(r6_get8(cwd,r6_len(cwd)-1u64)) == 0 {
+    dir = if r6_graph_host() == 3 { suffix(cwd,"\\") } else { suffix(cwd,"/") }
+    r6_free(cwd)
+  }
+  let path_abs = r6_str_concat(dir,path)
+  r6_free(dir)
+  return path_abs
+}
+
+fn folded(c: i64) -> i64 {
+  if slash(c) != 0 { return 47 }
+  if r6_graph_host() >= 2 && c >= 65 && c <= 90 { return c+32 }
+  return c
+}
+
+// All aliases are printable ASCII. Reject distinct aliases sharing an
+// output on case-insensitive hosts, and Windows device basenames even
+// when followed by an extension (e.g. CON.obj).
+fn build_name(args: Handle, rows: Handle, count: i64, name: Handle) -> i64 {
+  if same(name,".") != 0 || same(name,"..") != 0 { return 0 }
+  if r6_graph_host() < 2 { return 1 }
+  let n = r6_len(name)
+  let folded_name = r6_alloc(n)
+  let mut end = n
+  let mut i = 0u64
+  while i < n {
+    let c = folded(r6_get8(name,i))
+    if end == n && c == 46 { end = i }
+    if r6_graph_host() == 3 && (c == 58 || c == 60 || c == 62 || c == 124 || c == 63 || c == 42 || c == 34) {
+      r6_free(folded_name)
+      return 0
+    }
+    r6_set8(folded_name,i,c)
+    i = i+1u64
+  }
+  let mut ok = 1
+  if r6_graph_host() == 3 {
+    if end == 3u64 && (prefix(folded_name,0u64,"con") != 0 || prefix(folded_name,0u64,"prn") != 0 || prefix(folded_name,0u64,"aux") != 0 || prefix(folded_name,0u64,"nul") != 0) { ok = 0 }
+    if end == 4u64 && (prefix(folded_name,0u64,"com") != 0 || prefix(folded_name,0u64,"lpt") != 0) {
+      let digit = r6_get8(folded_name,3u64)
+      if digit >= 48 && digit <= 57 { ok = 0 }
+    }
+  }
+  let mut j = 0
+  while j < count && ok != 0 {
+    let other = arg(args,get(rows,j,NAME))
+    if r6_len(other) == n {
+      i = 0u64
+      while i < n && r6_get8(folded_name,i) == folded(r6_get8(other,i)) { i = i+1u64 }
+      if i == n { ok = 0 }
+    }
+    j = j+1
+  }
+  r6_free(folded_name)
+  return ok
+}
+
 fn normal_path(path: Handle) -> i64 {
   let end = r6_len(path)
-  let mut start = 1u64
+  let mut start = if r6_graph_host() == 3 { 3u64 } else { 1u64 }
   let mut i = start
   while i <= end {
-    if i == end || r6_get8(path, i) == 47 {
+    if i < end && r6_graph_host() == 3 && r6_get8(path,i) == 58 { return 0 }
+    if i == end || slash(r6_get8(path, i)) != 0 {
+      if r6_graph_host() == 3 && (r6_get8(path,i-1u64) == 46 || r6_get8(path,i-1u64) == 32) { return 0 }
       if i == start { return 0 }
       if i == start+1u64 && r6_get8(path, start) == 46 { return 0 }
       if i == start+2u64 && r6_get8(path, start) == 46 && r6_get8(path, start+1u64) == 46 { return 0 }
@@ -484,10 +584,10 @@ fn outside(path: Handle, cache: Handle) -> i64 {
   if r6_len(path) < n { return 1 }
   let mut i = 0u64
   while i < n {
-    if r6_get8(path,i) != r6_get8(cache,i) { return 1 }
+    if folded(r6_get8(path,i)) != folded(r6_get8(cache,i)) { return 1 }
     i = i+1u64
   }
-  if r6_len(path) == n || r6_get8(path,n) == 47 { return 0 }
+  if r6_len(path) == n || slash(r6_get8(path,n)) != 0 { return 0 }
   return 1
 }
 
@@ -502,28 +602,20 @@ fn prepare(args: Handle, rows: Handle, count: i64) -> i64 {
   i = 0
   while i < count {
     let path = arg(args, get(rows,i,NAME)+1)
-    let mut safe = 0
-    if r6_get8(path,0u64) == 47 {
-      safe = outside(path,cache)
-    } else {
-      let cwd = r6_cwd()
-      if u64(cwd) == 0u64 { return 0 }
-      let dir = suffix(cwd,"/")
-      let full = r6_str_concat(dir,path)
-      safe = outside(full,cache)
-      r6_free(full)
-      r6_free(dir)
-      r6_free(cwd)
-    }
+    let full = full_path(path)
+    if u64(full) == 0u64 { return 0 }
+    let safe = outside(full,cache)
+    r6_free(full)
     if safe == 0 { return 0 }
     i = i+1
   }
   if r6_mkdir(cache) != 0 { return 0 }
+  if r6_graph_lock(cache) != 0 { return 0 }
   let listing = r6_dir_list(cache)
   if u64(listing) == 0u64 { return 0 }
   let marker = suffix(cache,"/.runelle2-graph-core-v1")
   let mut ok = 0
-  if r6_len(listing) == 0u64 {
+  if r6_len(listing) == 0u64 || (r6_graph_host() == 3 && r6_len(listing) == 12u64 && prefix(listing,0u64,".graph.lock") != 0) {
     if r6_file_write(marker,cache) == 0 { ok = 1 }
   } else {
     ok = current(marker,cache)
@@ -540,8 +632,43 @@ fn append_owned(buf: Handle, text: Handle) -> Handle {
   return result
 }
 
-// Output order follows the dependency traversal. Alias validation excludes
-// controls and backslashes. Quotes are escaped below.
+fn quote(value: Handle) -> Handle {
+  let n = r6_len(value)
+  let field = r6_alloc(n*6u64+2u64)
+  r6_set8(field,0u64,34)
+  let mut k = 1u64
+  let mut j = 0u64
+  while j < n {
+    let c = r6_get8(value,j)
+    if c < 32 {
+      r6_set8(field,k,92)
+      r6_set8(field,k+1u64,117)
+      r6_set8(field,k+2u64,48)
+      r6_set8(field,k+3u64,48)
+      r6_set8(field,k+4u64,48+c/16)
+      let digit = c & 15
+      r6_set8(field,k+5u64,if digit < 10 { digit+48 } else { digit+87 })
+      k = k+6u64
+    } else {
+      if c == 34 || c == 92 {
+        r6_set8(field,k,92)
+        k = k+1u64
+      }
+      r6_set8(field,k,c)
+      k = k+1u64
+    }
+    j = j+1u64
+  }
+  r6_set8(field,k,34)
+  return r6_realloc(field,k+1u64)
+}
+
+fn quoted_path(path: Handle) -> Handle {
+  let result = quote(path)
+  r6_free(path)
+  return result
+}
+
 fn names_json(args: Handle, rows: Handle, order: Handle, count: i64, filter: i64) -> Handle {
   let mut buf = "["
   let mut i = 0
@@ -549,40 +676,132 @@ fn names_json(args: Handle, rows: Handle, order: Handle, count: i64, filter: i64
     let node = r6_get64(order, u64(i))
     if filter < 0 || get(rows,node,REBUILD) == filter {
       if r6_len(buf) > 1u64 { buf = append_owned(buf,",") }
-      let name = arg(args,get(rows,node,NAME))
-      let n = r6_len(name)
-      let field = r6_alloc(n*2u64+2u64)
-      r6_set8(field,0u64,34)
-      let mut k = 1u64
-      let mut j = 0u64
-      while j < n {
-        let c = r6_get8(name,j)
-        if c == 34 {
-          r6_set8(field,k,92)
-          k = k+1u64
-        }
-        r6_set8(field,k,c)
-        k = k+1u64
-        j = j+1u64
-      }
-      r6_set8(field,k,34)
-      buf = append_owned(buf,r6_realloc(field,k+1u64))
+      buf = append_owned(buf,quote(arg(args,get(rows,node,NAME))))
     }
     i = i+1
   }
   return append_owned(buf,"]")
 }
 
-fn summary_json(args: Handle, rows: Handle, order: Handle, count: i64, linked: i64) -> i64 {
-  let mut out = "{\"mode\":\"stage6\",\"target\":\"x64-elf\",\"order\":"
+// RMI hashes in reports are the compiler's verified 16-digit HASH field.
+// Cache comparisons still use the complete RMI bytes.
+fn rmi_hash(path: Handle) -> Handle {
+  let data = snapshot(path)
+  if u64(data) == 0u64 { return data }
+  if valid_rmi(data) == 0 { r6_free(data) return Handle(0u64) }
+  let result = r6_alloc(16u64)
+  r6_copy(result,0u64,data,10u64,16u64)
+  r6_free(data)
+  return result
+}
+
+fn hash_map(args: Handle, rows: Handle, order: Handle, hashes: Handle, index: i64) -> Handle {
+  let mut out = "{"
+  let mut i = 0
+  while i < index {
+    let dep = r6_get64(order,u64(i))
+    if get(rows,dep,ABI_DIRTY) != 0 {
+      if r6_len(out) > 1u64 { out = append_owned(out,",") }
+      out = append_owned(out,quote(arg(args,get(rows,dep,NAME))))
+      out = append_owned(out,":")
+      out = append_owned(out,quote(arg(hashes,dep)))
+    }
+    i = i+1
+  }
+  return append_owned(out,"}")
+}
+
+fn summary_json(args: Handle, rows: Handle, edges: Handle, order: Handle, count: i64, linked: i64) -> i64 {
+  let mut out = "{\"mode\":\"stage6\",\"target\":"
+  out = append_owned(out,quoted_path(target_name()))
+  out = append_owned(out,",\"cacheFile\":")
+  out = append_owned(out,quoted_path(suffix(arg(args,CACHE),"/app.link")))
+  out = append_owned(out,",\"out\":")
+  out = append_owned(out,quoted_path(app_path(arg(args,CACHE))))
+  out = append_owned(out,",\"order\":")
   out = append_owned(out,names_json(args,rows,order,count,-1))
   out = append_owned(out,",\"compiled\":")
   out = append_owned(out,names_json(args,rows,order,count,1))
   out = append_owned(out,",\"skipped\":")
   out = append_owned(out,names_json(args,rows,order,count,0))
   out = append_owned(out,",\"relinked\":")
-  if linked == 0 { out = append_owned(out,"false}") } else { out = append_owned(out,"true}") }
-  let rc = r6_print_str(out)
+  out = append_owned(out,if linked == 0 { "false" } else { "true" })
+  let hashes = r6_alloc(u64(count)*8u64)
+  let mut objects = ",\"objects\":{"
+  let mut rmis = ",\"rmis\":{"
+  let mut modules = ",\"modules\":{"
+  let mut i = 0
+  while i < count {
+    let node = r6_get64(order,u64(i))
+    let idx = get(rows,node,NAME)
+    let name = arg(args,idx)
+    let src = full_path(arg(args,idx+1))
+    let base = node_path(args,rows,node)
+    let rmi = suffix(base,".rmi")
+    let hash = rmi_hash(rmi)
+    let sha = r6_graph_sha256(src)
+    if u64(hash) == 0u64 || u64(sha) == 0u64 {
+      drop_opt(hash)
+      drop_opt(sha)
+      r6_free(rmi)
+      r6_free(base)
+      r6_free(src)
+      break
+    }
+    r6_set64(hashes,u64(node),i64(u64(hash)))
+    let obj = object_path(base)
+    r6_free(base)
+    if i > 0 {
+      objects = append_owned(objects,",")
+      rmis = append_owned(rmis,",")
+      modules = append_owned(modules,",")
+    }
+    objects = append_owned(objects,quote(name))
+    objects = append_owned(objects,":")
+    objects = append_owned(objects,quote(obj))
+    rmis = append_owned(rmis,quote(name))
+    rmis = append_owned(rmis,":")
+    rmis = append_owned(rmis,quote(rmi))
+    modules = append_owned(modules,quote(name))
+    modules = append_owned(modules,":{\"name\":")
+    modules = append_owned(modules,quote(name))
+    modules = append_owned(modules,",\"src\":")
+    modules = append_owned(modules,quoted_path(src))
+    modules = append_owned(modules,",\"source_sha256\":")
+    modules = append_owned(modules,quoted_path(sha))
+    modules = append_owned(modules,",\"obj_path\":")
+    modules = append_owned(modules,quoted_path(obj))
+    modules = append_owned(modules,",\"rmi_path\":")
+    modules = append_owned(modules,quoted_path(rmi))
+    modules = append_owned(modules,",\"emitted_rmi_hash\":")
+    modules = append_owned(modules,quote(hash))
+    modules = append_owned(modules,",\"dep_rmi_hashes\":")
+    let mut j = 0
+    while j < count {
+      put(rows,j,ABI_DIRTY,0)
+      j = j+1
+    }
+    mark(rows,edges,node)
+    modules = append_owned(modules,hash_map(args,rows,order,hashes,i))
+    modules = append_owned(modules,",\"is_lib\":")
+    modules = append_owned(modules,if r6_str_eq(name,arg(args,ENTRY)) == 0 { "true" } else { "false" })
+    modules = append_owned(modules,",\"action\":")
+    modules = append_owned(modules,if get(rows,node,REBUILD) == 0 { "\"skipped\"" } else { "\"compiled\"" })
+    modules = append_owned(modules,",\"rmi_changed\":")
+    modules = append_owned(modules,if get(rows,node,RMI_CHANGED) == 0 { "false}" } else { "true}" })
+    i = i+1
+  }
+  let mut k = 0
+  while k < i {
+    r6_free(arg(hashes,r6_get64(order,u64(k))))
+    k = k+1
+  }
+  r6_free(hashes)
+  out = append_owned(out,append_owned(objects,"}"))
+  out = append_owned(out,append_owned(rmis,"}"))
+  out = append_owned(out,append_owned(modules,"}}"))
+  let mut rc = 1
+  if i == count { rc = r6_print_str(out) }
   r6_free(out)
   if rc != 0 { return error("error: cannot write report") }
   return 0
@@ -625,7 +844,7 @@ fn plan(args: Handle, argc: i64, rows: Handle, edges: Handle, order: Handle) -> 
     i = 3
     while i < 10 {
       let path = arg(args, i)
-      if r6_len(path) == 0u64 || r6_get8(path, 0u64) != 47 { return error("error: build requires absolute tool and cache paths") }
+      if absolute_path(path) == 0 { return error("error: build requires absolute tool and cache paths") }
       i = i + 2
     }
     building = 1
@@ -638,6 +857,7 @@ fn plan(args: Handle, argc: i64, rows: Handle, edges: Handle, order: Handle) -> 
       let name = arg(args, i+1)
       if valid_name(name) == 0 { return error("error: invalid module name") }
       if building != 0 {
+        if build_name(args,rows,count,name) == 0 { return error("error: invalid or duplicate module output name") }
         let file = arg(args, i+2)
         if r6_len(file) == 0u64 || r6_get8(file, 0u64) == 45 { return error("error: invalid source path") }
       }
@@ -685,7 +905,7 @@ fn plan(args: Handle, argc: i64, rows: Handle, edges: Handle, order: Handle) -> 
   if building != 0 {
     linked = execute(args, rows, edges, order, count)
     if linked < 0 { return 1 }
-    if json != 0 { return summary_json(args,rows,order,count,linked) }
+    if json != 0 { return summary_json(args,rows,edges,order,count,linked) }
   } else {
     // A source edit alone never propagates. A changed RMI does propagate
     // through a dependent whose own exported interface stayed identical.
@@ -745,6 +965,7 @@ fn main() -> i64 {
     r6_set64(args, u64(i), i64(u64(r6_argv(i))))
     i = i + 1
   }
+  r6_set64(args,0u64,argc)
   let rows = r6_alloc(u64(WIDTH*MODULE_LIMIT)*8u64)
   let edges = r6_alloc(u64(EDGE_LIMIT)*8u64)
   let order = r6_alloc(u64(MODULE_LIMIT)*8u64)
@@ -753,15 +974,43 @@ fn main() -> i64 {
     let msg = "runelle2-graph-core --module NAME OLD.rmi NEW.rmi [--sources OLD.src NEW.src] [--dep NAME] ... (OLD.rmi - for cold)"
     r6_print_str(msg)
     r6_free(msg)
-    let usage = "Linux x64: build --rc6 ABS --rt6 ABS --cc ABS --cache-dir ABS --entry NAME [--json] --module NAME SRC [--dep NAME] ..."
+    let usage = "Native host: build --rc6 ABS --rt6 ABS --cc ABS --cache-dir ABS --entry NAME [--json] --module NAME SRC [--dep NAME] ..."
     r6_print_str(usage)
     r6_free(usage)
+    let options = "Manifest mode: build --rc6 ABS --rt6 ABS --cc ABS [--cache-dir ABS] [--entry NAME] [--json] [--manifest FILE | --project DIR]"
+    r6_print_str(options)
+    r6_free(options)
   } else if argc == 2 && same(arg(args, 1), "--version") != 0 {
     let version = "runelle2-graph-core 2.0"
     r6_print_str(version)
     r6_free(version)
   } else {
-    rc = plan(args, argc, rows, edges, order)
+    let mut use_manifest = 0
+    if argc > 1 && same(arg(args,1),"build") != 0 {
+      use_manifest = 1
+      i = 2
+      while i < argc {
+        if same(arg(args,i),"--module") != 0 { use_manifest = 0 }
+        i = i+1
+      }
+    }
+    if use_manifest != 0 {
+      let expanded = manifest_args(args,argc)
+      if u64(expanded) == 0u64 {
+        rc = 1
+      } else {
+        let n = r6_get64(expanded,0u64)
+        rc = plan(expanded,n,rows,edges,order)
+        i = 1
+        while i < n {
+          r6_free(arg(expanded,i))
+          i = i+1
+        }
+        r6_free(expanded)
+      }
+    } else {
+      rc = plan(args,argc,rows,edges,order)
+    }
   }
   r6_free(order)
   r6_free(edges)

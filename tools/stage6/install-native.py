@@ -94,7 +94,10 @@ def build(work, target, cores):
         shutil.copyfile(TOOLS / 'native/windows-tools.c', work / 'windows-tools.c')
         rt = 'windows-tools.obj'
         run('cl.exe', '/nologo', '/std:c11', '/O2', '/Brepro', '/c', 'windows-tools.c', '/Fo' + rt)
-    for mod in ('lex', 'expr'):
+    modules = ['lex', 'expr']
+    if cores:
+        modules.extend(['json', 'utf8'])
+    for mod in modules:
         run(compiler, lib / (mod + '.runelle'), '--lib', '--target', target,
             '--emit-rmi', mod + '.rmi', '-o', mod + OBJ)
     names = ['cli', 'doc', 'eval', 'fmt', 'inspect', 'pkg', 'test']
@@ -105,6 +108,18 @@ def build(work, target, cores):
         exe = ('runelle2' if tool == 'cli' else 'runelle2-' + tool) + EXE
         extra = ['--import-rmi', 'lex.rmi', '--import-rmi', 'expr.rmi'] if tool == 'eval' else []
         deps = ['lex' + OBJ, 'expr' + OBJ] if extra else []
+        if tool == 'graph-core':
+            run(compiler, TOOLS / 'graph-manifest.runelle', '--lib', '--target', target,
+                '--import-rmi', 'json.rmi', '--import-rmi', 'utf8.rmi',
+                '--emit-rmi', 'manifest.rmi', '-o', 'manifest' + OBJ)
+            extra.extend(['--import-rmi', 'manifest.rmi'])
+            deps.extend(name + OBJ for name in ('manifest', 'json', 'utf8', 'graph-host'))
+            host = TOOLS / 'native/graph-host.cpp'
+            if WIN:
+                run('cl.exe', '/nologo', '/std:c++17', '/EHsc', '/utf-8', '/O2',
+                    '/Brepro', '/c', host, '/Fograph-host.obj')
+            else:
+                run('c++', '-std=c++17', '-O2', '-c', host, '-o', 'graph-host.o')
         if tool == 'migrate-core':
             # Private replacement checks never become part of the application runtime.
             shutil.copyfile(TOOLS / 'native/migrate-replace.c', work / 'replace.c')
@@ -114,12 +129,14 @@ def build(work, target, cores):
             else:
                 run('cc', '-std=c11', '-O2', '-c', 'replace.c', '-o', obj)
             deps.append(obj)
+            if WIN:
+                deps.append('advapi32.lib')
         run(compiler, src, '--target', target, *extra, '-o', tool + OBJ)
         if WIN:
             run('link.exe', '/nologo', '/Brepro', '/INCREMENTAL:NO', '/OUT:' + exe,
                 tool + OBJ, *deps, rt, 'kernel32.lib')
         else:
-            run('cc', rt, tool + OBJ, *deps, *flags, '-o', exe)
+            run('c++' if tool == 'graph-core' else 'cc', rt, tool + OBJ, *deps, *flags, '-o', exe)
         (work / exe).rename(bin_dir / exe)
         if not tool.endswith('-core'):
             run(bin_dir / exe, '--version')

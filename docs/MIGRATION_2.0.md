@@ -146,7 +146,7 @@ files without special mode bits. On Linux and macOS the tool also refuses
 files with extended attributes. It preserves permission bits and checks the
 source again before an atomic rename per file. There is still a race between
 that check and rename. A later failure does not roll back earlier files.
-Native Windows writes are unavailable.
+The full C++ migrator refuses Windows writes. See the core below for a restricted Windows option.
 
 ### Preview and migrate one file with the Stage-6 core
 
@@ -162,7 +162,7 @@ because a shell redirect to the input would truncate it before migration.
 runelle2-migrate-core legacy.runelle > preview.runelle
 runelle2-migrate-core --check preview.runelle
 
-# After reviewing the preview and backing up the source on Linux or macOS
+# After reviewing the preview and backing up the source
 runelle2-migrate-core --write legacy.runelle
 runelle2-migrate-core --check legacy.runelle
 ```
@@ -174,15 +174,26 @@ Usage, input and replacement errors return 2. Use the full migrator for
 directory traversal, inline review comments, JSON and diffs.
 
 The core links a tool-only adapter (`tools/stage6/native/migrate-replace.c`)
-for guarded replacement on Linux and macOS. Other hosts refuse writes.
+for guarded replacement on Linux, macOS and Windows.
 Use a trusted directory with no other writers. Write mode requires an
-owned, single-link regular file without special mode bits, extended ACLs
+owned, single-link regular file. On POSIX the file must have no special mode bits, extended ACLs
 or extended attributes. Paths must be shorter than 4096 bytes and contain
 no symlinks or `..` components. The adapter checks identity, metadata and
 original bytes again before renaming the temporary file. It preserves
 ordinary permissions and leaves unchanged files in place. Migrated output
 over 16 MiB is refused. The rename is atomic, but the final check and
 rename can race and there is no crash-durability guarantee.
+
+On Windows the core write mode is restricted to local fixed NTFS volumes,
+ASCII arguments and ordinary Win32 paths shorter than MAX_PATH with room
+for a temporary sibling. Reparse points, hard links, named streams,
+read-only files and nonstandard attributes are refused. Owner, group
+and discretionary ACL must match those of a new sibling before writing
+any payload. The adapter verifies these permissions and attribute bits
+again before replacement. Use ordinary files without extended metadata,
+custom audit policies or concurrent access. Audit ACLs and arbitrary
+NTFS extended attributes are outside this profile. The separate C++
+migrator still supports preview and check only on Windows.
 
 ---
 
