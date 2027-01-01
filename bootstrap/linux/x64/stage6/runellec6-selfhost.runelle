@@ -3848,6 +3848,76 @@ fn parse_if_expr() -> i64 {
 }
 fn expect_kw_else() -> i64 { chk(is_kw(KW_ELSE) != 0) next_tok() return 0 }
 
+// A format prefix is recognized only when adjacent to the opening quote.
+// Literal text uses the normal lexer, including UTF-8 bytes and escapes.
+// Interpolation has no expression parser re-entry or user format strings.
+const G_FMT_FID: i64 = 156
+const FMT_ARGS: i64 = 157 // four scalar vregs
+
+fn emit_format(template: i64, off: i64, len: i64) -> i64 {
+  chk(len <= 4096)
+  let ro = geth(H_RODATA)
+  let end = off + len
+  let mut pos = off
+  let mut count = 0
+  let mut kinds = 0
+  while pos < end {
+    let c = r6_get8(ro, pos)
+    pos = pos + 1
+    if c == 123 || c == 125 {
+      chk(pos < end)
+      if r6_get8(ro, pos) == c { pos = pos + 1 continue }
+      chk(c == 123 && count < 4 && is_alpha(r6_get8(ro, pos)) != 0)
+      let mut n = 0
+      while pos < end && is_alnum(r6_get8(ro, pos)) != 0 {
+        chk(n < 512)
+        put(SCR_BASE + n, r6_get8(ro, pos))
+        n = n + 1
+        pos = pos + 1
+      }
+      chk(pos < end && r6_get8(ro, pos) == 125)
+      pos = pos + 1
+      let loc = loc_find(intern_scr(n))
+      chk(loc >= 0)
+      let b = LOC_BASE + loc * 8
+      let ty = get(b + 1)
+      chk(ty == TY_I32 || ty == TY_I64 || ty == TY_U64 || ty == TY_BOOL)
+      kinds = kinds | shl(ty, count * 4)
+      put(FMT_ARGS + count, get(b + 3))
+      count = count + 1
+    }
+  }
+  // Lazy registration avoids shifting function IDs in plain sources.
+  if get(G_FMT_FID) == 0 {
+    put(SCR_BASE, 114) put(SCR_BASE + 1, 54) put(SCR_BASE + 2, 95)
+    put(SCR_BASE + 3, 102) put(SCR_BASE + 4, 109) put(SCR_BASE + 5, 116) put(SCR_BASE + 6, 52)
+    let name = intern_scr(7)
+    chk(find_fn(name) < 0)
+    let fid = fn_alloc(name)
+    put(FN_BASE + fid * 16 + 2, 1)
+    // Compiler-only ABI. Never expose the synthetic signature to source lookup.
+    put(FN_SYM_HASH_BASE + (name & 16383), get(FN_NEXT_BASE + fid))
+    put(G_FMT_FID, fid)
+  }
+  let fid = get(G_FMT_FID)
+  mark_ext_used(fid)
+  if get(F_MAX_CALL_ARGS) < 6 { put(F_MAX_CALL_ARGS, 6) }
+  let mask = emit_int_const(kinds, 0, TY_U64)
+  let zero = emit_int_const(0, 0, TY_U64)
+  ir_emit(IR_CALL_ARG, TY_HANDLE, -1, template, 0, 0)
+  ir_emit(IR_CALL_ARG, TY_U64, -1, mask, 1, 0)
+  let mut i = 0
+  while i < 4 {
+    let v = if i < count { get(FMT_ARGS + i) } else { zero }
+    ir_emit(IR_CALL_ARG, get(VR_TY_BASE + v), -1, v, i + 2, 0)
+    i = i + 1
+  }
+  let dst = vr_new(TY_HANDLE, 0)
+  ir_emit(IR_CALL, TY_HANDLE, dst, fid, 6, 0)
+  put(E_TY, TY_HANDLE) put(E_VR0, dst) put(E_LOC, -1)
+  return 0
+}
+
 fn parse_primary() -> i64 {
   let tok = get(G_TOK)
   if tok == TK_INT {
@@ -3868,7 +3938,15 @@ fn parse_primary() -> i64 {
     emit_flt_const(lo, hi, ty)
     return 0
   }
-  if tok == TK_STR {
+  let mut fmt = 0
+  if tok == TK_IDENT && src_at(get(G_POS)) == 34 {
+    let sb = SYM_BASE + get(G_TOK_VAL) * 4
+    if get(sb + 1) == 1 && r6_get8(geth(H_POOL), get(sb)) == 102 {
+      next_tok()
+      fmt = 1
+    }
+  }
+  if tok == TK_STR || fmt != 0 {
     let ro_off = get(G_TOK_LO)
     let slen = get(G_TOK_HI)
     next_tok()
@@ -3883,6 +3961,7 @@ fn parse_primary() -> i64 {
     ir_emit(IR_CALL_ARG, TY_U64, -1, lvr, 1, 0)
     let dst = vr_new(TY_HANDLE, 0)
     ir_emit(IR_CALL, TY_HANDLE, dst, sfid, 2, 0)
+    if fmt != 0 { return emit_format(dst, ro_off, slen) }
     put(E_TY, TY_HANDLE) put(E_VR0, dst) put(E_LOC, -1)
     return 0
   }

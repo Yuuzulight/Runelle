@@ -89,6 +89,30 @@ function testCleanup(compiler, runtime) {
       'let r6_write_byte=1 defer r6_write_byte(1)', 'defer r6_write_byte(1) '.repeat(769)])
       check(main(body), null);
     check(pre + "struct Box { x:i64 } fn bad(b:Box)->i64 { return b.x } fn main()->i64 { defer bad(1) return 0 }", null);
+    check(fs.readFileSync(path.join(__dirname, '../examples/stage6/ergonomics/interpolation.runelle')),
+      '{queue} items=42 ready=true\n');
+    const fmt = body => pre + `
+      extern fn r6_print_str(s:str)->i64
+      extern fn r6_free(h:Handle)->i64
+      fn main()->i64 {
+        let a = -2147483647i32 - 1i32
+        let b = -9223372036854775807i64 - 1i64
+        let c = 18446744073709551615u64
+        let d = false
+        let line = ${body}
+        defer r6_free(line)
+        r6_print_str(line)
+        return 0
+      }`;
+    check(fmt('f"π {a} {b} {c} {d}"'),
+      'π -2147483648 -9223372036854775808 18446744073709551615 false\n');
+    check(fmt('"plain {missing}"'), 'plain {missing}\n');
+    check(fmt('f"' + 'a'.repeat(4096) + '"'), 'a'.repeat(4096) + '\n');
+    for (const pattern of ['{}', '{a', '}', '{a+1}', '{missing}', '{a}{a}{a}{a}{a}', 'X'.repeat(4097)])
+      check(fmt('f"' + pattern + '"'), null);
+    check(main('let x=1.0 let y=f"{x}"'), null);
+    check(main('let x=Handle(1u64) let y=f"{x}"'), null);
+    check(main('let x=f"ok" r6_fmt4()'), null);
     return runs;
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
