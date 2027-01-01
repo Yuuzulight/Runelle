@@ -56,3 +56,46 @@ per target and compares AArch64 text across formats. Cross-emission tests
 do not establish native execution outside the host. The Linux runtime byte
 dispatch is a separate limited use of AVX in string conversion. User loops
 do not gain a general AVX vectorizer.
+
+## Linux x64 instruction selection after #386
+
+Two post-allocation rules share the existing x64 scratch register convention.
+Neither changes the source language, object ABI, runtime or machine features
+required by an executable. See [paired measurements](../tools/bench/opt381/loop386/README.md).
+
+* For an i64 or u64 equality or inequality immediately consumed by a
+  branch on false, the complete arm must be one rematerialized u64 literal
+  one, one coalesced wrapping self-add in a register and a NOP before its
+  exact join. Only functions containing a loop qualify. Argument evaluation
+  and comparison stay in place. SETE or SETNE produces an 8-bit indicator,
+  MOVZX clears all high bits, and adding zero or one gives the same result
+  modulo 2^64. Signed increments, weighted counts, effects, spills and
+  different arm shapes keep the branch. Predictable branches can be cheaper.
+* The paired load requires an explicit two-lane f64 construction, two
+  same-base, same-capacity accesses, index i and a fresh unsigned i+1,
+  and contiguous instruction records. The lane temporaries end at the
+  constructor and the increment ends at the second load. The selector looks
+  back at most 64 records for the same tether's pointer and byte length,
+  divided by eight, stopping at intervening calls. It preserves both
+  unsigned guards in order. The first success establishes i < cap, so
+  i+1 cannot wrap. The second establishes that all 16 bytes fit. There
+  is no store, call, conversion, or arithmetic trap between the reads.
+  Unaligned MOVUPD copies exactly the lower-addressed lane followed by
+  the higher one. This preserves signed zero, subnormal and NaN bit
+  patterns. The arithmetic order, horizontal reduction, rounding, tail,
+  and scalar fault behavior are unchanged.
+* Target dispatch selects the packed instruction only for x64 ELF, where
+  SSE2 is part of the architecture baseline. Other targets and ineligible
+  access patterns use the existing lowering. No optional AVX instruction
+  or runtime CPUID probe is needed for this operation.
+
+Reproduce independent semantic and machine-code checks with
+
+```sh
+node --test --test-concurrency=1 tests/stage6-event-filter.test.js tests/stage6-pair-loads.test.js
+```
+
+The tests compile trusted fixtures through the three-stage compiler and link
+to the existing runtime with independent C oracles. They cover wraparound,
+effects, checked overflow, aliasing stores, bit patterns, missing second
+lanes, differing buffers or bounds, and competing arithmetic and bounds faults.
