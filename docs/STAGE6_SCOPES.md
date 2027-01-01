@@ -215,7 +215,7 @@ other string, for example with `defer r6_free(line)`.
 
 On Linux x64 run `node --test tests/stage6c-lang-parity.test.js` from the
 repository root. This builds the compiler from source, compares rc6_2.o
-with rc6_3.o, exercises all twelve passes and checks repeated emission on
+with rc6_3.o, exercises all fourteen passes and checks repeated emission on
 four targets. The foreign object checks are static. To run just the
 scope cases use `node tests/stage6-cleanup.js <rc6_3> <runtime.o>`.
 

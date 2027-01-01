@@ -1,0 +1,30 @@
+spell
+
+extern art r6_free(h:Handle)->i64
+extern art r6_print_str(s:str)->i64
+extern art r6_vheap_live_handles()->u64
+
+form Window { left:Handle, right:Handle }
+
+// The environment escapes calibrate by value. Its type holds two integers.
+art calibrate(scale:i64, bias:i64)->owned Fn(i64)->i64 {
+  return |reading:i64| -> i64 { reading * scale + bias }
+}
+
+art main()->i64 {
+  using window = Window { right:"B", left:"A" } {
+    using sample = calibrate(window.left[0], window.right[0]) {
+      window.left[0] = 0
+      bind first = sample(1)
+      bind next = sample(2)
+      bind weight = 2
+      ward first == 131 && next == 196
+      ward r6_vheap_live_handles() == 2u64
+      bind line = f"weighted={first + next * weight}"
+      defer r6_free(line)
+      r6_print_str(line)
+    }
+  }
+  ward r6_vheap_live_handles() == 0u64
+  return 0
+}
