@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #if defined(_M_X64) && defined(_MSC_VER)
 #include <emmintrin.h>
+#include <intrin.h>
 #endif
 #ifdef _MSC_VER
 #pragma comment(lib, "ws2_32.lib")
@@ -56,6 +57,8 @@
  *   - `r4_fast_slots[131072]`  (16-byte stride: { data, len, gen_alive })
  *   - `r4_fast_f64[65536]`     (IEEE-754 double slots)
  *   - `r4_fast_f64_gen[65536]` (14-bit generation + alive bit)
+ *   - `r4_fast_i64[65536]`     (64-bit integer slots)
+ *   - `r4_fast_i64_gen[65536]` (14-bit generation + alive bit)
  *
  * Deterministic trap codes:
  *   exit 2: bounds error, invalid/null handle, use-after-free, double-free,
@@ -773,6 +776,272 @@ int32_t r4_f64_free(int32_t h) {
     g_f64_free_tail = (g_f64_free_tail + 1U) & 65535U;
     g_f64_free_count++;
     return 0;
+}
+
+/* ============================================================================
+ * 2C. Generation-Checked 64-bit Integer Handle Table (i64f / u64f Fast Table)
+ * ============================================================================
+ */
+
+enum {
+    R4_I64F_SLOT_BITS = 16,
+    R4_I64F_SLOT_MASK = (1U << R4_I64F_SLOT_BITS) - 1U,
+    R4_I64F_MAX_SLOTS = 65536U,
+    R4_I64F_GEN_MAX   = 16383U
+};
+
+uint64_t r4_fast_i64[65536];
+uint32_t r4_fast_i64_gen[65536];
+
+static uint16_t g_i64f_next_gen[65536];
+static uint32_t g_i64f_next = 1; /* slot 0 permanently invalid */
+static uint32_t g_i64f_free_q[65536];
+static uint32_t g_i64f_free_head = 0;
+static uint32_t g_i64f_free_tail = 0;
+static uint32_t g_i64f_free_count = 0;
+
+static inline uint32_t i64f_resolve_slot(int32_t h) {
+    if (h <= 0) r4_trap_safety();
+    uint32_t uh = (uint32_t)h;
+    uint32_t slot = uh & R4_I64F_SLOT_MASK;
+    uint32_t gen = uh >> R4_I64F_SLOT_BITS;
+    uint32_t expect = (gen << 1) | 1U;
+    if (slot == 0 || gen == 0 || gen > R4_I64F_GEN_MAX || r4_fast_i64_gen[slot] != expect) {
+        r4_trap_safety();
+    }
+    return slot;
+}
+
+static int32_t i64f_alloc_init(uint64_t init_val) {
+    uint32_t slot = 0;
+    uint32_t gen = 1;
+    if (g_i64f_free_count > 0) {
+        slot = g_i64f_free_q[g_i64f_free_head];
+        g_i64f_free_head = (g_i64f_free_head + 1U) & 65535U;
+        g_i64f_free_count--;
+        gen = g_i64f_next_gen[slot];
+        if (gen == 0 || gen > R4_I64F_GEN_MAX) gen = 1U;
+    } else {
+        if (g_i64f_next >= R4_I64F_MAX_SLOTS) r4_trap_fatal();
+        slot = g_i64f_next++;
+        gen = 1U;
+    }
+    g_i64f_next_gen[slot] = (uint16_t)gen;
+    r4_fast_i64[slot] = init_val;
+    r4_fast_i64_gen[slot] = (gen << 1) | 1U;
+    return (int32_t)((gen << R4_I64F_SLOT_BITS) | slot);
+}
+
+static inline uint64_t i64f_pack(int32_t lo, int32_t hi) {
+    return (uint64_t)(uint32_t)lo | ((uint64_t)(uint32_t)hi << 32);
+}
+
+static inline uint64_t i64f_checked_mul(uint64_t ua, uint64_t ub) {
+#if defined(__SIZEOF_INT128__)
+    __extension__ typedef __int128 r4_i128;
+    int64_t sa = (int64_t)ua;
+    int64_t sb = (int64_t)ub;
+    r4_i128 p = (r4_i128)sa * (r4_i128)sb;
+    int64_t lo = (int64_t)(uint64_t)p;
+    if ((r4_i128)lo != p) r4_trap_fatal();
+    return (uint64_t)lo;
+#elif defined(_MSC_VER) && defined(_M_X64)
+    int64_t hi = 0;
+    int64_t lo = _mul128((int64_t)ua, (int64_t)ub, &hi);
+    uint64_t sign_ext = ((uint64_t)lo >> 63) ? ~0ULL : 0ULL;
+    if ((uint64_t)hi != sign_ext) r4_trap_fatal();
+    return (uint64_t)lo;
+#else
+    int neg = (int)((ua >> 63) ^ (ub >> 63));
+    uint64_t aa = (ua >> 63) ? (0ULL - ua) : ua;
+    uint64_t ab = (ub >> 63) ? (0ULL - ub) : ub;
+    uint64_t a0 = aa & 0xFFFFFFFFULL;
+    uint64_t a1 = aa >> 32;
+    uint64_t b0 = ab & 0xFFFFFFFFULL;
+    uint64_t b1 = ab >> 32;
+    if (a1 != 0ULL && b1 != 0ULL) r4_trap_fatal();
+    uint64_t p0 = a0 * b0;
+    uint64_t mid = a1 * b0 + a0 * b1;
+    if (mid > 0xFFFFFFFFULL) r4_trap_fatal();
+    uint64_t mag = p0 + (mid << 32);
+    if (mag < p0) r4_trap_fatal();
+    if (neg) {
+        if (mag > 0x8000000000000000ULL) r4_trap_fatal();
+        return 0ULL - mag;
+    }
+    if (mag > 0x7FFFFFFFFFFFFFFFULL) r4_trap_fatal();
+    return mag;
+#endif
+}
+
+int32_t r4_i64f_new(int32_t lo, int32_t hi) {
+    return i64f_alloc_init(i64f_pack(lo, hi));
+}
+
+int32_t r4_i64f_from_i32(int32_t v) {
+    return i64f_alloc_init((uint64_t)(int64_t)v);
+}
+
+int32_t r4_i64f_from_u32(int32_t v) {
+    return i64f_alloc_init((uint64_t)(uint32_t)v);
+}
+
+int32_t r4_i64f_set(int32_t h, int32_t lo, int32_t hi) {
+    uint32_t slot = i64f_resolve_slot(h);
+    r4_fast_i64[slot] = i64f_pack(lo, hi);
+    return 0;
+}
+
+int32_t r4_i64f_lo(int32_t h) {
+    uint32_t slot = i64f_resolve_slot(h);
+    return (int32_t)(uint32_t)(r4_fast_i64[slot] & 0xFFFFFFFFULL);
+}
+
+int32_t r4_i64f_hi(int32_t h) {
+    uint32_t slot = i64f_resolve_slot(h);
+    return (int32_t)(uint32_t)(r4_fast_i64[slot] >> 32);
+}
+
+int32_t r4_i64f_free(int32_t h) {
+    uint32_t slot = i64f_resolve_slot(h);
+    uint32_t gen = ((uint32_t)h) >> R4_I64F_SLOT_BITS;
+    r4_fast_i64[slot] = 0ULL;
+    r4_fast_i64_gen[slot] = 0U;
+    g_i64f_next_gen[slot] = (uint16_t)(gen >= R4_I64F_GEN_MAX ? 1U : gen + 1U);
+    g_i64f_free_q[g_i64f_free_tail] = slot;
+    g_i64f_free_tail = (g_i64f_free_tail + 1U) & 65535U;
+    g_i64f_free_count++;
+    return 0;
+}
+
+int32_t r4_i64f_add(int32_t dst, int32_t a, int32_t b) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t ua = r4_fast_i64[as];
+    uint64_t ub = r4_fast_i64[bs];
+    uint64_t ur = ua + ub;
+    if (((~(ua ^ ub)) & (ua ^ ur)) >> 63) r4_trap_fatal();
+    r4_fast_i64[ds] = ur;
+    return dst;
+}
+
+int32_t r4_i64f_sub(int32_t dst, int32_t a, int32_t b) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t ua = r4_fast_i64[as];
+    uint64_t ub = r4_fast_i64[bs];
+    uint64_t ur = ua - ub;
+    if (((ua ^ ub) & (ua ^ ur)) >> 63) r4_trap_fatal();
+    r4_fast_i64[ds] = ur;
+    return dst;
+}
+
+int32_t r4_i64f_mul(int32_t dst, int32_t a, int32_t b) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t ua = r4_fast_i64[as];
+    uint64_t ub = r4_fast_i64[bs];
+    r4_fast_i64[ds] = i64f_checked_mul(ua, ub);
+    return dst;
+}
+
+int32_t r4_i64f_lt(int32_t a, int32_t b) {
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t sa = r4_fast_i64[as] ^ (1ULL << 63);
+    uint64_t sb = r4_fast_i64[bs] ^ (1ULL << 63);
+    return (sa < sb) ? 1 : 0;
+}
+
+int32_t r4_i64f_eq(int32_t a, int32_t b) {
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    return (r4_fast_i64[as] == r4_fast_i64[bs]) ? 1 : 0;
+}
+
+int32_t r4_u64f_add(int32_t dst, int32_t a, int32_t b) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t ua = r4_fast_i64[as];
+    uint64_t ub = r4_fast_i64[bs];
+    r4_fast_i64[ds] = ua + ub;
+    return dst;
+}
+
+int32_t r4_u64f_sub(int32_t dst, int32_t a, int32_t b) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t ua = r4_fast_i64[as];
+    uint64_t ub = r4_fast_i64[bs];
+    r4_fast_i64[ds] = ua - ub;
+    return dst;
+}
+
+int32_t r4_u64f_mul(int32_t dst, int32_t a, int32_t b) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t ua = r4_fast_i64[as];
+    uint64_t ub = r4_fast_i64[bs];
+    r4_fast_i64[ds] = ua * ub;
+    return dst;
+}
+
+int32_t r4_u64f_and(int32_t dst, int32_t a, int32_t b) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t ua = r4_fast_i64[as];
+    uint64_t ub = r4_fast_i64[bs];
+    r4_fast_i64[ds] = ua & ub;
+    return dst;
+}
+
+int32_t r4_u64f_or(int32_t dst, int32_t a, int32_t b) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t ua = r4_fast_i64[as];
+    uint64_t ub = r4_fast_i64[bs];
+    r4_fast_i64[ds] = ua | ub;
+    return dst;
+}
+
+int32_t r4_u64f_xor(int32_t dst, int32_t a, int32_t b) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    uint64_t ua = r4_fast_i64[as];
+    uint64_t ub = r4_fast_i64[bs];
+    r4_fast_i64[ds] = ua ^ ub;
+    return dst;
+}
+
+int32_t r4_u64f_shl(int32_t dst, int32_t a, int32_t shift) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint64_t ua = r4_fast_i64[as];
+    r4_fast_i64[ds] = ua << ((uint32_t)shift & 63U);
+    return dst;
+}
+
+int32_t r4_u64f_shr(int32_t dst, int32_t a, int32_t shift) {
+    uint32_t ds = i64f_resolve_slot(dst);
+    uint32_t as = i64f_resolve_slot(a);
+    uint64_t ua = r4_fast_i64[as];
+    r4_fast_i64[ds] = ua >> ((uint32_t)shift & 63U);
+    return dst;
+}
+
+int32_t r4_u64f_lt(int32_t a, int32_t b) {
+    uint32_t as = i64f_resolve_slot(a);
+    uint32_t bs = i64f_resolve_slot(b);
+    return (r4_fast_i64[as] < r4_fast_i64[bs]) ? 1 : 0;
 }
 
 /* ============================================================================

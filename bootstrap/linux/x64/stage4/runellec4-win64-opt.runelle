@@ -18,6 +18,11 @@
 //   - Exports runelle_stage4_entry; 0 relocations for pure programs; IMAGE_REL_AMD64_REL32 for externs & .rdata.
 program
 
+extern fn r4_alloc(bytes: Int) -> Int
+extern fn r4_realloc(h: Int, bytes: Int) -> Int
+extern fn r4_get8(h: Int, idx: Int) -> Int
+extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+
 // --- AST Node Kind Constants ---
 const NK_INT: Int = 1
 const NK_STR: Int = 2
@@ -43,59 +48,73 @@ const NK_ARM: Int = 21
 const NK_NOP: Int = 22
 const NK_TRAP: Int = 23
 
-// --- Memory Layout Constants ---
-const SRC_BASE: Int = 4096
-const POOL_BASE: Int = 2100000
-const SYM_BASE: Int = 2625000
-const SYM_HASH_BASE: Int = 2690536
-const FN_HEAD_BASE: Int = 2707000
-const EXT_MAP_BASE: Int = 2724000
-const CONST_MAP_BASE: Int = 2741000
-const FN_BASE: Int = 2760000
-const EXT_BASE: Int = 2800000
-const CONST_BASE: Int = 2810000
-const STRUCT_BASE: Int = 2820000
-const SFIELD_BASE: Int = 2825000
-const ENUM_BASE: Int = 2840000
-const EVAR_BASE: Int = 2845000
-const LOC_BASE: Int = 2865000
-const IMPORT_BASE: Int = 2872000
-const SCOPE_BASE: Int = 2876500
-const RT_EXT_BASE: Int = 2880000
-const RODATA_BASE: Int = 3300000
-const FIXUP_BASE: Int = 4000000
-const RELOC_BASE: Int = 4600000
-const STRTAB_BASE: Int = 5200000
-const EXT_STR_BASE: Int = 5800000
-const COFF_LONG_BASE: Int = 5810000
-const TEXT_BASE: Int = 6000000
-const AST_BASE: Int = 11500000
-const LIST_BASE: Int = 12600000
-const TLIST_BASE: Int = 12900000
-const FJMP_BASE: Int = 13100000
-const CONT_BASE: Int = 13200000
-const BRPATCH_BASE: Int = 13210000
-const INL_META_BASE: Int = 13300000
-const INL_TY_BASE: Int = 13330000
-const INL_AST_BASE: Int = 13400000
-const INL_LIST_BASE: Int = 14450000
-const INL_REMAP_BASE: Int = 14590000
-const INL_SUB_BASE: Int = 14591000
-const LOC_COPY_BASE: Int = 14592000
-const LOC_ASSIGNED_BASE: Int = 14593000
+// --- Dynamic Byte Buffer Handle & Capacity Slots (g_cells 240..249) ---
+const H_SRC: Int = 240
+const CAP_SRC: Int = 241
+const H_TEXT: Int = 242
+const CAP_TEXT: Int = 243
+const H_RODATA: Int = 244
+const CAP_RODATA: Int = 245
+const H_POOL: Int = 246
+const CAP_POOL: Int = 247
+const H_STRTAB: Int = 248
+const CAP_STRTAB: Int = 249
 
-const INL_MAX_NODES: Int = 44
-const INL_LEAF_ANY_NODES: Int = 20
-const INL_EXT_LOOP_NODES: Int = 28
+const MAX_SRC: Int = 33554432
+const MAX_TEXT: Int = 50331648
+const MAX_RODATA: Int = 8388608
+const MAX_POOL: Int = 8388608
+const MAX_STRTAB: Int = 8388608
+
+// --- Word Table Layout Constants (all within 16,777,216 i32 cells) ---
+const SYM_BASE: Int = 4096
+const SYM_HASH_BASE: Int = 266240
+const FN_HEAD_BASE: Int = 331776
+const EXT_MAP_BASE: Int = 397312
+const CONST_MAP_BASE: Int = 462848
+const FN_BASE: Int = 528384
+const EXT_BASE: Int = 659456
+const EXT_STR_BASE: Int = 692224
+const CONST_BASE: Int = 700416
+const STRUCT_BASE: Int = 733184
+const SFIELD_BASE: Int = 749568
+const ENUM_BASE: Int = 815104
+const EVAR_BASE: Int = 831488
+const LOC_BASE: Int = 897024
+const IMPORT_BASE: Int = 913408
+const SCOPE_BASE: Int = 929792
+const RT_EXT_BASE: Int = 937984
+const FIXUP_BASE: Int = 940000
+const RELOC_BASE: Int = 1988608
+const FJMP_BASE: Int = 3037184
+const CONT_BASE: Int = 3299328
+const BRPATCH_BASE: Int = 3364864
+const AST_BASE: Int = 3430400
+const LIST_BASE: Int = 7624704
+const TLIST_BASE: Int = 8148992
+const INL_META_BASE: Int = 8411136
+const INL_TY_BASE: Int = 8509440
+const INL_AST_BASE: Int = 8771584
+const INL_LIST_BASE: Int = 12965888
+const INL_REMAP_BASE: Int = 13490176
+const INL_SUB_BASE: Int = 13494272
+const LOC_COPY_BASE: Int = 13498368
+const LOC_ASSIGNED_BASE: Int = 13502464
+const REG_POOL_BASE: Int = 13506560
+const COFF_LONG_BASE: Int = 13506592
+
+const INL_MAX_NODES: Int = 80
+const INL_LEAF_ANY_NODES: Int = 40
+const INL_EXT_LOOP_NODES: Int = 48
 const INL_EXT_MAX_CALLS: Int = 3
-const INL_MAX_PARAMS: Int = 4
-const INL_MAX_LOCS: Int = 32
-const INL_MAX_AST: Int = 131072
-const INL_MAX_LIST: Int = 131072
-const INL_MAX_TY: Int = 65536
-const INL_MAX_CALLER_AST: Int = 32768
-const INL_MAX_CALLER_LOCS: Int = 320
-const INL_MAX_SITES_FN: Int = 48
+const INL_MAX_PARAMS: Int = 8
+const INL_MAX_LOCS: Int = 64
+const INL_MAX_AST: Int = 524288
+const INL_MAX_LIST: Int = 524288
+const INL_MAX_TY: Int = 262144
+const INL_MAX_CALLER_AST: Int = 131072
+const INL_MAX_CALLER_LOCS: Int = 640
+const INL_MAX_SITES_FN: Int = 96
 
 const I32_MIN: Int = -2147483648
 const I32_MAX: Int = 2147483647
@@ -103,6 +122,18 @@ const I32_MAX: Int = 2147483647
 // --- Core Error & Stack Helpers ---
 fn die() -> Int { return abort(2) }
 fn chk(cond: Int) -> Int { if cond == 0 { die() } return 0 }
+fn dyn_ensure(slot_h: Int, slot_cap: Int, need: Int, max_cap: Int) -> Int {
+  let mut cap = get(slot_cap)
+  if need <= cap { return 0 }
+  chk(need <= max_cap)
+  while cap < need {
+    if cap >= max_cap / 2 { cap = max_cap } else { cap = cap * 2 }
+  }
+  let h = r4_realloc(get(slot_h), cap)
+  put(slot_h, h)
+  put(slot_cap, cap)
+  return 0
+}
 fn inc(c: Int) -> Int { put(c, get(c) + 1) return 0 }
 fn dec(c: Int) -> Int { put(c, get(c) - 1) return 0 }
 
@@ -123,7 +154,7 @@ fn spop() -> Int {
 
 fn tlist_push(v: Int) -> Int {
   let sp = get(52)
-  chk(sp < 131072)
+  chk(sp < 262144)
   put(TLIST_BASE + sp, v)
   put(52, sp + 1)
   return 0
@@ -132,7 +163,7 @@ fn tlist_commit(start_sp: Int) -> Int {
   let end_sp = get(52)
   let cnt = end_sp - start_sp
   let dst = get(51)
-  chk(dst + cnt <= 262144)
+  chk(dst + cnt <= 524288)
   let mut i = 0
   while i < cnt {
     put(LIST_BASE + dst + i, get(TLIST_BASE + start_sp + i))
@@ -154,7 +185,7 @@ fn br_push(off: Int) -> Int {
 // --- AST Allocation & Accessors ---
 fn ast_new(kind: Int, a: Int, b: Int, c: Int, d: Int) -> Int {
   let id = get(50)
-  chk(id < 131072)
+  chk(id < 524288)
   put(50, id + 1)
   let base = AST_BASE + id * 8
   put(base, kind)
@@ -194,8 +225,8 @@ fn mark_label() -> Int {
 }
 fn eb(b: Int) -> Int {
   let n = get(7)
-  chk(n < 5242880)
-  put(TEXT_BASE + n, b & 255)
+  if n >= get(CAP_TEXT) { dyn_ensure(H_TEXT, CAP_TEXT, n + 1, MAX_TEXT) }
+  r4_set8(get(H_TEXT), n, b & 255)
   put(7, n + 1)
   return 0
 }
@@ -204,17 +235,19 @@ fn eb3(a: Int, b: Int, c: Int) -> Int { eb(a) eb(b) return eb(c) }
 fn eb4(a: Int, b: Int, c: Int, d: Int) -> Int { eb(a) eb(b) eb(c) return eb(d) }
 fn p32(off: Int, v: Int) -> Int {
   chk(off >= 0 && off + 4 <= get(7))
-  put(TEXT_BASE + off, v & 255)
-  put(TEXT_BASE + off + 1, shr(v, 8) & 255)
-  put(TEXT_BASE + off + 2, shr(v, 16) & 255)
-  put(TEXT_BASE + off + 3, shr(v, 24) & 255)
+  let ht = get(H_TEXT)
+  r4_set8(ht, off, v & 255)
+  r4_set8(ht, off + 1, shr(v, 8) & 255)
+  r4_set8(ht, off + 2, shr(v, 16) & 255)
+  r4_set8(ht, off + 3, shr(v, 24) & 255)
   return 0
 }
 fn read_text32(off: Int) -> Int {
-  let b0 = get(TEXT_BASE + off)
-  let b1 = get(TEXT_BASE + off + 1)
-  let b2 = get(TEXT_BASE + off + 2)
-  let b3 = get(TEXT_BASE + off + 3)
+  let ht = get(H_TEXT)
+  let b0 = r4_get8(ht, off)
+  let b1 = r4_get8(ht, off + 1)
+  let b2 = r4_get8(ht, off + 2)
+  let b3 = r4_get8(ht, off + 3)
   return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
 fn e32(v: Int) -> Int {
@@ -227,7 +260,7 @@ fn e32(v: Int) -> Int {
 }
 fn rec_fn_jmp(off: Int) -> Int {
   let cnt = get(53)
-  if cnt < 65536 {
+  if cnt < 262144 {
     put(FJMP_BASE + cnt, off)
     put(53, cnt + 1)
   }
@@ -273,14 +306,14 @@ fn emit_jmp_to(target: Int) -> Int {
 }
 fn ro_byte(b: Int) -> Int {
   let n = get(9)
-  chk(n < 524288)
-  put(RODATA_BASE + n, b & 255)
+  if n >= get(CAP_RODATA) { dyn_ensure(H_RODATA, CAP_RODATA, n + 1, MAX_RODATA) }
+  r4_set8(get(H_RODATA), n, b & 255)
   put(9, n + 1)
   return 0
 }
 fn add_fixup(code_off: Int, fn_idx: Int, argc: Int, mod_sym: Int) -> Int {
   let cnt = get(19)
-  chk(cnt < 65536)
+  chk(cnt < 262144)
   let base = FIXUP_BASE + cnt * 4
   put(base, code_off)
   put(base + 1, fn_idx)
@@ -291,7 +324,7 @@ fn add_fixup(code_off: Int, fn_idx: Int, argc: Int, mod_sym: Int) -> Int {
 }
 fn add_reloc(code_off: Int, rtype: Int, target: Int, addend: Int) -> Int {
   let cnt = get(20)
-  chk(cnt < 131072)
+  chk(cnt < 262144)
   let base = RELOC_BASE + cnt * 4
   put(base, code_off)
   put(base + 1, rtype)
@@ -303,7 +336,7 @@ fn add_reloc(code_off: Int, rtype: Int, target: Int, addend: Int) -> Int {
 
 // --- Source Buffer, Symbol Interner, Keyword Table & Lexer ---
 fn src_at(i: Int) -> Int {
-  if i >= 0 && i < get(0) { return get(SRC_BASE + i) }
+  if i >= 0 && i < get(0) { return r4_get8(get(H_SRC), i) }
   return -1
 }
 fn cur_ch() -> Int { return src_at(get(1)) }
@@ -320,42 +353,87 @@ fn hex_val(c: Int) -> Int {
   return -1
 }
 
-fn sym_hash(base: Int, off: Int, ln: Int) -> Int {
+fn intern_src(off: Int, ln: Int) -> Int {
+  let hs = get(H_SRC)
   let mut h = 0
   let mut i = 0
   while i < ln {
-    h = (h & 33554431) * 33 + get(base + off + i)
+    h = (h & 33554431) * 33 + r4_get8(hs, off + i)
     i = i + 1
   }
-  return h & 16383
-}
-fn sym_eq_buf(sym: Int, base: Int, off: Int, ln: Int) -> Int {
-  let sb = SYM_BASE + sym * 4
-  if get(sb + 1) != ln { return 0 }
-  let poff = get(sb)
-  let mut i = 0
-  while i < ln {
-    if get(POOL_BASE + poff + i) != get(base + off + i) { return 0 }
-    i = i + 1
-  }
-  return 1
-}
-fn intern_buf(base: Int, off: Int, ln: Int) -> Int {
-  let h = sym_hash(base, off, ln)
+  h = h & 65535
+  let hp = get(H_POOL)
   let mut cur = get(SYM_HASH_BASE + h)
   while cur != 0 {
-    if sym_eq_buf(cur, base, off, ln) != 0 { return cur }
+    let sb = SYM_BASE + cur * 4
+    if get(sb + 1) == ln {
+      let poff = get(sb)
+      let mut eq = 1
+      i = 0
+      while i < ln {
+        if r4_get8(hp, poff + i) != r4_get8(hs, off + i) { eq = 0 break }
+        i = i + 1
+      }
+      if eq != 0 { return cur }
+    }
     cur = get(SYM_BASE + cur * 4 + 3)
   }
   let sc = get(10)
-  chk(sc < 16383)
+  chk(sc < 65535)
   let id = sc + 1
   put(10, id)
   let plen = get(11)
-  chk(plen + ln <= 524288)
+  if plen + ln > get(CAP_POOL) { dyn_ensure(H_POOL, CAP_POOL, plen + ln, MAX_POOL) }
+  let hp2 = get(H_POOL)
+  i = 0
+  while i < ln {
+    r4_set8(hp2, plen + i, r4_get8(hs, off + i))
+    i = i + 1
+  }
+  let sb = SYM_BASE + id * 4
+  put(sb, plen)
+  put(sb + 1, ln)
+  put(sb + 2, h)
+  put(sb + 3, get(SYM_HASH_BASE + h))
+  put(SYM_HASH_BASE + h, id)
+  put(11, plen + ln)
+  return id
+}
+fn intern_scratch() -> Int {
+  let ln = get(54)
+  let mut h = 0
   let mut i = 0
   while i < ln {
-    put(POOL_BASE + plen + i, get(base + off + i))
+    h = (h & 33554431) * 33 + get(3264 + i)
+    i = i + 1
+  }
+  h = h & 65535
+  let hp = get(H_POOL)
+  let mut cur = get(SYM_HASH_BASE + h)
+  while cur != 0 {
+    let sb = SYM_BASE + cur * 4
+    if get(sb + 1) == ln {
+      let poff = get(sb)
+      let mut eq = 1
+      i = 0
+      while i < ln {
+        if r4_get8(hp, poff + i) != get(3264 + i) { eq = 0 break }
+        i = i + 1
+      }
+      if eq != 0 { return cur }
+    }
+    cur = get(SYM_BASE + cur * 4 + 3)
+  }
+  let sc = get(10)
+  chk(sc < 65535)
+  let id = sc + 1
+  put(10, id)
+  let plen = get(11)
+  if plen + ln > get(CAP_POOL) { dyn_ensure(H_POOL, CAP_POOL, plen + ln, MAX_POOL) }
+  let hp2 = get(H_POOL)
+  i = 0
+  while i < ln {
+    r4_set8(hp2, plen + i, get(3264 + i))
     i = i + 1
   }
   let sb = SYM_BASE + id * 4
@@ -593,7 +671,7 @@ fn next_tok() -> Int {
     let ln = get(1) - st
     put(6, ln)
     put(2, 1)
-    put(3, intern_buf(SRC_BASE, st, ln))
+    put(3, intern_src(st, ln))
     put(4, match_kw(st, ln))
     return 0
   }
@@ -665,7 +743,6 @@ fn sb_r4_pfx() -> Int {
   sb_clr()
   sb_b(114) sb_b(52) return sb_b(95)
 }
-fn intern_scratch() -> Int { return intern_buf(3264, 0, get(54)) }
 
 // --- Extern, Function, Const, Import, Struct, Enum, and Local Tables ---
 fn reg_extern(sym: Int, pcnt: Int) -> Int {
@@ -676,7 +753,7 @@ fn reg_extern(sym: Int, pcnt: Int) -> Int {
     return idx
   }
   let idx = get(13)
-  chk(idx < 2048)
+  chk(idx < 8192)
   put(13, idx + 1)
   let base = EXT_BASE + idx * 4
   put(base, sym)
@@ -729,7 +806,7 @@ fn get_or_add_fn(msym: Int, nsym: Int, pcnt: Int) -> Int {
   let existing = find_fn_exact(msym, nsym)
   if existing >= 0 { return existing }
   let idx = get(12)
-  chk(idx < 4096)
+  chk(idx < 16384)
   put(12, idx + 1)
   let base = FN_BASE + idx * 8
   put(base, nsym)
@@ -746,7 +823,7 @@ fn get_or_add_fn(msym: Int, nsym: Int, pcnt: Int) -> Int {
 
 fn add_const(msym: Int, nsym: Int, val: Int) -> Int {
   let idx = get(14)
-  chk(idx < 2048)
+  chk(idx < 8192)
   put(14, idx + 1)
   let base = CONST_BASE + idx * 4
   put(base, nsym)
@@ -770,7 +847,7 @@ fn find_const(msym: Int, nsym: Int) -> Int {
 
 fn add_import(lsym: Int, msym: Int, tsym: Int) -> Int {
   let cnt = get(21)
-  chk(cnt < 1024)
+  chk(cnt < 4096)
   let base = IMPORT_BASE + cnt * 4
   put(base, lsym)
   put(base + 1, msym)
@@ -845,10 +922,10 @@ fn find_evar_any(vsym: Int) -> Int {
   return -1
 }
 
-// Per-function unique local slots (max 512) + lexical scope stack
+// Per-function unique local slots (max 2048; LOC_BASE stride 8) + lexical scope stack (max 4096)
 fn alloc_local_slot(sym: Int, ty: Int, mutated: Int) -> Int {
   let slot = get(29)
-  chk(slot < 512)
+  chk(slot < 2048)
   put(29, slot + 1)
   let base = LOC_BASE + slot * 8
   put(base, sym)
@@ -865,7 +942,7 @@ fn alloc_local_slot(sym: Int, ty: Int, mutated: Int) -> Int {
 }
 fn push_scope(sym: Int, slot: Int) -> Int {
   let sc = get(28)
-  chk(sc < 512)
+  chk(sc < 4096)
   put(SCOPE_BASE + sc * 2, sym)
   put(SCOPE_BASE + sc * 2 + 1, slot)
   put(28, sc + 1)
@@ -1161,7 +1238,7 @@ fn parse_call_args_list() -> Int {
       let arg = parse_expr(1)
       tlist_push(arg)
       cnt = cnt + 1
-      chk(cnt <= 16)
+      chk(cnt <= 32)
       if get(2) == 44 { next_tok() } else { keep = 0 }
     }
   }
@@ -2611,7 +2688,7 @@ fn inl_expand_call(n: Int, in_loop: Int) -> Int {
   let argc = ast_d(n)
   if argc != pcnt { return n }
   if get(67) >= INL_MAX_SITES_FN { return n }
-  if get(50) >= INL_MAX_CALLER_AST || get(51) >= 200000 { return n }
+  if get(50) >= INL_MAX_CALLER_AST || get(51) >= 393216 { return n }
   if get(29) + nloc > INL_MAX_CALLER_LOCS { return n }
 
   let mut let_cnt = 0
@@ -2902,20 +2979,20 @@ fn allocate_fn_regs(pcnt: Int) -> Int {
   //   Leaf:         r10d(10), r11d(11), [r8d(8), r9d(9) if pcnt<=2], rbx(3), rsi(6), rdi(7), r12(12), r13(13), r14(14)
   let mut pool_cnt = 0
   if is_leaf != 0 {
-    put(13280000 + pool_cnt, 10) pool_cnt = pool_cnt + 1
-    put(13280000 + pool_cnt, 11) pool_cnt = pool_cnt + 1
+    put(REG_POOL_BASE + pool_cnt, 10) pool_cnt = pool_cnt + 1
+    put(REG_POOL_BASE + pool_cnt, 11) pool_cnt = pool_cnt + 1
     if pcnt <= 2 {
-      put(13280000 + pool_cnt, 8) pool_cnt = pool_cnt + 1
-      put(13280000 + pool_cnt, 9) pool_cnt = pool_cnt + 1
+      put(REG_POOL_BASE + pool_cnt, 8) pool_cnt = pool_cnt + 1
+      put(REG_POOL_BASE + pool_cnt, 9) pool_cnt = pool_cnt + 1
     }
   }
-  put(13280000 + pool_cnt, 3) pool_cnt = pool_cnt + 1
-  put(13280000 + pool_cnt, 6) pool_cnt = pool_cnt + 1
-  put(13280000 + pool_cnt, 7) pool_cnt = pool_cnt + 1
-  put(13280000 + pool_cnt, 12) pool_cnt = pool_cnt + 1
-  put(13280000 + pool_cnt, 13) pool_cnt = pool_cnt + 1
+  put(REG_POOL_BASE + pool_cnt, 3) pool_cnt = pool_cnt + 1
+  put(REG_POOL_BASE + pool_cnt, 6) pool_cnt = pool_cnt + 1
+  put(REG_POOL_BASE + pool_cnt, 7) pool_cnt = pool_cnt + 1
+  put(REG_POOL_BASE + pool_cnt, 12) pool_cnt = pool_cnt + 1
+  put(REG_POOL_BASE + pool_cnt, 13) pool_cnt = pool_cnt + 1
   if has_user_call == 0 {
-    put(13280000 + pool_cnt, 14) pool_cnt = pool_cnt + 1
+    put(REG_POOL_BASE + pool_cnt, 14) pool_cnt = pool_cnt + 1
   }
 
   let mut saved_mask = 0
@@ -2936,7 +3013,7 @@ fn allocate_fn_regs(pcnt: Int) -> Int {
       i = i + 1
     }
     if best < 0 { break }
-    let hw = get(13280000 + ri)
+    let hw = get(REG_POOL_BASE + ri)
     loc_set_reg(best, hw)
     if hw == 3 {
       saved_mask = saved_mask | 16
@@ -3956,7 +4033,7 @@ fn emit_call_args_and_invoke(is_ext: Int, target: Int, ls: Int, argc: Int, msym:
     return emit_call_aligned(is_ext, target, argc, msym)
   }
 
-  // 5..16 args: evaluate all onto stack, allocate 16B-aligned shadow + stack slots, copy args!
+  // 5..32 args: evaluate all onto stack, allocate 16B-aligned shadow + stack slots, copy args!
   let mut j = 0
   while j < argc {
     emit_expr(get(LIST_BASE + ls + j))
@@ -4433,7 +4510,7 @@ fn emit_if(n: Int, need_val: Int) -> Int {
     if jend >= 0 {
       mark_label()
       // Peephole: if jmp +0 (empty else), rewind 5 bytes!
-      if jend + 4 == get(7) && get(TEXT_BASE + jend - 1) == 233 {
+      if jend + 4 == get(7) && r4_get8(get(H_TEXT), jend - 1) == 233 {
         put(7, jend - 1)
         if get(53) > 0 && get(FJMP_BASE + get(53) - 1) == jend { put(53, get(53) - 1) }
       } else {
@@ -4676,7 +4753,7 @@ fn emit_stmt(n: Int) -> Int {
     chk(get(32) > 0)
     let off = emit_jmp_uncond()
     let cc = get(40)
-    chk(cc < 1600)
+    chk(cc < 32768)
     put(CONT_BASE + cc * 2, get(32))
     put(CONT_BASE + cc * 2 + 1, off)
     put(40, cc + 1)
@@ -4773,7 +4850,7 @@ fn thread_jumps_fn() -> Int {
     let rel = read_text32(off)
     let mut target = off + 4 + rel
     let mut hops = 0
-    while hops < 16 && target >= fn_start && target + 5 <= text_end && get(TEXT_BASE + target) == 233 {
+    while hops < 16 && target >= fn_start && target + 5 <= text_end && r4_get8(get(H_TEXT), target) == 233 {
       let next_rel = read_text32(target + 1)
       let next_target = target + 5 + next_rel
       if next_target == target { break }
@@ -4821,7 +4898,7 @@ fn parse_extern_fn() -> Int {
     next_tok()
     if get(2) == 58 { next_tok() parse_type() }
     pcnt = pcnt + 1
-    chk(pcnt <= 16)
+    chk(pcnt <= 32)
     if get(2) == 44 { next_tok() }
   }
   expect(41)
@@ -4863,7 +4940,7 @@ fn parse_fn() -> Int {
     if get(2) == 58 { next_tok() pty = parse_type() }
     add_scoped_local(psym, pty, 1)
     pcnt = pcnt + 1
-    chk(pcnt <= 16)
+    chk(pcnt <= 32)
     if get(2) == 44 { next_tok() }
   }
   expect(41)
@@ -4989,7 +5066,7 @@ fn parse_struct() -> Int {
   next_tok()
   chk(get(2) == 1)
   let sidx = get(15)
-  chk(sidx < 512)
+  chk(sidx < 4096)
   put(15, sidx + 1)
   let sbase = STRUCT_BASE + sidx * 4
   put(sbase, get(3))
@@ -5002,7 +5079,7 @@ fn parse_struct() -> Int {
   while get(2) != close_tk {
     chk(get(2) == 1)
     let fi = get(16)
-    chk(fi < 4096)
+    chk(fi < 16384)
     let fb = SFIELD_BASE + fi * 3
     put(fb, get(3))
     put(fb + 1, fcnt)
@@ -5024,7 +5101,7 @@ fn parse_enum() -> Int {
   next_tok()
   chk(get(2) == 1)
   let eidx = get(17)
-  chk(eidx < 512)
+  chk(eidx < 4096)
   put(17, eidx + 1)
   let ebase = ENUM_BASE + eidx * 4
   put(ebase, get(3))
@@ -5036,7 +5113,7 @@ fn parse_enum() -> Int {
   while get(2) != 125 {
     chk(get(2) == 1)
     let vi = get(18)
-    chk(vi < 4096)
+    chk(vi < 16384)
     let vb = EVAR_BASE + vi * 4
     put(vb, get(3))
     put(vb + 1, eidx)
@@ -5050,7 +5127,7 @@ fn parse_enum() -> Int {
         next_tok()
         if get(2) == 58 { next_tok() parse_type() }
         pcnt = pcnt + 1
-        chk(pcnt <= 16)
+        chk(pcnt <= 32)
         if get(2) == 44 { next_tok() }
       }
       expect(41)
@@ -5181,8 +5258,8 @@ fn wpad4(n: Int) -> Int {
 
 fn st_b(c: Int) -> Int {
   let n = get(35)
-  chk(n < 524288)
-  put(STRTAB_BASE + n, c & 255)
+  if n >= get(CAP_STRTAB) { dyn_ensure(H_STRTAB, CAP_STRTAB, n + 1, MAX_STRTAB) }
+  r4_set8(get(H_STRTAB), n, c & 255)
   put(35, n + 1)
   return 0
 }
@@ -5191,9 +5268,10 @@ fn st_add_sym(sym: Int) -> Int {
   let off = get(35)
   let poff = get(SYM_BASE + sym * 4)
   let slen = get(SYM_BASE + sym * 4 + 1)
+  let hp = get(H_POOL)
   let mut i = 0
   while i < slen {
-    st_b(get(POOL_BASE + poff + i))
+    st_b(r4_get8(hp, poff + i))
     i = i + 1
   }
   st_b(0)
@@ -5203,10 +5281,11 @@ fn st_add_sym(sym: Int) -> Int {
 fn emit_coff_short_sym(sym: Int) -> Int {
   let poff = get(SYM_BASE + sym * 4)
   let slen = get(SYM_BASE + sym * 4 + 1)
+  let hp = get(H_POOL)
   let mut i = 0
   while i < 8 {
     if i < slen {
-      w8(get(POOL_BASE + poff + i))
+      w8(r4_get8(hp, poff + i))
     } else {
       w8(0)
     }
@@ -5302,13 +5381,15 @@ fn emit_coff() -> Int {
 
   // 4. Raw .text + pad4
   i = 0
-  while i < tlen { w8(get(TEXT_BASE + i)) i = i + 1 }
+  let ht = get(H_TEXT)
+  while i < tlen { w8(r4_get8(ht, i)) i = i + 1 }
   wpad4(tlen)
 
   // 5. Raw .rdata + pad4 (if present)
   if has_rdata != 0 {
     i = 0
-    while i < rlen { w8(get(RODATA_BASE + i)) i = i + 1 }
+    let hr = get(H_RODATA)
+    while i < rlen { w8(r4_get8(hr, i)) i = i + 1 }
     wpad4(rlen)
   }
 
@@ -5366,17 +5447,34 @@ fn emit_coff() -> Int {
   let stlen = get(35)
   w32(stlen)
   i = 4
-  while i < stlen { w8(get(STRTAB_BASE + i)) i = i + 1 }
+  let hs = get(H_STRTAB)
+  while i < stlen { w8(r4_get8(hs, i)) i = i + 1 }
   return 0
 }
 
 // --- Main Driver ---
 fn main() -> Int {
+  put(H_SRC, r4_alloc(65536))
+  put(CAP_SRC, 65536)
+  put(H_TEXT, r4_alloc(65536))
+  put(CAP_TEXT, 65536)
+  put(H_RODATA, r4_alloc(16384))
+  put(CAP_RODATA, 16384)
+  put(H_POOL, r4_alloc(32768))
+  put(CAP_POOL, 32768)
+  put(H_STRTAB, r4_alloc(16384))
+  put(CAP_STRTAB, 16384)
   let mut slen = 0
+  let mut hsrc = get(H_SRC)
+  let mut csrc = get(CAP_SRC)
   let mut ch = read()
   while ch >= 0 {
-    chk(slen < 2093056)
-    put(SRC_BASE + slen, ch)
+    if slen >= csrc {
+      dyn_ensure(H_SRC, CAP_SRC, slen + 1, MAX_SRC)
+      hsrc = get(H_SRC)
+      csrc = get(CAP_SRC)
+    }
+    r4_set8(hsrc, slen, ch)
     slen = slen + 1
     ch = read()
   }

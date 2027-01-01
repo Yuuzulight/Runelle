@@ -1,0 +1,50 @@
+module i64_fast
+
+// Fast dst-reusing 64-bit signed (checked) and unsigned/bitwise (wrapping) integer slots.
+// Links with runtime-stage4-fast.c (separate from scalar64.runelle / runtime-stage4-scalar.c).
+// Hot operations (lo, hi, set, add, sub, mul, and, or, xor, shl, shr, lt, eq) are lowered
+// directly to native 64-bit GPR instructions by rc5opt, rc5win64, and rc5arm64.
+
+extern fn r4_i64f_new(lo: Int, hi: Int) -> Int
+extern fn r4_i64f_from_i32(v: Int) -> Int
+extern fn r4_i64f_from_u32(v: Int) -> Int
+extern fn r4_i64f_set(h: Int, lo: Int, hi: Int) -> Int
+extern fn r4_i64f_lo(h: Int) -> Int
+extern fn r4_i64f_hi(h: Int) -> Int
+extern fn r4_i64f_free(h: Int) -> Int
+extern fn r4_i64f_add(dst: Int, a: Int, b: Int) -> Int
+extern fn r4_i64f_sub(dst: Int, a: Int, b: Int) -> Int
+extern fn r4_i64f_mul(dst: Int, a: Int, b: Int) -> Int
+extern fn r4_i64f_lt(a: Int, b: Int) -> Int
+extern fn r4_i64f_eq(a: Int, b: Int) -> Int
+extern fn r4_u64f_add(dst: Int, a: Int, b: Int) -> Int
+extern fn r4_u64f_sub(dst: Int, a: Int, b: Int) -> Int
+extern fn r4_u64f_mul(dst: Int, a: Int, b: Int) -> Int
+extern fn r4_u64f_and(dst: Int, a: Int, b: Int) -> Int
+extern fn r4_u64f_or(dst: Int, a: Int, b: Int) -> Int
+extern fn r4_u64f_xor(dst: Int, a: Int, b: Int) -> Int
+extern fn r4_u64f_shl(dst: Int, a: Int, shift: Int) -> Int
+extern fn r4_u64f_shr(dst: Int, a: Int, shift: Int) -> Int
+extern fn r4_u64f_lt(a: Int, b: Int) -> Int
+
+export fn i64f_new(lo: Int, hi: Int) -> Int { return r4_i64f_new(lo, hi) }
+export fn i64f_from_i32(v: Int) -> Int { return r4_i64f_from_i32(v) }
+export fn i64f_from_u32(v: Int) -> Int { return r4_i64f_from_u32(v) }
+export fn i64f_set(h: Int, lo: Int, hi: Int) -> Int { return r4_i64f_set(h, lo, hi) }
+export fn i64f_lo(h: Int) -> Int { return r4_i64f_lo(h) }
+export fn i64f_hi(h: Int) -> Int { return r4_i64f_hi(h) }
+export fn i64f_free(h: Int) -> Int { return r4_i64f_free(h) }
+export fn i64f_add(dst: Int, a: Int, b: Int) -> Int { return r4_i64f_add(dst, a, b) }
+export fn i64f_sub(dst: Int, a: Int, b: Int) -> Int { return r4_i64f_sub(dst, a, b) }
+export fn i64f_mul(dst: Int, a: Int, b: Int) -> Int { return r4_i64f_mul(dst, a, b) }
+export fn i64f_lt(a: Int, b: Int) -> Int { return r4_i64f_lt(a, b) }
+export fn i64f_eq(a: Int, b: Int) -> Int { return r4_i64f_eq(a, b) }
+export fn u64f_add(dst: Int, a: Int, b: Int) -> Int { return r4_u64f_add(dst, a, b) }
+export fn u64f_sub(dst: Int, a: Int, b: Int) -> Int { return r4_u64f_sub(dst, a, b) }
+export fn u64f_mul(dst: Int, a: Int, b: Int) -> Int { return r4_u64f_mul(dst, a, b) }
+export fn u64f_and(dst: Int, a: Int, b: Int) -> Int { return r4_u64f_and(dst, a, b) }
+export fn u64f_or(dst: Int, a: Int, b: Int) -> Int { return r4_u64f_or(dst, a, b) }
+export fn u64f_xor(dst: Int, a: Int, b: Int) -> Int { return r4_u64f_xor(dst, a, b) }
+export fn u64f_shl(dst: Int, a: Int, shift: Int) -> Int { return r4_u64f_shl(dst, a, shift) }
+export fn u64f_shr(dst: Int, a: Int, shift: Int) -> Int { return r4_u64f_shr(dst, a, shift) }
+export fn u64f_lt(a: Int, b: Int) -> Int { return r4_u64f_lt(a, b) }

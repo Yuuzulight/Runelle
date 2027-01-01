@@ -23,10 +23,10 @@ permissions:
   contents: write
 
 jobs:
-  package-and-upload:
-    name: Build reproducible archives and upload to release
+  build-linux-x64:
+    name: Build 17 Linux x64 binaries & cross-emit 3 OS/arch bundles
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       TAG: ${{ inputs.tag }}
       VERSION: ${{ inputs.version }}
@@ -62,7 +62,7 @@ jobs:
           sha256sum --quiet -c tools/macos/SHA256SUMS
           test "$(wc -l < tools/macos/SHA256SUMS)" -eq 73
 
-      - name: Build and verify 17 zero-Node Linux x64 binaries + 4 runtime objects
+      - name: Build 17 Linux x64 ELF binaries + 4 runtime objects + cross-emit 3 target bundles
         run: |
           set -euo pipefail
           node - <<'EOF'
@@ -78,13 +78,19 @@ jobs:
           const stage = process.env.STAGE;
           const version = process.env.VERSION;
           const outBin = path.join(stage, 'bin-linux-x64');
+          const crossArmElf = path.join(stage, 'cross-linux-arm64');
+          const crossArmMacho = path.join(stage, 'cross-darwin-arm64');
+          const crossWin64 = path.join(stage, 'cross-win64');
           const tmpBuild = path.join(stage, 'build');
           fs.rmSync(stage, { recursive: true, force: true });
-          fs.mkdirSync(outBin, { recursive: true });
-          fs.mkdirSync(tmpBuild, { recursive: true });
+          for (const d of [outBin, crossArmElf, crossArmMacho, crossWin64, tmpBuild]) {
+            fs.mkdirSync(d, { recursive: true });
+          }
 
           const b = bootstrapStage4Compilers(path.join(tmpBuild, 'boot'), ['linux-x64', 'win64-coff', 'arm64-elf']);
           const rc4 = b['linux-x64'];
+          const rc4Win = b['win64-coff'];
+          const rc4Arm = b['arm64-elf'];
           const poisonEnv = b.poisonEnv;
 
           const rtC = (name, outName) => {
@@ -99,7 +105,7 @@ jobs:
           const rtEvObj = path.join(tmpBuild, 'runtime-stage4-eventloop.o');
           execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(s4, 'runtime-stage4-eventloop.c'), '-o', rtEvObj]);
 
-          for (const [src, name] of [[rc4, 'rc4_3'], [b['win64-coff'], 'rc4-win64'], [b['arm64-elf'], 'rc4-arm64']]) {
+          for (const [src, name] of [[rc4, 'rc4_3'], [rc4Win, 'rc4-win64'], [rc4Arm, 'rc4-arm64']]) {
             const dst = path.join(outBin, name);
             fs.copyFileSync(src, dst);
             fs.chmodSync(dst, 0o755);
@@ -128,16 +134,20 @@ jobs:
           if (!c2.equals(c3)) throw new Error('rc5opt fixed point mismatch');
           console.log('rc5opt_3 fixed point OK:', c3.length, 'bytes');
 
-          const buildTool = (name, srcName, libs, extraObjs) => {
+          const loadCombined = (srcName, libs) => {
             const parts = libs.map(l => fs.readFileSync(path.join(s4lib, l + '.runelle'), 'utf8'));
             parts.push(fs.readFileSync(path.join(s4, srcName), 'utf8'));
+            return parts.join('\n') + '\n';
+          };
+
+          const buildTool = (name, srcName, libs, extraObjs) => {
             const obj = path.join(tmpBuild, name + '.o');
             const exe = path.join(outBin, name);
-            const r = spawnSync(rc4opt, [], { input: parts.join('\n'), env: poisonEnv, maxBuffer: 64 << 20 });
+            const r = spawnSync(rc4opt, [], { input: loadCombined(srcName, libs), env: poisonEnv, maxBuffer: 64 << 20 });
             if (r.status !== 0) throw new Error(name + ' compile failed: ' + r.stderr.toString());
             fs.writeFileSync(obj, r.stdout);
             execFileSync('cc', [rtObj, ...extraObjs, obj, '-Wl,-z,noexecstack', '-o', exe]);
-            console.log('built', name, fs.statSync(exe).size, 'B');
+            console.log('built linux-x64', name, fs.statSync(exe).size, 'B');
           };
 
           buildTool('runelle', 'runelle-cli.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash'], [rtCliObj]);
@@ -166,8 +176,304 @@ jobs:
           const ver = execFileSync(path.join(outBin, 'runelle'), ['version'], { encoding: 'utf8' }).trim();
           const wantVer = `runelle ${version} (stage4 native)`;
           if (ver !== wantVer) throw new Error(`unexpected version: ${ver} !== ${wantVer}`);
-          console.log('Verified 17/17 ELF binaries + 4 runtime objects:', ver);
+          console.log('Verified 17/17 Linux x64 ELF binaries + 4 runtime objects:', ver);
+
+          // Cross-emit the 8 core tools for linux-arm64, darwin-arm64, and win64
+          const coreTools = [
+            ['runelle', 'runelle-cli.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash']],
+            ['runelle-pkg', 'runelle-pkg.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash']],
+            ['runellec4-front', 'runellec4-front.runelle', []],
+            ['__rc4__', null, []],
+            ['runelle-lsp', 'runelle-lsp.runelle', ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'json_dom']],
+            ['runellec4-wasm', 'runellec4-wasm.runelle', []],
+            ['runellec-ptx', 'runellec-ptx.runelle', []],
+            ['runellec-spirv', 'runellec-spirv.runelle', []],
+          ];
+
+          const emitCrossObj = (target, compiler, args, outDir, outName, srcText, checkFn) => {
+            const r = spawnSync(compiler, args, { input: srcText, env: poisonEnv, maxBuffer: 64 << 20 });
+            if (r.status !== 0) throw new Error(`${target}/${outName} cross-emit failed: ${r.stderr.toString()}`);
+            checkFn(r.stdout, `${target}/${outName}`);
+            fs.writeFileSync(path.join(outDir, outName), r.stdout);
+            console.log(`emitted ${target}/${outName} (${r.stdout.length} B)`);
+          };
+
+          const checkArmElf = (buf, label) => {
+            if (buf.length < 64 || buf.readUInt32LE(0) !== 0x464c457f || buf.readUInt16LE(18) !== 183) {
+              throw new Error(`${label}: expected ELF64 AArch64 object`);
+            }
+          };
+          const checkArmMacho = (buf, label) => {
+            if (buf.length < 32 || buf.readUInt32LE(0) !== 0xfeedfacf || buf.readUInt32LE(4) !== 0x0100000c) {
+              throw new Error(`${label}: expected Mach-O 64-bit arm64 object`);
+            }
+          };
+          const checkWinCoff = (buf, label) => {
+            if (buf.length < 20 || buf.readUInt16LE(0) !== 0x8664) {
+              throw new Error(`${label}: expected PE/COFF AMD64 object`);
+            }
+          };
+
+          for (const [name, srcName, libs] of coreTools) {
+            const armName = name === '__rc4__' ? 'rc4-arm64' : name;
+            const armSrcName = name === '__rc4__' ? 'runellec4-arm64.runelle' : srcName;
+            const armText = loadCombined(armSrcName, libs);
+            emitCrossObj('linux-arm64', rc4Arm, ['--format', 'elf'], crossArmElf, `${armName}.o`, armText, checkArmElf);
+            emitCrossObj('darwin-arm64', rc4Arm, ['--format', 'macho'], crossArmMacho, `${armName}.o`, armText, checkArmMacho);
+
+            const winName = name === '__rc4__' ? 'rc4-win64' : name;
+            const winSrcName = name === '__rc4__' ? 'runellec4-win64.runelle' : srcName;
+            const winText = loadCombined(winSrcName, libs);
+            emitCrossObj('win64', rc4Win, [], crossWin64, `${winName}.obj`, winText, checkWinCoff);
+          }
+
+          for (const d of [crossArmElf, crossArmMacho, crossWin64]) {
+            fs.copyFileSync(path.join(s4, 'runtime-stage4-portable.c'), path.join(d, 'runtime-stage4-portable.c'));
+            fs.copyFileSync(path.join(s4, 'runtime-stage4-cli.c'), path.join(d, 'runtime-stage4-cli.c'));
+          }
+          console.log('Cross-emitted 24/24 objects (8 tools x 3 targets) + portable/cli C11 runtimes.');
           EOF
+
+      - name: Upload Linux x64 binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-x64
+          path: ${{ env.STAGE }}/bin-linux-x64
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Linux ARM64 cross objects
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-linux-arm64
+          path: ${{ env.STAGE }}/cross-linux-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload macOS ARM64 cross objects
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-darwin-arm64
+          path: ${{ env.STAGE }}/cross-darwin-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Windows x64 cross objects
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-win64
+          path: ${{ env.STAGE }}/cross-win64
+          retention-days: 1
+          if-no-files-found: error
+
+  link-linux-arm64:
+    name: Link & smoke-test 8 Linux ARM64 binaries
+    needs: [build-linux-x64]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc binutils
+
+      - name: Download Linux ARM64 cross objects
+        uses: actions/download-artifact@v4
+        with:
+          name: cross-linux-arm64
+          path: cross
+
+      - name: Compile C11 runtimes, link 8 ELF binaries & smoke-test
+        run: |
+          set -euo pipefail
+          OUT="$(pwd)/bin-linux-arm64"
+          mkdir -p "$OUT"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -c cross/runtime-stage4-portable.c -o rt_portable.o
+          cc -std=c11 -O2 -Wall -Wextra -Werror -c cross/runtime-stage4-cli.c -o rt_cli.o
+
+          for name in runelle runelle-pkg runellec4-front rc4-arm64 runelle-lsp runellec4-wasm runellec-ptx runellec-spirv; do
+            if [ "$name" = "runelle" ] || [ "$name" = "runelle-pkg" ]; then
+              cc rt_portable.o rt_cli.o "cross/${name}.o" -Wl,-z,noexecstack -o "$OUT/$name"
+            else
+              cc rt_portable.o "cross/${name}.o" -Wl,-z,noexecstack -o "$OUT/$name"
+            fi
+            chmod 755 "$OUT/$name"
+            readelf -W -l "$OUT/$name" | grep -Eq 'GNU_STACK[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+RW([[:space:]]|$)'
+            needed="$(readelf -d "$OUT/$name" | grep -oE '\(NEEDED\).*\[[^]]+\]' | sed -E 's/.*\[([^]]+)\]/\1/')"
+            test "$needed" = "libc.so.6"
+          done
+
+          got_ver="$("$OUT/runelle" version)"
+          want_ver="runelle ${VERSION} (stage4 native)"
+          test "$got_ver" = "$want_ver"
+          "$OUT/runellec4-front" --help | grep -q 'Usage: runellec4-front'
+          echo "Verified 8/8 Linux ARM64 ELF binaries: $got_ver"
+
+      - name: Upload Linux ARM64 binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-arm64
+          path: bin-linux-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+  link-darwin-arm64:
+    name: Link & smoke-test 8 macOS ARM64 binaries
+    needs: [build-linux-x64]
+    runs-on: macos-14
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Download macOS ARM64 cross objects
+        uses: actions/download-artifact@v4
+        with:
+          name: cross-darwin-arm64
+          path: cross
+
+      - name: Compile C11 runtimes, link 8 Apple Silicon Mach-O binaries & smoke-test
+        run: |
+          set -euo pipefail
+          OUT="$(pwd)/bin-darwin-arm64"
+          mkdir -p "$OUT"
+          clang -std=c11 -O2 -Wall -Wextra -Werror -c cross/runtime-stage4-portable.c -o rt_portable.o
+          clang -std=c11 -O2 -Wall -Wextra -Werror -c cross/runtime-stage4-cli.c -o rt_cli.o
+
+          for name in runelle runelle-pkg runellec4-front rc4-arm64 runelle-lsp runellec4-wasm runellec-ptx runellec-spirv; do
+            if [ "$name" = "runelle" ] || [ "$name" = "runelle-pkg" ]; then
+              clang rt_portable.o rt_cli.o "cross/${name}.o" -o "$OUT/$name"
+            else
+              clang rt_portable.o "cross/${name}.o" -o "$OUT/$name"
+            fi
+            chmod 755 "$OUT/$name"
+            file "$OUT/$name" | grep -q 'Mach-O 64-bit.*arm64'
+          done
+
+          got_ver="$("$OUT/runelle" version)"
+          want_ver="runelle ${VERSION} (stage4 native)"
+          test "$got_ver" = "$want_ver"
+          "$OUT/runellec4-front" --help | grep -q 'Usage: runellec4-front'
+          echo "Verified 8/8 macOS ARM64 Mach-O binaries: $got_ver"
+
+      - name: Upload macOS ARM64 binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-darwin-arm64
+          path: bin-darwin-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+  link-win64:
+    name: Link & smoke-test 8 Windows x64 binaries
+    needs: [build-linux-x64]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Setup MSVC x64 Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Download Windows x64 cross objects
+        uses: actions/download-artifact@v4
+        with:
+          name: cross-win64
+          path: cross
+
+      - name: Compile C11 runtimes, link 8 Win64 .exe binaries & smoke-test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $OUT = Join-Path $PWD 'bin-win64'
+          New-Item -ItemType Directory -Force -Path $OUT | Out-Null
+
+          cl.exe /nologo /std:c11 /O2 /W3 /c cross\runtime-stage4-portable.c /Fort_portable.obj
+          cl.exe /nologo /std:c11 /O2 /W3 /c cross\runtime-stage4-cli.c /Fort_cli.obj
+
+          $tools = @('runelle', 'runelle-pkg', 'runellec4-front', 'rc4-win64', 'runelle-lsp', 'runellec4-wasm', 'runellec-ptx', 'runellec-spirv')
+          foreach ($name in $tools) {
+            $exe = Join-Path $OUT "$name.exe"
+            if ($name -eq 'runelle' -or $name -eq 'runelle-pkg') {
+              link.exe /nologo "/OUT:$exe" "cross\$name.obj" rt_portable.obj rt_cli.obj ws2_32.lib kernel32.lib
+            } else {
+              link.exe /nologo "/OUT:$exe" "cross\$name.obj" rt_portable.obj ws2_32.lib kernel32.lib
+            }
+          }
+
+          $gotVer = (& "$OUT\runelle.exe" version).Trim()
+          $wantVer = "runelle $($env:VERSION) (stage4 native)"
+          if ($gotVer -ne $wantVer) {
+            throw "Unexpected version: '$gotVer' !== '$wantVer'"
+          }
+          $helpOut = (& "$OUT\runellec4-front.exe" --help | Out-String)
+          if ($helpOut -notmatch 'Usage: runellec4-front') {
+            throw "Unexpected runellec4-front --help output: $helpOut"
+          }
+          Write-Host "Verified 8/8 Win64 .exe binaries: $gotVer"
+
+      - name: Upload Windows x64 binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-win64
+          path: bin-win64
+          retention-days: 1
+          if-no-files-found: error
+
+  package-and-upload:
+    name: Package reproducible 4-OS archives and upload to release
+    needs: [build-linux-x64, link-linux-arm64, link-darwin-arm64, link-win64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ inputs.version }}
+      EPOCH: ${{ inputs.source_date_epoch }}
+      STAGE: /tmp/runelle-release-stage
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Python 3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3
+
+      - name: Download all 4 platform binary bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: ${{ env.STAGE }}
+
+      - name: Restore executable bits and verify expected binary counts
+        run: |
+          set -euo pipefail
+          for dir in "$STAGE/bin-linux-x64" "$STAGE/bin-linux-arm64" "$STAGE/bin-darwin-arm64"; do
+            for f in "$dir"/*; do
+              case "$f" in
+                *.o|*.obj) chmod 644 "$f" ;;
+                *) chmod 755 "$f" ;;
+              esac
+            done
+          done
+          test "$(find "$STAGE/bin-linux-x64" -maxdepth 1 -type f | wc -l)" -eq 21
+          test "$(find "$STAGE/bin-linux-arm64" -maxdepth 1 -type f | wc -l)" -eq 8
+          test "$(find "$STAGE/bin-darwin-arm64" -maxdepth 1 -type f | wc -l)" -eq 8
+          test "$(find "$STAGE/bin-win64" -maxdepth 1 -type f | wc -l)" -eq 8
 
       - name: Package reproducibly (dist-a === dist-b) and verify offline install
         run: |
@@ -177,12 +483,18 @@ jobs:
             --version "$VERSION" \
             --source-date-epoch "$EPOCH" \
             --bin-dir-for "linux-x64=$STAGE/bin-linux-x64" \
+            --bin-dir-for "linux-arm64=$STAGE/bin-linux-arm64" \
+            --bin-dir-for "darwin-arm64=$STAGE/bin-darwin-arm64" \
+            --bin-dir-for "win64=$STAGE/bin-win64" \
             --out "$STAGE/dist-a" > /dev/null
           node tools/release/package-release.js \
             --target all \
             --version "$VERSION" \
             --source-date-epoch "$EPOCH" \
             --bin-dir-for "linux-x64=$STAGE/bin-linux-x64" \
+            --bin-dir-for "linux-arm64=$STAGE/bin-linux-arm64" \
+            --bin-dir-for "darwin-arm64=$STAGE/bin-darwin-arm64" \
+            --bin-dir-for "win64=$STAGE/bin-win64" \
             --out "$STAGE/dist-b" > /dev/null
           diff -u "$STAGE/dist-a/SHA256SUMS" "$STAGE/dist-b/SHA256SUMS"
           for f in \
@@ -194,6 +506,15 @@ jobs:
           done
           (cd "$STAGE/dist-a" && sha256sum -c SHA256SUMS)
           python3 -m zipfile -t "$STAGE/dist-a/runelle-${VERSION}-win64.zip"
+          node -e '
+            const fs = require("node:fs");
+            const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (m.artifacts.length !== 4) throw new Error("expected 4 artifacts");
+            for (const a of m.artifacts) {
+              if (!a.hasPrebuiltBinaries) throw new Error(a.filename + " missing prebuilt binaries");
+            }
+            console.log("All 4 release archives include verified prebuilt native binaries.");
+          ' "$STAGE/dist-a/manifest.json"
           sh scripts/install-runelle.sh \
             --archive "$STAGE/dist-a/runelle-${VERSION}-linux-x64.tar.gz" \
             --checksums "$STAGE/dist-a/SHA256SUMS" \

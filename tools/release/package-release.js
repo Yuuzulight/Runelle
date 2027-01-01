@@ -26,17 +26,17 @@ const TARGETS = Object.freeze({
   'linux-arm64': {
     format: 'tar.gz',
     exeExt: '',
-    binaries: ['runelle', 'rc4-arm64', 'runelle-pkg'],
+    binaries: ['runelle', 'runelle-pkg', 'runellec4-front', 'rc4-arm64', 'runelle-lsp', 'runellec4-wasm', 'runellec-ptx', 'runellec-spirv'],
   },
   'darwin-arm64': {
     format: 'tar.gz',
     exeExt: '',
-    binaries: ['runelle', 'rc4-arm64', 'runelle-pkg'],
+    binaries: ['runelle', 'runelle-pkg', 'runellec4-front', 'rc4-arm64', 'runelle-lsp', 'runellec4-wasm', 'runellec-ptx', 'runellec-spirv'],
   },
   win64: {
     format: 'zip',
     exeExt: '.exe',
-    binaries: ['runelle.exe', 'rc4-win64.exe', 'runelle-pkg.exe'],
+    binaries: ['runelle.exe', 'runelle-pkg.exe', 'runellec4-front.exe', 'rc4-win64.exe', 'runelle-lsp.exe', 'runellec4-wasm.exe', 'runellec-ptx.exe', 'runellec-spirv.exe'],
   },
 });
 
@@ -193,7 +193,7 @@ function collectTargetEntries(target, version, binDir) {
   addFile(path.join(REPO_ROOT, 'README.md'), 'README.md');
   addFile(path.join(REPO_ROOT, 'LICENSE'), 'LICENSE');
 
-  // Stdlib: 9 core + 50 stage4 (59 total)
+  // Stdlib: 9 core + 51 stage4 (60 total)
   collectFilesRecursive(path.join(REPO_ROOT, 'stdlib'), `${rootPrefix}/stdlib`, entries);
 
   // Runtime C sources (16 Stage-4/5 runtimes) and 23 compilers/tools/scripts

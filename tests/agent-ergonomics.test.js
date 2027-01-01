@@ -369,7 +369,7 @@ test('3. Every referenced CLI path and stdlib file exists on disk, and AGENT_GUI
     }
   }
 
-  // Verify all 9 Mode B stdlib/*.runelle and all 50 Stage-4 stdlib/stage4/*.runelle files and exports are cataloged
+  // Verify all 9 Mode B stdlib/*.runelle and all 51 Stage-4 stdlib/stage4/*.runelle files and exports are cataloged
   const modeBFiles = fs.readdirSync(path.join(REPO_ROOT, 'stdlib'))
     .filter(f => f.endsWith('.runelle'))
     .sort();
@@ -377,7 +377,7 @@ test('3. Every referenced CLI path and stdlib file exists on disk, and AGENT_GUI
     .filter(f => f.endsWith('.runelle'))
     .sort();
   assert.equal(modeBFiles.length, 9, `Expected 9 Mode B stdlib modules, got ${modeBFiles.length}`);
-  assert.equal(stage4Files.length, 50, `Expected 50 Stage-4 stdlib modules, got ${stage4Files.length}`);
+  assert.equal(stage4Files.length, 51, `Expected 51 Stage-4 stdlib modules, got ${stage4Files.length}`);
 
   const checkCatalog = (dirRel, files) => {
     for (const fname of files) {
