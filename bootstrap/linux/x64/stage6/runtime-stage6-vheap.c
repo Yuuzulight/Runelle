@@ -1572,11 +1572,24 @@ static R6Path *r6_native_path(uint64_t h) {
 }
 #endif
 
+/* Request non-inheritance at open time, including when another thread
+ * launches a child before a whole-file transfer completes. */
+#ifdef _WIN32
+static FILE *r6_open_whole(const R6Path *path, int writing) {
+    return _wfopen(path, writing ? L"wbN" : L"rbN");
+}
+#else
+static int r6_open_whole(const R6Path *path, int writing) {
+    return writing ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)
+                   : open(path, O_RDONLY | O_CLOEXEC);
+}
+#endif
+
 uint64_t r6_file_read(uint64_t path_h) {
     R6Path *path = r6_native_path(path_h);
     if (!path) return 0ULL;
 #ifdef _WIN32
-    FILE *fp = _wfopen(path, L"rb");
+    FILE *fp = r6_open_whole(path, 0);
     free(path);
     if (!fp) return 0ULL;
     size_t cap = 4096U;
@@ -1601,7 +1614,7 @@ uint64_t r6_file_read(uint64_t path_h) {
     }
     fclose(fp);
 #else
-    int fd = open(path, O_RDONLY);
+    int fd = r6_open_whole(path, 0);
     free(path);
     if (fd < 0) return 0ULL;
     struct stat st;
@@ -1647,7 +1660,7 @@ int64_t r6_file_write(uint64_t path_h, uint64_t data_h) {
         return -1;
     }
 #ifdef _WIN32
-    FILE *fp = _wfopen(path, L"wb");
+    FILE *fp = r6_open_whole(path, 1);
     free(path);
     if (!fp) {
         (void)r6_tether_exit(data_h);
@@ -1659,7 +1672,7 @@ int64_t r6_file_write(uint64_t path_h, uint64_t data_h) {
     (void)r6_tether_exit(data_h);
     return rc;
 #else
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = r6_open_whole(path, 1);
     free(path);
     if (fd < 0) {
         (void)r6_tether_exit(data_h);
@@ -4208,11 +4221,20 @@ static int io_capture(R6ArgvList *args, IOOutput *out, const IOCaptureBudget *bu
     if (posix_spawn_file_actions_addopen(&actions,0,"/dev/null",O_RDONLY,0)) goto done;
     for (int i=0;i<2;++i) {
         if (pipe(ends[i])) goto done;
-        int rd=ends[i][0], wr=ends[i][1];
-        if (rd<=2 || wr<=2 || fcntl(rd,F_SETFD,FD_CLOEXEC)<0 ||
-            fcntl(wr,F_SETFD,FD_CLOEXEC)<0 ||
-            posix_spawn_file_actions_adddup2(&actions,wr,i+1)) goto done;
-        fds[i]=(struct pollfd){rd,POLLIN,0};
+        /* A host may have closed stdin, stdout or stderr. Keep both
+         * endpoints out of the child redirect range, including when the
+         * next pipe reuses one of those low descriptor numbers. */
+        for (int j=0;j<2;++j) {
+            int fd=ends[i][j];
+            if (fd<=2) {
+                int moved=fcntl(fd,F_DUPFD_CLOEXEC,3);
+                if (moved<0) goto done;
+                close(fd);
+                ends[i][j]=moved;
+            } else if (fcntl(fd,F_SETFD,FD_CLOEXEC)<0) goto done;
+        }
+        if (posix_spawn_file_actions_adddup2(&actions,ends[i][1],i+1)) goto done;
+        fds[i]=(struct pollfd){ends[i][0],POLLIN,0};
     }
 #ifdef __APPLE__
     char **env = *_NSGetEnviron();
@@ -4235,7 +4257,7 @@ static int io_capture(R6ArgvList *args, IOOutput *out, const IOCaptureBudget *bu
             int rc;
             pid_t got = waitpid(pid,&rc,WNOHANG);
             if (got == pid) {
-                if (WIFEXITED(rc)) status = WEXITSTATUS(rc);
+                if (WIFEXITED(rc) && io_capture_slice(budget)) status = WEXITSTATUS(rc);
                 goto done;
             }
             if (got<0) {

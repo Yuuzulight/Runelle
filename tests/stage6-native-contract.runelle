@@ -1,0 +1,124 @@
+// Run in an empty temporary directory through stage6-native-contract.py.
+// This fixture uses the full default runtime, with TLS and typed loading disabled.
+program
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, index: u64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_random_bytes(n: i64) -> Handle
+extern fn r6_cwd() -> Handle
+extern fn r6_mkdir(path: Handle) -> i64
+extern fn r6_chdir(path: Handle) -> i64
+extern fn r6_dir_list(path: Handle) -> Handle
+extern fn r6_rename(a: Handle, b: Handle) -> i64
+extern fn r6_remove(path: Handle) -> i64
+extern fn r6_file_open(path: Handle, mode: i64) -> Handle
+extern fn r6_stream_read(h: Handle, n: u64) -> Handle
+extern fn r6_file_close(h: Handle) -> i64
+extern fn r6_spawn_capture(h: Handle) -> Handle
+extern fn r6_spawn_capture_timed(h: Handle, ms: i64, flag: u64) -> Handle
+extern fn r6_dns_lookup(h: Handle) -> Handle
+extern fn r6_net_begin(ms: i64, flag: u64) -> i64
+extern fn r6_net_end() -> i64
+extern fn r6_net_poll(h: Handle, mask: i64, ms: i64) -> i64
+extern fn r6_net_port(h: Handle) -> i64
+extern fn r6_net_close(h: Handle) -> i64
+extern fn r6_tcp_listen(host: Handle, port: i64) -> Handle
+extern fn r6_tcp_connect(host: Handle, port: i64) -> Handle
+extern fn r6_tcp_accept(h: Handle) -> Handle
+extern fn r6_tcp_send(h: Handle, data: Handle) -> i64
+extern fn r6_tcp_recv(h: Handle, n: i64) -> Handle
+extern fn r6_udp_bind(host: Handle, port: i64) -> Handle
+extern fn r6_udp_send(h: Handle, host: Handle, port: i64, data: Handle) -> i64
+extern fn r6_udp_recv(h: Handle, n: i64) -> Handle
+extern fn r6_udp_peer_host(h: Handle) -> Handle
+extern fn r6_udp_peer_port(h: Handle) -> i64
+extern fn r6_tls_connect(host: Handle, port: i64) -> Handle
+extern fn r6_tls_read(h: Handle, n: i64) -> Handle
+extern fn r6_tls_write(h: Handle, data: Handle) -> i64
+extern fn r6_tls_close(h: Handle) -> i64
+extern fn r6_ws_accept_key(h: Handle) -> Handle
+extern fn r6_dlopen(path: Handle) -> Handle
+extern fn r6_dl_has(h: Handle, name: Handle) -> i64
+extern fn r6_dlclose(h: Handle) -> i64
+extern fn r6_pair_open() -> Handle
+extern fn r6_pair_call(h: Handle, a: i64, b: i64) -> Handle
+extern fn r6_pair_close(h: Handle) -> i64
+
+fn child_result(h: Handle) -> Bool {
+  if u64(h) == 0u64 || r6_len(h) != 16u64 { return false }
+  let ok = r6_get64(h,0u64) == 42 && r6_get64(h,1u64) == 0
+  r6_free(h)
+  return ok
+}
+
+fn main() -> i64 {
+  if r6_argc() == 1 { return 42 }
+  let exe = r6_argv(0)
+  if !child_result(r6_spawn_capture(exe)) { return 1 }
+  if !child_result(r6_spawn_capture_timed(exe,5000,0u64)) { return 2 }
+  r6_free(exe)
+  let data = r6_random_bytes(1)
+  if u64(data) == 0u64 || r6_len(data) != 1u64 { return 3 }
+  let dir = "test"
+  let a = "a"
+  let b = "b"
+  let cwd = r6_cwd()
+  if u64(cwd) == 0u64 || r6_mkdir(dir) != 0 || r6_chdir(dir) != 0 { return 4 }
+  let file = r6_file_open(a,5)
+  if r6_file_close(file) != 0 || r6_rename(a,b) != 0 { return 5 }
+  let reader = r6_file_open(b,0)
+  let eof = r6_stream_read(reader,1u64)
+  if u64(eof) == 0u64 || r6_len(eof) != 0u64 || r6_file_close(reader) != 0 { return 6 }
+  r6_free(eof)
+  if r6_chdir(cwd) != 0 { return 7 }
+  let listing = r6_dir_list(dir)
+  if u64(listing) == 0u64 || r6_len(listing) == 0u64 { return 8 }
+  r6_free(listing)
+  if r6_chdir(dir) != 0 || r6_remove(b) != 0 || r6_chdir(cwd) != 0 || r6_remove(dir) != 0 { return 9 }
+  r6_free(cwd)
+  r6_free(dir)
+  r6_free(a)
+  r6_free(b)
+
+  let host = "127.0.0.1"
+  if r6_net_begin(5000,0u64) != 0 { return 10 }
+  let ip = r6_dns_lookup(host)
+  if u64(ip) == 0u64 || r6_str_eq(ip,host) != 1 { return 11 }
+  r6_free(ip)
+  let listener = r6_tcp_listen(host,0)
+  let client = r6_tcp_connect(host,r6_net_port(listener))
+  if u64(client) == 0u64 || r6_net_poll(listener,1,1000) != 1 { return 12 }
+  let peer = r6_tcp_accept(listener)
+  if u64(peer) == 0u64 || r6_tcp_send(client,data) != 1 { return 13 }
+  let msg = r6_tcp_recv(peer,1)
+  if u64(msg) == 0u64 || r6_str_eq(msg,data) != 1 { return 14 }
+  r6_free(msg)
+  if r6_net_close(peer) != 0 || r6_net_close(client) != 0 || r6_net_close(listener) != 0 { return 15 }
+  let udp = r6_udp_bind(host,0)
+  let port = r6_net_port(udp)
+  if port < 1 || r6_udp_send(udp,host,port,data) != 1 { return 16 }
+  let datagram = r6_udp_recv(udp,1)
+  let sender = r6_udp_peer_host(udp)
+  if u64(datagram) == 0u64 || u64(sender) == 0u64 { return 17 }
+  if r6_str_eq(datagram,data) != 1 || r6_str_eq(sender,host) != 1 || r6_udp_peer_port(udp) != port { return 18 }
+  r6_free(datagram)
+  r6_free(sender)
+  if r6_net_close(udp) != 0 || r6_net_end() != 0 { return 19 }
+
+  let tls = r6_tls_connect(host,1)
+  if u64(tls) != 0u64 || u64(r6_tls_read(tls,1)) != 0u64 { return 20 }
+  if r6_tls_write(tls,data) != -1 || r6_tls_close(tls) != -1 { return 21 }
+  if u64(r6_ws_accept_key(host)) != 0u64 { return 22 }
+  let lib = r6_dlopen(host)
+  if u64(lib) != 0u64 || r6_dl_has(lib,host) != -1 || r6_dlclose(lib) != -1 { return 23 }
+  let pair = r6_pair_open()
+  if u64(pair) != 0u64 || u64(r6_pair_call(pair,1,2)) != 0u64 || r6_pair_close(pair) != -1 { return 24 }
+  r6_free(host)
+  r6_free(data)
+  if r6_vheap_live_handles() != 0u64 { return 25 }
+  return 0
+}

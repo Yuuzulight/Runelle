@@ -374,6 +374,24 @@ fn main()->i64{return fib(10)}`;
       }
     });
 
+    await t.test('Conditional loop exits match the independent filter oracle', () => {
+      const kit=path.join(REPO_ROOT,'tools/stage6/ptx-kit');
+      const source=path.join(kit,'filter.runelle');
+      const ptx=mustRunRc6(rc6,['--target','ptx',source]).stdout;
+      assert.deepEqual(ptx,fs.readFileSync(path.join(kit,'filter.ptx')));
+      execFileSync(process.execPath,[path.join(kit,'prepare-filter.js'),rc6],
+        {cwd:fs.mkdtempSync(path.join(tmp,'filter-')),env:CLEAN_ENV});
+      const b=mustRunRc6(rc6,['--target','spirv',source]).stdout;
+      assert.equal(require('node:crypto').createHash('sha256').update(b).digest('hex'),
+        '3728448579c73bdc5af69696a3d20228037ffc48ff34b3d2a7b7c5ba39fc41b9');
+      for (const stmt of ['continue','break','if x>1 { break x=x+1 }','if x>1 { continue x=x+1 }']){
+        const input='export fn f(a:i64)->i64 { let mut x=a while x>0 { '+stmt+' } return x }';
+        const r=spawnSync(rc6,['--target','spirv'],{input,env:CLEAN_ENV,timeout:5000});
+        assert.equal(r.status,2);
+        assert.equal(r.stdout.length,0);
+      }
+    });
+
     await t.test('Direct Wasm memory, PTX floating fixtures and Vulkan flow', () => {
       require('../tools/stage6/wasm-kit/check.js')(rc6);
       const kit = path.join(REPO_ROOT,'tools/stage6/ptx-kit');

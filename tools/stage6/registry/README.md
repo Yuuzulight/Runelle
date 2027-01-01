@@ -46,18 +46,43 @@ Per-package registry.lock records publisher fingerprint (SHA-256 of raw public k
 
 The decoder accepts only the compact field order produced by tools/registry/registry-server.js. It requires runelle.pkg and checks declared identity, per-file hashes, canonical base64, byte-sorted portable ASCII paths and prefix collisions. Limits are 1,024 files, 512 bytes per path, 32 components and 255 bytes per component. No archive links, executable permissions, traversal, device names, arbitrary metadata or package scripts. Files are created exclusively in a private staging directory, synced and published under NAME/DIGEST/src before atomically replacing the lock. Old content is retained. Interrupted initial publication can leave unreferenced content. A nonempty package directory missing its lock fails closed and requires trusted recovery.
 
-## Integration boundary
+## Installed Linux x64 client
 
-The optional adapter needs a bounded GET with authenticated TLS, response status and yank header, and owned private directories with exclusive no-follow writes, locking, sync and atomic rename. The current r6 runtime is used only for existing argument and handle APIs. Runtime-owner review, a production signed-index service, non-Linux qualification, release packaging and ecosystem integration remain open. Successful local fixtures do not establish those capabilities.
-
-## Runtime TLS integration with #385
-
-To exercise the shared runtime instead of the standalone libcurl adapter, use a
-trusted clean checkout of #385 at `4917a9f1175e60b94cc61870ef0cc9789582aa89`.
-No runtime file is vendored. From this branch's root run
+From a source checkout, supply a locally built trusted Linux x64 kit. This
+acceptance test verifies its manifest and creates a fresh temporary installation.
 
 ```sh
-export RUNELLE_RUNTIME_SRC=/absolute/path/to/385/bootstrap/linux/x64/stage6/runtime-stage6-vheap.c
+node tests/stage6-installed-registry.cjs "$KIT"
+```
+
+The harness builds the optional companion twice using only kit sources and
+the system toolchain. It runs the installed `runelle2 registry` entry with no
+usable PATH against the same signed HTTPS loopback service. Both variants must
+produce byte-identical graph locks, refuse untrusted TLS, time out on a stalled
+response and replay offline. The test server uses the source checkout and
+ephemeral credentials. No server or network dependency is added to the base
+installation. To build the companion separately use
+
+```sh
+export RUNELLE_RC6="$KIT/bin/rc6"
+export OUT="$(mktemp -d)"
+sh "$KIT/tools/stage6/registry/build.sh"
+```
+
+The default libcurl variant requires asynchronous DNS. It prefers the kit's
+runtime source, falling back to the source checkout layout when necessary.
+To select the runtime TLS adapter explicitly, set
+`RUNELLE_RUNTIME_SRC="$KIT/runtime/runtime-stage6-vheap.c"` in the environment
+before building. Install the resulting trusted runelle2-registry beside
+runelle2 in a private installation, keeping its provenance separate from the
+base installation checksums.
+
+## Runtime TLS integration
+
+From this source checkout run
+
+```sh
+export RUNELLE_RUNTIME_SRC="$PWD/bootstrap/linux/x64/stage6/runtime-stage6-vheap.c"
 node --test tests/stage6-signed-registry.test.js
 ```
 
@@ -72,9 +97,13 @@ In this variant r6_tls_connect owns DNS, connect, chain and hostname
 validation. Each bounded GET sends one request on a fresh stream and reads
 through authenticated EOF. Only HTTP/1.1 status 200 with one positive
 Content-Length and no transfer or content encoding is accepted. Header bytes
-are limited to 32 KiB, lines to 8 KiB. A single 20-second [network scope](../../../docs/stage6-net.md)
+are limited to 32 KiB, lines to 8 KiB. A single bounded [network scope](../../../docs/stage6-net.md)
 covers DNS, connection attempts, TLS handshake, request, response and close.
-The elapsed-time check also runs between chunks. Local trust-store reads and
+Both transports cap each GET at 20 seconds and share a monotonic 60-second
+budget across all downloads in one update, including backtracking. Set
+RUNELLE_REGISTRY_TIMEOUT_MS to a canonical decimal from 1 to 60000 to reduce
+the total. Offline verification ignores this setting. The budget bounds network
+waits. It cannot preempt local CPU work, extraction or filesystem operations. Local trust-store reads and
 scheduling can add latency. Byte handles are freed separately from closing TLS resource handles.
 
 The fixture tests the full signed-index extension using ephemeral publishers.
@@ -124,3 +153,13 @@ lock replacement. Old generations remain available. A nonempty graph store
 without a lock requires trusted recovery. Locked mode makes no network calls.
 It rechecks signatures, active expiry, digests, installed bytes, reachability,
 acyclicity and all ranges against the exact selected versions.
+
+The solver rejects Windows device names and ASCII case aliases, including
+aliases of retired pins. It skips choices unrelated to a version conflict.
+Run `node tools/stage6/registry/portable-tests.cjs` on Unix with a C++17
+compiler or in a Windows x64 MSVC developer shell. This checks SemVer and
+graph resolution independently of the Linux transport and store adapters.
+
+For explicit offline repair of installed source trees from intact signed
+archives, see [graph recovery](GRAPH_RECOVERY.md). Recovery does not relax
+signature, expiry, lock identity or rollback checks.

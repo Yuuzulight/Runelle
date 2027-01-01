@@ -38,7 +38,7 @@ Each trait used this way can have one to four distinct methods and one to eight 
 
 Local objects are immutable. They support copies and same-trait joins in `if` and `match`, including bare match arms. They have no visible fields or scalar conversion.
 
-## Private object calls on Linux x64
+## Private object calls on native targets
 
 Use `dyn Trait` in a private, non-generic function signature to pass or return an object. Declare the trait first. The compiler checks all implementations when compiling the body, so the implementations may follow the function. Existing record types named `dyn` retain their meaning.
 
@@ -55,7 +55,19 @@ Each argument is evaluated once, left to right. Object parameters and results us
 
 Entry points, exports, extern declarations, C ABI mode, function references, service bindings and generic object signatures remain unsupported. No external ABI carries objects.
 
-## Scoped receiver closures on Linux x64
+The private native convention passes the tag first and copied payload
+second. The six-lane limit is shared across targets. Linux x64 uses
+SysV integer argument registers. Windows x64 uses four register lanes
+and two stack lanes after the 32-byte home area. Both x64 backends
+return the pair in RAX and RDX. ARM64 ELF and Mach-O pass up to x0–x5
+and return in x0 and x1. This private pair return is never exported
+as a platform C interface. Wasm, PTX and SPIR-V reject these signatures.
+
+The Linux tests execute the calls. The Win64 and ARM64 tests inspect
+foreign objects, stack slots and direct transfers. They do not qualify
+runtime behavior or Windows exception unwinding.
+
+## Scoped receiver closures on native targets
 
 [Receiver scope](../examples/stage6/ergonomics/receiver_scope.runelle) combines direct object calls, implicit buffer cleanup and integer interpolation. Inside a function taking an immutable `chosen:dyn Transform`, write
 
@@ -85,6 +97,7 @@ With the self-hosted Linux x64 compiler and its Stage 6 runtime object, run
 ```sh
 node tests/stage6-dispatch.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
 node tests/stage6-receiver-scope.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
+node tests/stage6-object-targets.js /path/to/rc6
 node tests/stage6-object-calls.js /path/to/rc6 /path/to/runtime-stage6-vheap.o
 ```
 

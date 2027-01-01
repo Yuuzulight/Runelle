@@ -54,3 +54,42 @@ d=$(mktemp -d)
 cc -std=c11 -O2 -no-pie "$d/io.o" bootstrap/linux/x64/stage6/runtime-stage6-vheap.c -o "$d/io"
 "$d/io"
 ```
+
+### Independent native contract fixture
+
+Run `python3 tests/stage6-native-contract.py /absolute/path/to/rc6` from
+the checkout with a trusted native compiler built from this revision. Use
+Python 3.9 or later and a native C compiler (on Windows use an MSVC x64
+developer prompt). Use a temporary root representable in the host's process
+encoding. The test needs only local temporary files and IPv4 loopback.
+
+The driver compiles two Runelle programs for Linux x64, Linux arm64,
+Windows x64 and macOS arm64. It checks undefined external call relocations
+for every declared runtime call and the entire native I/O block. Only the
+host objects are linked and executed. The parent invokes its own compiled
+fixture without arguments and checks the child's exit status and both
+capture lengths. It checks file operations and owned snapshots, TCP and UDP
+exchange, and refusal of relative library loading and disabled TLS and pair
+calls. Neither cross-target emission nor stub refusal proves a working
+foreign runtime. Use the following separate enabled checks on each host.
+
+- `python3 tests/stage6-io.py` exercises file descriptor inheritance,
+  exclusive creation, sockets, actual synthetic library discovery and
+  process capture. POSIX tests include closed standard descriptors. Both
+  streams have independent 1 MiB limits. The tests also cancel or time out
+  while the child continues writing.
+- `python3 tests/stage6-tls.py` prints the CLI, headers and linked library
+  versions. Use an installed OpenSSL 3 toolchain as described in
+  [TLS setup](stage6-tls.md). Test-only roots are isolated using both
+  SSL_CERT_FILE and SSL_CERT_DIR. A missing or malformed CA file with an
+  empty directory must fail verification. A correctly hashed directory
+  can supply the root independently. Never infer production trust from
+  development headers or the CLI version.
+- `python3 tests/stage6-pair.py` and `python3 tests/stage6-pair-origin.py`
+  test explicitly selected local adapters and refusal of incomplete ones.
+
+Whole-file opens now request non-inheritance at creation just like streams.
+Rebuild release artifacts from a single runtime revision. The compiler uses
+whole-file routines too, so a linked executable can change even when the
+compiler source and emitted compiler object are identical. Keep compiler-only
+section collection out of the full application and registry runtime links.

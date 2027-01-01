@@ -9,9 +9,12 @@ using Pins = std::map<string,pin>;
 using Keys = std::map<string,rn::publisher>;
 
 const rn::publisher& trusted(Keys& keys,const fs::path& dir,const string& name) {
-    check(rn::bundle_v1::valid_name(name),"invalid publisher name");
+    check(rn::solver_detail::portable_name(name),"invalid publisher name");
     auto it=keys.find(name);
     if (it!=keys.end()) return it->second;
+    const auto key=rn::solver_detail::name_key(name);
+    for (const auto& entry:keys)
+        check(rn::solver_detail::name_key(entry.first)!=key,"publisher name alias");
     check(keys.size()<64,"graph publisher limit");
     return keys.try_emplace(name,read_file(dir/(name+".pem"),4096)).first->second;
 }
@@ -64,8 +67,48 @@ rn::Deps edges(const Files& files) {
     throw std::runtime_error("missing dependency manifest");
 }
 
+// Only called after reconstructing exactly the locked graph from authenticated
+// cached archives. Keep the old tree, including any links, entirely untouched.
+void repair_generation(const fs::path& generation,const Pins& pins,const Keys& keys,
+                       const std::map<string,string>& archives) {
+#if defined(__linux__) && defined(RENAME_EXCHANGE)
+    const auto base=generation.parent_path();
+    auto pattern=(base/".quarantine-XXXXXX").string();
+    check(mkdtemp(pattern.data())!=nullptr,"cannot stage graph repair");
+    const fs::path replacement(pattern);
+    try {
+        for (const auto& [name,p]:pins) {
+            if (!p.active) continue;
+            const auto& bytes=archives.at(p.selected.digest);
+            const auto files=rn::authenticate(p.selected,keys.at(name),name,bytes);
+            store_object(replacement,replacement/name,files,bytes);
+            verify_tree(replacement/name,files);
+        }
+        sync_dir(replacement);
+        for (const auto& entry:pins) if (entry.second.active) fresh(entry.second.selected);
+        // No two-rename fallback: never expose a missing or mixed generation.
+        check(renameat2(AT_FDCWD,replacement.c_str(),AT_FDCWD,generation.c_str(),
+                        RENAME_EXCHANGE)==0,"atomic graph repair unavailable");
+    } catch (...) {
+        // Before the exchange, only our own newly created files live here.
+        std::error_code ignored;
+        fs::remove_all(replacement,ignored);
+        throw;
+    }
+    // On sync failure retain both trees. Never clean up the displaced generation.
+    sync_dir(base);
+#else
+    (void)generation; (void)pins; (void)keys; (void)archives;
+    throw std::runtime_error("atomic graph repair unavailable");
+#endif
+}
+
 void graph(const string& name,const string& range,const fs::path& root,const fs::path& dir,
            const string& origin,bool test,bool locked) {
+    check(rn::solver_detail::portable_name(name),"invalid graph root");
+    const char* option=std::getenv("RUNELLE_REPAIR_GRAPH");
+    check(!option || (locked && string(option)=="1"),"graph repair requires graph-locked and value 1");
+    bool damaged=false;
     private_dir(root);
     private_dir(dir);
     const auto base=root/(".graph-"+name);
@@ -132,7 +175,13 @@ void graph(const string& name,const string& range,const fs::path& root,const fs:
         bytes=locked ? read_file(object/"archive",row.size) :
             rn::get(origin+"/v1/packages/"+package+"/"+version+"/archive",row.size,test);
         auto files=rn::authenticate(row,keys.at(package),package,bytes);
-        if (locked) verify_tree(object,files);
+        if (locked) {
+            try { verify_tree(object,files); }
+            catch (const std::runtime_error&) {
+                if (!option) throw;
+                damaged=true;
+            }
+        }
         return edges(files);
     };
     const auto solution=rn::solve(name,range,versions,manifest);
@@ -153,6 +202,7 @@ void graph(const string& name,const string& range,const fs::path& root,const fs:
         for (auto& p:fs::directory_iterator(generation))
             check(solution.count(p.path().filename().string()),"unexpected graph directory");
     }
+    if (damaged) repair_generation(generation,next,keys,archives);
     if (!locked) {
         staging scratch(base);
         const bool reuse=fs::symlink_status(generation).type()!=fs::file_type::not_found;

@@ -22,6 +22,10 @@ assert.equal(createHash('sha256').update(bytes).digest('hex'),
 const source=s=>'export fn f(a:i64,b:i64)->i64 { let mut t=0 '+s+' return t }';
 for (const stmt of [
   'if a > b { return b }',
+  'while a > b { if a > 1 { break } }','while a > b { if a > 1 { continue } }',
+  'while t < b { if a > 1 { break } else { continue } }',
+  'while t < b { if a > t { if a > b { break } t=t+1 } }',
+  'while t < b { t=t+1 if t < b { geis t < 2 continue } if t == b { break } }',
   'while t < b { if t > a { return t } t = t + 1 }',
   'if a > b { t = b }',
   'if a > b { t = b } else if a < b { t = a } else { t = b }',
@@ -35,7 +39,7 @@ for (const stmt of [
 ]) compile(source(stmt),true);
 for (const stmt of [
   'while a > b { break }','while a > b { continue }',
-  'while a > b { if a > 1 { break } }','while a > b { if a > 1 { continue } }',
+  'while a > b { if a > 1 { break t = a } }','while a > b { if a > 1 { continue t = a } }',
   'while a > b { return b }','if a > b && t < a { t = b }'
 ]) compile(source(stmt),false);
-console.log('Vulkan 1.0 validation passed for the pinned loop and eleven flow cases. Six unsupported shapes refused.');
+console.log('Vulkan 1.0 validation passed for the pinned loop and sixteen flow cases. Six unsupported shapes refused.');

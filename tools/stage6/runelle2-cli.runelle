@@ -689,6 +689,7 @@ fn cmd_help() -> i64 {
   print_lit("  runelle2 {build-graph|migrate|fmt|test|doc|inspect|eval|pkg|registry|lsp} [args...]")
   print_lit("Targets: x64-elf (linux-x64), win64-coff, arm64-elf, arm64-macho")
   print_lit("Compute targets: wasm32, ptx, spirv")
+  print_lit("  --wasm-input permits only runelle.input_at on wasm32 check/build")
   print_lit("Env: RUNELLE_RC6, RUNELLE_RT6, RUNELLE_CC, TMPDIR")
   return 0i64
 }
@@ -817,7 +818,7 @@ fn compute_target(t: Handle) -> i64 {
 fn compute_hint(t: Handle) -> i64 {
   if compute_target(t) == 0i64 { return 0i64 }
   if eq_lit(t,"wasm32") != 0i64 {
-    eprint_lit("wasm32 requires import-free scalar code with bounded ptr operations and no heap")
+    eprint_lit("wasm32 requires scalar code, bounded memory and no host imports except opt-in --wasm-input")
   } else if eq_lit(t,"ptx") != 0i64 {
     eprint_lit("ptx requires one export with 1-16 arguments, i64 or straight-line floats with explicit casts")
   } else {
@@ -829,6 +830,7 @@ fn compute_hint(t: Handle) -> i64 {
 fn cmd_check(argc: i64, start_idx: i64) -> i64 {
   let mut src_path: Handle = Handle(0u64)
   let mut target_h: Handle = host_target()
+  let mut input_cap = 0i64
   let mut is_lib: i64 = 0i64
   let import_rmis: Handle = hlist_new()
   let mut ai: i64 = start_idx
@@ -837,6 +839,9 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
     if eq_lit(a, "--lib") != 0i64 {
       r6_free(a)
       is_lib = 1i64
+    } else if eq_lit(a, "--wasm-input") != 0i64 {
+      r6_free(a)
+      input_cap = input_cap + 1i64
     } else if eq_lit(a, "--target") != 0i64 {
       r6_free(a)
       ai = ai + 1i64
@@ -896,6 +901,11 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
     return 1i64
   }
 
+  if input_cap != 0 && (input_cap != 1 || is_null_h(target_h) != 0 || eq_lit(target_h, "wasm32") == 0) {
+    eprint_lit("error: --wasm-input requires --target wasm32 and may only appear once")
+    free_opt(src_path) free_opt(target_h) hlist_free_all(import_rmis)
+    return 1i64
+  }
   if compute_target(target_h) != 0i64 && hlist_len(import_rmis) != 0u64 {
     eprint_lit("error: direct compute targets cannot import RMI")
     r6_free(src_path) free_opt(target_h) hlist_free_all(import_rmis)
@@ -921,6 +931,7 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
     buf_push_arg_lit(av, "--target")
     buf_push_arg(av, target_h)
   }
+  if input_cap != 0 { buf_push_arg_lit(av, "--wasm-input") }
   let n_imp: u64 = hlist_len(import_rmis)
   let mut ii: u64 = 0u64
   while ii < n_imp {
@@ -1231,6 +1242,7 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
   let mut src_path: Handle = Handle(0u64)
   let mut out_path: Handle = Handle(0u64)
   let mut target_h: Handle = host_target()
+  let mut input_cap = 0i64
   let mut emit_rmi: Handle = Handle(0u64)
   let mut emit_exe: Handle = Handle(0u64)
   let mut explicit_rt: Handle = Handle(0u64)
@@ -1263,6 +1275,9 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
     } else if eq_lit(a, "--lib") != 0i64 {
       r6_free(a)
       is_lib = 1i64
+    } else if eq_lit(a, "--wasm-input") != 0i64 {
+      r6_free(a)
+      input_cap = input_cap + 1i64
     } else if eq_lit(a, "--target") != 0i64 {
       r6_free(a)
       ai = ai + 1i64
@@ -1375,6 +1390,12 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
     return 1i64
   }
 
+  if input_cap != 0 && (input_cap != 1 || is_null_h(target_h) != 0 || eq_lit(target_h, "wasm32") == 0) {
+    eprint_lit("error: --wasm-input requires --target wasm32 and may only appear once")
+    free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs)
+    return 1i64
+  }
   if compute_target(target_h) != 0i64 && (is_null_h(explicit_rt) == 0i64 || is_null_h(emit_rmi) == 0i64 || hlist_len(import_rmis) != 0u64 || hlist_len(link_objs) != 0u64) {
     eprint_lit("error: direct compute targets exclude runtime, link objects and RMI")
     free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
@@ -1398,7 +1419,7 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
     // matching the current host does not establish driver support.
     if host_is("x64-elf") == 0 {
       eprint_lit("error: --emit-cdylib staging requires a Linux x64 host")
-    } else if debug != 0 || noopt != 0 || so_idx == 0 || stage > 1 || (is_cross != 0 && stage == 0) || is_null_h(out_path) == 0 || is_null_h(emit_exe) == 0 || is_null_h(emit_rmi) == 0 || is_null_h(explicit_rt) == 0 || hlist_len(import_rmis) != 0u64 || hlist_len(link_objs) != 0u64 {
+    } else if input_cap != 0 || debug != 0 || noopt != 0 || so_idx == 0 || stage > 1 || (is_cross != 0 && stage == 0) || is_null_h(out_path) == 0 || is_null_h(emit_exe) == 0 || is_null_h(emit_rmi) == 0 || is_null_h(explicit_rt) == 0 || hlist_len(import_rmis) != 0u64 || hlist_len(link_objs) != 0u64 {
       eprint_lit("error: --emit-cdylib needs --stage-link for cross targets and excludes other outputs, imports and runtime")
     } else {
       let so_path = r6_argv(so_idx)
@@ -1485,6 +1506,7 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
     buf_push_arg_lit(av, "--target")
     buf_push_arg(av, target_h)
   }
+  if input_cap != 0 { buf_push_arg_lit(av, "--wasm-input") }
   if is_null_h(emit_rmi) == 0i64 {
     buf_push_arg_lit(av, "--emit-rmi")
     buf_push_arg(av, emit_rmi)

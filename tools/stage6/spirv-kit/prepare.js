@@ -6,12 +6,13 @@ const {writeFileSync}=require('node:fs');
 const {join}=require('node:path');
 const assert=require('node:assert/strict');
 const mode=process.argv[3];
-assert(process.argv.length===3 || (process.argv.length===4 && ['--loop','--f32','--f64','--early','--mixed'].includes(mode)),
-  'Usage: node prepare.js /path/to/direct-compiler [--loop|--f32|--f64|--early|--mixed]');
+assert(process.argv.length===3 || (process.argv.length===4 && ['--loop','--f32','--f64','--early','--mixed','--filter'].includes(mode)),
+  'Usage: node prepare.js /path/to/direct-compiler [--loop|--f32|--f64|--early|--mixed|--filter]');
 const name=mode?mode.slice(2):'score';
-const source=join(__dirname,(['score','mixed'].includes(name)?'../ptx-kit/':'')+name+'.runelle');
+const source=join(__dirname,(['score','mixed','filter'].includes(name)?'../ptx-kit/':'')+name+'.runelle');
 const bytes=execFileSync(process.argv[2],[source,'--target','spirv']);
 assert.equal(createHash('sha256').update(bytes).digest('hex'),{
+  filter:'3728448579c73bdc5af69696a3d20228037ffc48ff34b3d2a7b7c5ba39fc41b9',
   mixed:'d6767980cb2dd1c63490299e16bf0cfa085fb411b543db7ea1de6ff9fd500c88',
   early:'cf6732272cdc0a5aa77fb0acda3db59eb653c6776c056404858fd6a2048db39f',
   f32:'e4a4a203590680a669d051ebd1fa783149ec0b741dc5f11739b29803ba0fa1ba',
@@ -22,13 +23,13 @@ assert.equal(createHash('sha256').update(bytes).digest('hex'),{
 execFileSync('spirv-val',['--target-env','vulkan1.0','-'],{input:bytes});
 let header=name==='loop'?'#define LOOP_CASE 1\n':'';
 if (name==='early') header='#define EARLY_CASE 1\n';
-if (name==='mixed') {
-  const {input,expected}=require('../ptx-kit/mixed')(process.argv[2]);
+if (name==='mixed'||name==='filter') {
+  const {input,expected}=require('../ptx-kit/'+name)(process.argv[2]);
   const table=(id,m)=>'static const uint64_t '+id+'[]['+m[0].length+']={\n'+
     m.map(row=>'{'+row.join(',')+'}').join(',\n')+'\n};\n';
-  header='#define FLOAT_BITS 64\n'+table('input',input)+table('expected',expected);
+  header=(name==='mixed'?'#define FLOAT_BITS 64\n':'#define TABLE_CASE 1\n')+table('input',input)+table('expected',expected);
 }
-if (name.startsWith('f')) {
+if (name==='f32'||name==='f64') {
   const wasm=execFileSync(process.argv[2],[source,'--target','wasm32']);
   const {affine}=new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports;
   const single=name==='f32', round=single?Math.fround:Number, eps=2**(single?-23:-52);

@@ -13,3 +13,18 @@ export fn eighth(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64)
 }
 export fn guard(x: i64) { geis(x != 0i64) return }
 grant art answer() -> i64 { return 42i64 }
+
+// The C record adapter sees only scalar exports. A private Runelle record
+// carries the same fields and interprets the validated flag as Bool.
+struct Reading { value: i64, enabled: Bool }
+fn score(r: Reading) -> i64 {
+  return if r.enabled { r.value + 1i64 } else { r.value }
+}
+export fn accepted(value: i64, enabled: i32) -> i32 {
+  geis(enabled == 0i32 || enabled == 1i32)
+  return if value < 0i64 { 0i32 } else { enabled }
+}
+export fn measure(value: i64, enabled: i32) -> i64 {
+  geis(enabled == 0i32 || enabled == 1i32)
+  return score(Reading { value: value, enabled: enabled == 1i32 })
+}

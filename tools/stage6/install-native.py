@@ -80,7 +80,13 @@ def build(work, target, cores):
     rt = 'runtime' + OBJ
     shutil.copyfile(ROOT / 'runtime/runtime-stage6-vheap.c', work / 'runtime.c')
     if WIN:
-        run('cl.exe', '/nologo', '/std:c11', '/O2', '/Brepro', '/c', 'runtime.c', '/Fo' + rt)
+        # /Brepro alone still records two private build paths in MSVC COFF.
+        # Enable path mapping at compile time. Ship the original object intact.
+        run('cl.exe', '/nologo', '/std:c11', '/O2', '/Brepro', '/experimental:deterministic',
+            '/pathmap:' + str(work) + '=.', '/c', 'runtime.c', '/Fo' + rt)
+        raw = (work / rt).read_bytes()
+        if any(work.name.encode(codec) in raw for codec in ('ascii', 'utf-16le')):
+            raise ValueError('MSVC retained the build path. Use a toolset supporting deterministic /pathmap.')
     else:
         run('cc', '-std=c11', '-O2', '-c', 'runtime.c', '-o', rt)
     shutil.copyfile(work / rt, bin_dir / 'runtime-stage6-vheap.o')

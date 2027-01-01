@@ -1,10 +1,10 @@
 #pragma once
 
-#include "bundle.hpp"
 #include "semver.hpp"
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -23,8 +23,34 @@ using Requirements = std::function<Deps(const string&, const string&)>;
 constexpr std::size_t max_packages = 64;
 constexpr int max_depth = 32;
 
+// Keep resolution independent of transport, OpenSSL and host filesystem rules.
+// Graph names become both package directories and publisher key filenames.
+inline string name_key(const string& name) {
+    string key = name;
+    for (char& c : key)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return key;
+}
+
+inline bool portable_name(const string& name) {
+    if (name.empty() || name.size() > 64 || name.front() == '-' || name.front() == '_')
+        return false;
+    if (name.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_")
+        != string::npos) return false;
+    const auto key = name_key(name);
+    if (key == "con" || key == "prn" || key == "aux" || key == "nul") return false;
+    return !(key.size() == 4 && key.back() >= '0' && key.back() <= '9' &&
+             (key.compare(0, 3, "com") == 0 || key.compare(0, 3, "lpt") == 0));
+}
+
+inline std::string_view trim(std::string_view s) {
+    const auto first = s.find_first_not_of(" \t");
+    if (first == std::string_view::npos) return {};
+    return s.substr(first, s.find_last_not_of(" \t") - first + 1);
+}
+
 inline void validate(const string& name, const string& range) {
-    if (!bundle_v1::valid_name(name)) throw std::runtime_error("invalid dependency name");
+    if (!portable_name(name)) throw std::runtime_error("invalid dependency name");
     if (range == "*") return;
     if (range.empty() || range.size() > 129 ||
         !valid_version(range.substr(range.front() == '=' || range.front() == '^' || range.front() == '~')))
@@ -37,6 +63,7 @@ inline Deps dependencies(const std::string& manifest) {
     using std::string_view;
     if (manifest.size() > 65536) throw std::runtime_error("runelle.pkg too large");
     Deps result;
+    std::set<std::string> spellings;
     string_view remaining = manifest;
     constexpr string_view keyword = "registry_dep";
     while (!remaining.empty()) {
@@ -47,17 +74,19 @@ inline Deps dependencies(const std::string& manifest) {
         for (unsigned char c : line)
             if (c != '\t' && (c < 32 || c > 126))
                 throw std::runtime_error("invalid runelle.pkg text");
-        line = bundle_v1::trim(line);
+        line = solver_detail::trim(line);
         if (line.substr(0, keyword.size()) != keyword) continue;
         line.remove_prefix(keyword.size());
         if (line.empty() || (line.front() != ' ' && line.front() != '\t'))
             throw std::runtime_error("malformed registry_dep");
-        line = bundle_v1::trim(line);
+        line = solver_detail::trim(line);
         const auto sep = line.find_first_of(" \t");
         if (sep == string_view::npos) throw std::runtime_error("malformed registry_dep");
-        std::string name(line.substr(0, sep)), range(bundle_v1::trim(line.substr(sep)));
+        std::string name(line.substr(0, sep)), range(solver_detail::trim(line.substr(sep)));
         solver_detail::validate(name, range);
-        if (!result.emplace(name, range).second) throw std::runtime_error("duplicate registry_dep");
+        if (!spellings.insert(solver_detail::name_key(name)).second)
+            throw std::runtime_error("duplicate registry_dep");
+        result.emplace(name, range);
         if (result.size() >= solver_detail::max_packages)
             throw std::runtime_error("too many direct dependencies");
     }
@@ -71,6 +100,7 @@ class Search {
     std::map<string, vector<string>> catalogs;
     std::map<std::pair<string, string>, Deps> manifests;
     Deps chosen;
+    std::set<string> spellings;
     std::size_t attempts = 0, inspections = 0;
 
     // A provider exception is fatal. Only an authenticated empty list means
@@ -79,6 +109,10 @@ class Search {
         auto [it, fresh] = catalogs.try_emplace(name);
         auto& rows = it->second;
         if (fresh) {
+            if (!spellings.insert(name_key(name)).second)
+                throw std::runtime_error("ambiguous dependency name");
+            if (spellings.size() > max_packages)
+                throw std::runtime_error("registry package limit");
             rows = versions(name);
             if (rows.size() > 512) throw std::runtime_error("too many registry versions");
             for (const auto& v : rows)
@@ -115,27 +149,40 @@ class Search {
         for (const auto& edge : edges(name)) {
             int child = height(edge.first, heights);
             if (child < 0 || child >= max_depth) return -1;
-            longest = std::max(longest, child + 1);
+            longest = (std::max)(longest, child + 1);
         }
         return it->second = longest;
     }
 
-    bool search(const string& root, const string& range) {
+    // A failure reports assignments which cannot all stay fixed. For structural
+    // failures be conservative, since any earlier choice might remove a path.
+    using Conflict = std::set<string>;
+    bool structural_failure(Conflict& conflict) const {
+        for (const auto& item : chosen) conflict.insert(item.first);
+        return false;
+    }
+
+    bool search(const string& root, const string& range, Conflict& conflict) {
         std::map<string, int> heights;
-        if (height(root, heights) < 0) return false;
+        if (height(root, heights) < 0) return structural_failure(conflict);
 
         // Rebuild constraints from this branch only. Dropping a candidate
         // immediately discards all of its edges, including conflicting pins.
         std::map<string, vector<const string*>> pending;
+        std::map<string, Conflict> parents;
         if (chosen.empty()) pending[root].push_back(&range);
         for (const auto& item : chosen) {
             for (const auto& [child, spec] : edges(item.first)) {
                 auto found = chosen.find(child);
                 if (found != chosen.end()) {
-                    if (!matches(found->second, spec)) return false;
+                    if (!matches(found->second, spec)) {
+                        conflict = {item.first, child};
+                        return false;
+                    }
                 } else {
+                    parents[child].insert(item.first);
                     pending[child].push_back(&spec);
-                    if (pending.size() + chosen.size() > max_packages) return false;
+                    if (pending.size() + chosen.size() > max_packages) return structural_failure(conflict);
                 }
             }
         }
@@ -152,28 +199,42 @@ class Search {
                     [&](const string* spec) { return matches(v, *spec); }))
                     candidates.push_back(&v);
             }
-            if (candidates.empty()) return false;
+            if (candidates.empty()) {
+                conflict = parents[name];
+                return false;
+            }
             if (next.empty() || candidates.size() < best.size()) {
                 next = name;
                 best = std::move(candidates);
             }
         }
+        // Parents constrain the available versions. If every candidate fails,
+        // changing any one parent or a cause from a failed branch could help.
+        conflict = parents[next];
         for (const auto* v : best) {
             if (++attempts > 4096) throw std::runtime_error("registry search limit");
             chosen.emplace(next, *v);
-            if (search(root, range)) return true;
+            Conflict causes;
+            if (search(root, range, causes)) return true;
             chosen.erase(next);
+            if (!causes.erase(next)) {
+                // Changing this unrelated sibling cannot repair the conflict.
+                conflict = std::move(causes);
+                return false;
+            }
+            conflict.insert(causes.begin(), causes.end());
         }
         return false;
     }
 
 public:
-    Search(const Versions& versions, const Requirements& requirements)
-        : versions(versions), requirements(requirements) {}
+    Search(const Versions& list, const Requirements& read)
+        : versions(list), requirements(read) {}
 
     Deps run(const string& root, const string& range) {
         validate(root, range);
-        if (!search(root, range)) throw std::runtime_error("no compatible acyclic registry graph");
+        Conflict conflict;
+        if (!search(root, range, conflict)) throw std::runtime_error("no compatible acyclic registry graph");
         return chosen;
     }
 };
