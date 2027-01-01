@@ -253,3 +253,63 @@ is inaccessible through this adapter. Arithmetic overflow raises a Wasm
 trap and leaves the signal available for the next call. No imports,
 shared buffers, raw memory exports or caller-supplied callbacks cross
 the adapter boundary.
+
+## Independent engine replay for R12
+
+Run the optional lane on Linux x64 with LF sources, Node 24, a trusted
+Stage-6 installation and the Mozilla SpiderMonkey 128 shell. Supply absolute
+paths. A missing engine or Node substituted for the Mozilla shell fails the
+lane. No download, installation, network service or hosted job is part of it.
+
+```sh
+BIN=/absolute/install/prefix/bin
+JS128=/usr/lib/x86_64-linux-gnu/mozjs-128/js128
+node tools/stage6/wasm-kit/check.js "$BIN/rc6"
+node tools/stage6/wasm-kit/check-engines.js "$BIN" "$JS128"
+```
+
+The second command runs installed `runelle2 check` and two independent
+`runelle2 build` outputs per source with `--target wasm32`. Each must match
+installed `rc6` byte for byte. See [engine-pins.json](engine-pins.json) for
+eight source and module SHA-256 pairs. The driver also pins the combined
+module bytes and decimal BigInt vectors before running V8 once and two
+fresh SpiderMonkey processes. Use the driver only with trusted tools and
+fixtures. The shell helper is internal to this test.
+
+### Observed on f026f8777d215354fa4e698a2db3d00b64a738e0
+
+Node 24.22.3 (V8 13.6.233.17-node.63) and JavaScript-C128.14.0
+agreed with the existing independent BigInt oracles on every row.
+The final two columns classify expected traps by oracle cause. WebAssembly
+reports a RuntimeError and supplies no separate status code for these traps.
+
+| Fixture | Exact i64 | Range trap | Overflow trap |
+| --- | ---: | ---: | ---: |
+| filter | 219 | 3 | 35 |
+| matrix | 211 | 9 | 37 |
+| tensor | 214 | 27 | 16 |
+| window | 182 | 24 | 51 |
+
+Additional assertions cover f32 and f64 precision boundaries, fixed one-page
+memory, retained input words, stale handles, cleared slots and malformed
+module rejection. Seven modules have zero imports. The input fixture fails
+the default build with status 2 and no output. With `--wasm-input` it needs
+only `runelle.input_at`, fails linking without that function and receives
+only bounded synthetic values. The test checks callback order and count
+through invalid length, empty input, overflow and success. This covers core
+Wasm on two CPU engines. WASI, Wasmtime and physical GPU execution remain
+outside the lane.
+
+Observed SHA-256 values for provenance follow. Host tool hashes are reported
+for comparison since local linking can vary. The two Debian trixie amd64
+packages were verified against the signed archive index and extracted
+temporarily, version 128.14.0-1~deb13u1.
+
+```text
+28c38d8656fca58552e92addb7495d4cf7518c8fbba7397f6ef12e2bfa593aec  self-host objects 2 and 3
+97ae3e409726f60f3f36b95e6f99901b16654483e39c30d8b20e6b6465f73c06  installed rc6
+c42958774891d5c9e20f4fce45cdca08f5c6dcde80dec68fd96b8aa6ff7fd52e  installed runelle2
+74db3480550b34b2ecdcf21671c5efe33f32adcab6e6ea6ed8b63831e073a5f1  js128
+2d34088e491ae9a2a7c6643490ecf262808d492a52022492607f988958869c0f  libmozjs-128-0
+c34544ffe72ebb8ca8fb7d26abf8c1eb1520564fd1e87ed6068b59e0a9461bd7  libmozjs-128-dev
+```
