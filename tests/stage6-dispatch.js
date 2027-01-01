@@ -102,6 +102,56 @@ fn main()->i64 {
   let z = ${body}
   return 0i64
 }`);
+  const obj = example('ergonomics/trait_object');
+  check('object', obj, '7\n6\n13\n9\n9\n6\n54\n');
+  const disasm = execFileSync('objdump', ['-d', path.join(tmp, 'object.o')], options);
+  assert.match(disasm, /\bcallq?\s+[0-9a-f]/);
+  assert.doesNotMatch(disasm, /\b(?:call|jmp)q?\s+\*/);
+  const setup = obj.replace('trait Transform', `
+struct Other { base:i64 }
+trait Show { fn show(self)->i64 }
+impl Show for Offset { fn show(self)->i64 { return self.base } }
+fn leak(a:i64,b:i64)->i64 { return a+b }
+trait Transform`);
+  check('object_setup', setup, '7\n6\n13\n9\n9\n6\n54\n');
+  for (const [name, before, after] of [
+    ['wrong_nominal', 'Transform::object(v)', 'Transform::object(Other { base: 7i64 })'],
+    ['missing_method', 'chosen.value()', 'chosen.unsupported()'],
+    ['missing_arg', 'saved.apply(trace(6i64))', 'saved.apply()'],
+    ['wrong_arg', 'saved.apply(trace(6i64))', 'saved.apply(6u64)'],
+    ['extra_arg', 'chosen.value()', 'chosen.value(6i64)'],
+    ['unsafe_lane', 'chosen.value()', 'chosen.__tag'],
+    ['unknown_selector', 'chosen.value()', 'chosen()'],
+    ['mutable', 'let saved = chosen', 'let mut saved = chosen'],
+    ['escape', 'return saved.apply(trace(6i64))', 'return saved'],
+    ['flatten', 'let saved = chosen', 'let saved = chosen leak(chosen)'],
+    ['capture_obj', 'let saved = chosen', 'let saved = chosen let f = || -> i64 { saved.value() }'],
+    ['bad_method', 'fn value(self)->i64 { return self.factor }', 'fn value(self)->u64 { return 0u64 }'],
+    ['payload_ty', 'factor:i64', 'factor:u64'],
+    ['as_scalar', 'let saved = chosen', 'let saved = chosen let bad = !chosen'],
+    ['cross_trait', 'Transform::object(v)', 'Show::object(v)'],
+  ]) {
+    assert.ok(obj.includes(before));
+    check(name, setup.replace(before, after));
+  }
+  function limits(methods, types) {
+    const range = n => Array.from({length:n}, (_,i)=>i);
+    const method = i => 'fn m' + i + '(self)->i64';
+    return `program
+trait Check { ${range(methods).map(method).join(' ')} }
+${range(types).map(j => `struct R${j} { x:i64 }
+impl Check for R${j} {
+  ${range(methods).map(i => method(i) + ' { return self.x + ' + j + 'i64 }').join('\n  ')}
+}`).join('\n')}
+fn main()->i64 {
+  let v = Check::object(R7 { x:35i64 })
+  geis v.m3() == 42i64
+  return 0i64
+}`;
+  }
+  check('object_limits', limits(4, 8), '');
+  check('too_many_methods', limits(5, 8));
+  check('too_many_types', limits(4, 9));
   console.log('Stage-6 dispatch and closures:', passed, 'native,', rejected, 'rejections');
 } finally {
   fs.rmSync(tmp, {recursive:true, force:true});

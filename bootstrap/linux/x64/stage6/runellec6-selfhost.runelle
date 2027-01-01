@@ -2586,6 +2586,7 @@ fn vr_new(ty: i64, is_mut: i64) -> i64 {
 }
 
 fn ir_emit(op: i64, ty: i64, dst: i64, a: i64, b: i64, aux: i64) -> i64 {
+  chk(obj_trait(ty) < 0) // an object cannot participate in a scalar operation
   let id = get(F_IR_CNT)
   chk(id < MAX_IR)
   put(F_IR_CNT, id + 1)
@@ -3686,11 +3687,26 @@ fn parse_bound_method(tid: i64, msym: i64) -> i64 {
   parse_expr()
   expect_ch(41)
   let ty = get(E_TY)
-  chk(ty_is_struct(ty) != 0 && get(E_LOC) >= 0)
+  chk(get(E_LOC) >= 0)
+  let env = get(E_VR0)
+  let fid = checked_method(tid, msym, ty)
+  let pc = get(FN_BASE + fid * 16 + 7)
+  let save = get(G_TY_STK_SP)
+  chk(save + pc - 1 <= 512)
+  let mut i = 1
+  while i < pc {
+    put(TY_ARG_STK_BASE + save + i - 1, TY_I64)
+    i = i + 1
+  }
+  let ct = intern_fnsig(1, TY_I64, pc - 1, save)
+  return make_bound_pair(ct - TY_STRUCT_BASE, fid, env)
+}
+
+fn checked_method(tid: i64, msym: i64, ty: i64) -> i64 {
+  chk(ty_is_struct(ty) != 0)
   let sid = ty - TY_STRUCT_BASE
   chk(struct_field_cnt(sid) == 1 && struct_field_ty(sid, 0) == TY_I64)
   chk(get(SFIELD_BASE + get(STRUCT_BASE + sid * 4 + 1) * 4 + 2) == 0)
-  let env = get(E_VR0)
   let tb = TRAIT_BASE + tid * 4
   let mut mb = -1
   let mut i = 0
@@ -3711,17 +3727,115 @@ fn parse_bound_method(tid: i64, msym: i64) -> i64 {
   let inst = FN_INST_BASE + fid * 8
   chk(get(inst) == 0 && get(inst + 1) == 1 && get(inst + 7) == ty)
   chk(get(fb + 1) != 0 && get(fb + 2) == 0 && get(fb + 4) == 0)
-  let save = get(G_TY_STK_SP)
-  chk(save + pc - 1 <= 512)
   i = 1
   while i < pc {
     chk(get(params + i) == TY_I64)
-    put(TY_ARG_STK_BASE + save + i - 1, TY_I64)
     i = i + 1
   }
-  let ct = intern_fnsig(1, TY_I64, pc - 1, save)
   put(fb + 15, 1)
-  return make_bound_pair(ct - TY_STRUCT_BASE, fid, env)
+  return fid
+}
+
+// Opaque, local-only objects. Two compiler-private scalar lanes contain
+// a concrete type tag and an inline snapshot. No field or constructor name.
+const OBJ_TRAIT: i64 = 2010000 // [128 struct ids] -> trait id + 1
+const OBJ_TYPE: i64 = 2010128  // [128 traits] -> anonymous type, or zero
+fn obj_trait(ty: i64) -> i64 {
+  if ty < TY_STRUCT_BASE || ty >= TY_STRUCT_BASE + 128 { return -1 }
+  return get(OBJ_TRAIT + ty - TY_STRUCT_BASE) - 1
+}
+
+fn parse_object(tid: i64) -> i64 {
+  expect_ch(40)
+  parse_expr()
+  expect_ch(41)
+  let ty = get(E_TY)
+  chk(get(E_LOC) >= 0)
+  let value = get(E_VR0)
+  let tb = TRAIT_BASE + tid * 4
+  let n = get(tb + 2)
+  chk(n > 0 && n <= 4)
+  let first = TRAITM_BASE + get(tb + 1) * 8
+  // Check every member of the closed implementation set, even methods
+  // that this particular caller does not invoke.
+  let mut count = 0
+  let mut found = 0
+  let mut i = 0
+  while i < get(G_IMPL_CNT) {
+    let ib = IMPL_BASE + i * 4
+    if get(ib + 3) == tid && get(ib + 1) == get(first + 1) {
+      count = count + 1
+      chk(count <= 8)
+      if get(ib) == ty { found = 1 }
+      let mut k = 0
+      while k < n {
+        let m = first + k * 8
+        chk(get(m + 4) <= 2)
+        checked_method(tid, get(m + 1), get(ib))
+        k = k + 1
+      }
+    }
+    i = i + 1
+  }
+  chk(found != 0)
+  if get(OBJ_TYPE + tid) == 0 {
+    chk(get(G_SFIELD_CNT) + 2 <= 1024)
+    let sid = struct_add_canon2(-1, -1, TY_I64, -1, TY_I64, 0)
+    put(OBJ_TRAIT + sid, tid + 1)
+    put(OBJ_TYPE + tid, TY_STRUCT_BASE + sid)
+  }
+  let ot = get(OBJ_TYPE + tid)
+  let l = loc_add_struct(0, ot - TY_STRUCT_BASE, 0)
+  let tag = get(LOC_BASE + (l + 1) * 8 + 3)
+  ir_emit(IR_MOV, TY_I64, tag, emit_int_const(ty, 0, TY_I64), 0, 0)
+  ir_emit(IR_MOV, TY_I64, get(LOC_BASE + (l + 2) * 8 + 3), value, 0, 0)
+  put(E_TY, ot) put(E_LOC, l) put(E_VR0, tag)
+  return 0
+}
+
+fn object_call(tid: i64, msym: i64, l: i64) -> i64 {
+  chk(l >= 0)
+  let tag = get(LOC_BASE + (l + 1) * 8 + 3)
+  let value = get(LOC_BASE + (l + 2) * 8 + 3)
+  expect_ch(40)
+  let mut arg = -1
+  let mut pc = 1
+  if get(G_TOK) != 41 {
+    parse_expr()
+    chk(get(E_TY) == TY_I64)
+    arg = get(E_VR0)
+    pc = 2
+  }
+  expect_ch(41)
+  if get(F_MAX_CALL_ARGS) < pc { put(F_MAX_CALL_ARGS, pc) }
+  let dst = vr_new(TY_I64, 1)
+  let done = lbl_new()
+  let mut i = 0
+  let mut found = 0
+  while i < get(G_IMPL_CNT) {
+    let ib = IMPL_BASE + i * 4
+    if get(ib + 3) == tid && get(ib + 1) == msym {
+      let fid = checked_method(tid, msym, get(ib))
+      chk(get(FN_BASE + fid * 16 + 7) == pc)
+      found = 1
+      let miss = lbl_new()
+      let hit = vr_new(TY_BOOL, 0)
+      ir_emit(IR_CMP_EQ, TY_I64, hit, tag, emit_int_const(get(ib), 0, TY_I64), 0)
+      ir_emit(IR_BR_IF_NOT, TY_BOOL, -1, hit, miss, 0)
+      ir_emit(IR_CALL_ARG, TY_I64, -1, value, 0, 0)
+      if pc == 2 { ir_emit(IR_CALL_ARG, TY_I64, -1, arg, 1, 0) }
+      emit_call_finish(0, fid, pc, TY_I64, -1)
+      ir_emit(IR_MOV, TY_I64, dst, get(E_VR0), 0, 0)
+      ir_emit(IR_JMP, 0, -1, done, 0, 0)
+      emit_label_ir(miss)
+    }
+    i = i + 1
+  }
+  chk(found != 0)
+  ir_emit(IR_TRAP2, 0, -1, 0, 0, 0)
+  emit_label_ir(done)
+  put(E_TY, TY_I64) put(E_VR0, dst) put(E_LOC, -1)
+  return 0
 }
 
 fn parse_ptr_intrinsic(sym: i64) -> i64 {
@@ -3969,7 +4083,7 @@ fn parse_expr_block() -> i64 {
       parse_stmt()
       has_val = 0
     } else {
-      parse_expr()
+      parse_local_value()
       has_val = 1
       if get(G_TOK) == 59 { next_tok() }
       if get(G_TOK) != 125 {
@@ -4192,7 +4306,7 @@ fn parse_primary() -> i64 {
   if tok == 124 || tok == OP_OROR { return parse_closure_literal() }
   if tok == 40 {
     next_tok()
-    parse_expr()
+    parse_local_value()
     expect_ch(41)
     return 0
   }
@@ -4215,6 +4329,7 @@ fn parse_primary() -> i64 {
       if trid >= 0 {
         if get(G_TOK) == 46 { return parse_bound_method(trid, msym) }
         let ifid = find_trait_impl(trid, -1, msym)
+        if ifid < 0 && sym_eq_6(msym, 111, 98, 106, 101, 99, 116) != 0 { return parse_object(trid) }
         chk(ifid >= 0)
         return emit_call_by_fid(ifid, 0, 0, 0, -1)
       }
@@ -4268,6 +4383,7 @@ fn parse_primary() -> i64 {
       if clid >= 0 {
         let lb = LOC_BASE + clid * 8
         let lty = get(lb + 1)
+        chk(obj_trait(lty) < 0)
         if ty_is_fn(lty) != 0 {
           return emit_indirect_call(lty - TY_FN_BASE, get(lb + 3), 0, 0)
         }
@@ -4382,7 +4498,9 @@ fn parse_postfix() -> i64 {
       let rty = get(E_TY)
       let rvr = get(E_VR0)
       let rloc = get(E_LOC)
-      if get(G_TOK) == 40 {
+      if obj_trait(rty) >= 0 {
+        object_call(obj_trait(rty), msym, rloc)
+      } else if get(G_TOK) == 40 {
         let ifid = find_impl(rty, msym)
         chk(ifid >= 0)
         emit_call_by_fid(ifid, 1, rty, rvr, rloc)
@@ -4664,6 +4782,13 @@ fn parse_logand() -> i64 {
 }
 
 fn parse_expr() -> i64 {
+  parse_local_value()
+  chk(obj_trait(get(E_TY)) < 0)
+  return 0
+}
+
+// Only local bindings, grouping and expression-block joins retain objects.
+fn parse_local_value() -> i64 {
   parse_logand()
   while get(G_TOK) == OP_OROR {
     let res = vr_new(TY_BOOL, 1)
@@ -4734,8 +4859,9 @@ fn parse_stmt() -> i64 {
       ann_ty = parse_type_expr()
     }
     expect_ch(61)
-    parse_expr()
+    parse_local_value()
     let et = get(E_TY)
+    if obj_trait(et) >= 0 { chk(is_mut == 0) }
     if ty_is_struct(et) != 0 {
       let sid = et - TY_STRUCT_BASE
       if ann_ty != 0 { chk(ann_ty == et) }

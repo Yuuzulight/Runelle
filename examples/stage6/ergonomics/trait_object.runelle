@@ -1,0 +1,35 @@
+// One local object retains both operations across a runtime choice.
+program
+struct Offset { base:i64 }
+struct Scale { factor:i64 }
+trait Transform {
+  fn value(self)->i64
+  fn apply(self, x:i64)->i64
+}
+impl Transform for Offset {
+  fn value(self)->i64 { return self.base }
+  fn apply(self, x:i64)->i64 { return self.base + x }
+}
+grant Transform for Scale {
+  fn apply(self, x:i64)->i64 { return self.factor * x }
+  fn value(self)->i64 { return self.factor }
+}
+extern fn r6_print_i64(x:i64)->i64
+fn trace(x:i64)->i64 { r6_print_i64(x) return x }
+fn run(scale:bool)->i64 {
+  let mut v = Offset { base:7i64 }
+  let chosen = if scale {
+    Transform::object(Scale { factor:trace(9i64) })
+  } else {
+    Transform::object(v)
+  }
+  let saved = chosen
+  v = Offset { base:99i64 }
+  r6_print_i64(chosen.value())
+  return saved.apply(trace(6i64))
+}
+fn main()->i64 {
+  r6_print_i64(run(false))
+  r6_print_i64(run(true))
+  return 0i64
+}
