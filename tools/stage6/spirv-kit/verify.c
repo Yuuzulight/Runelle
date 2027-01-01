@@ -34,7 +34,7 @@ static const int64_t expected[][2]={
   {8,0},{8,0},{INT64_MAX,0},{INT64_MAX,0},
   {0,3},{0,3},{0,3},{4096,0},{0,4},{0,4},{0,3},{0,2},{-8,0},{2,0}
 };
-#elif !FLOAT_BITS
+#elif !FLOAT_BITS && !defined(TABLE_CASE)
 static const int64_t input[][4]={
   {10,3,2,4},{-8,3,1,3},{INT64_MAX,1,0,1},{INT64_MIN,1,0,2},
   {INT64_MAX,2,0,1},{INT64_MIN,2,0,1},{INT64_MAX,1,1,1},
@@ -92,12 +92,16 @@ int main(int argc,char **argv) {
   VkDeviceMemory mem[2];
   VkPhysicalDeviceMemoryProperties props;
   vkGetPhysicalDeviceMemoryProperties(pd,&props);
-  void *data[2];
+  void *mapped[2], *data[2];
+  VkPhysicalDeviceProperties deviceProps;
+  vkGetPhysicalDeviceProperties(pd,&deviceProps);
+  enum { PREFIX_ROWS=16 };
   VkDescriptorSetLayoutBinding bindings[2];
   R6GpuBinding views[2];
   VkDescriptorBufferInfo infos[2];
   for (uint32_t i=0;i<2;i++) {
-    VkDeviceSize size=i?sizeof(expected)+16:sizeof(input);
+    VkDeviceSize stride=i?16:32;
+    VkDeviceSize size=(PREFIX_ROWS+N+i)*stride;
     VkBufferCreateInfo bc={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       .size=size,.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
     CHECK(vkCreateBuffer(d,&bc,NULL,&buf[i]));
@@ -112,11 +116,15 @@ int main(int argc,char **argv) {
       .allocationSize=req.size,.memoryTypeIndex=t};
     CHECK(vkAllocateMemory(d,&alloc,NULL,&mem[i]));
     CHECK(vkBindBufferMemory(d,buf[i],mem[i],0));
-    CHECK(vkMapMemory(d,mem[i],0,size,0,&data[i]));
-    memset(data[i],0xa5,size);
+    R6GpuBinding parent={(uint64_t)(uintptr_t)mem[i],req.size,0,size};
+    if (!r6_gpu_slice(parent,PREFIX_ROWS,N+i,stride,
+                      deviceProps.limits.minStorageBufferOffsetAlignment,&views[i]) ||
+        views[i].binding_bytes>deviceProps.limits.maxStorageBufferRange) return 2;
+    CHECK(vkMapMemory(d,mem[i],0,size,0,&mapped[i]));
+    memset(mapped[i],0xa5,size);
+    data[i]=(unsigned char *)mapped[i]+views[i].offset_bytes;
     bindings[i]=(VkDescriptorSetLayoutBinding){i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
-    infos[i]=(VkDescriptorBufferInfo){buf[i],0,size};
-    views[i]=(R6GpuBinding){(uint64_t)(uintptr_t)mem[i],req.size,infos[i].offset,infos[i].range};
+    infos[i]=(VkDescriptorBufferInfo){buf[i],views[i].offset_bytes,views[i].binding_bytes};
   }
   // The shader derives the active count from the input descriptor.
   if (!r6_gpu_layout_ok(views[0],views[1],N,4) || views[0].binding_bytes!=N*32) {
@@ -179,6 +187,8 @@ int main(int argc,char **argv) {
   memset(sentinel,0xa5,sizeof(sentinel));
   int bad=memcmp(data[0],input,sizeof(input)) || memcmp(data[1],expected,sizeof(expected)) ||
       memcmp((unsigned char *)data[1]+sizeof(expected),sentinel,sizeof(sentinel));
+  for (int i=0;i<2;i++) for (size_t j=0;j<views[i].offset_bytes;j++)
+    if (((unsigned char *)mapped[i])[j]!=0xa5) bad=1;
   for (int i=0;i<N && bad;i++) if (memcmp((unsigned char *)data[1]+16*i,expected[i],16))
     fprintf(stderr,"row %d failed\n",i);
   vkDestroyCommandPool(d,cp,NULL);

@@ -1,0 +1,13 @@
+export fn filter(x:i64, n:i64, skip:i64, stop:i64) -> i64 {
+  geis n >= 0
+  geis n <= 4096
+  let mut i = 0
+  let mut acc = 0
+  while i < n {
+    i = i + 1
+    if i == skip { continue }
+    if i == stop { break }
+    acc = acc + x
+  }
+  return acc
+}

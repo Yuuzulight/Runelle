@@ -460,6 +460,20 @@ fn main() -> i64 { return f(State::A) }
       fs.chmodSync(sibCli, 0o755);
       fs.chmodSync(path.join(sibDir, 'rc6_3'), 0o755);
       // Check installed sibling dispatch and implicit target-specific extensions.
+      const inputSrc=path.join(REPO_ROOT,'tools/stage6/wasm-kit/input.runelle');
+      const inputOut=path.join(tmp,'input.wasm');
+      const inputArgs=['--target','wasm32','--wasm-input'];
+      const opts={env:{...CLEAN_ENV,TMPDIR:tmp},cwd:tmp,timeout:10000};
+      for (const cmd of ['check','build']) {
+        const tail=cmd==='build'?['-o',inputOut]:[];
+        execFileSync(sibCli,[cmd,inputSrc,...inputArgs,...tail],opts);
+        for (const flags of [['--target','wasm32'],[...inputArgs,'--wasm-input'],
+          ['--target','ptx','--wasm-input'],['--target','spirv','--wasm-input'],['--wasm-input']]) {
+          const r=spawnSync(sibCli,[cmd,inputSrc,...flags,...tail],opts);
+          assert.equal(r.status,flags.length===2?2:1,String(r.stderr));
+        }
+      }
+      assert.deepEqual(fs.readFileSync(inputOut),execFileSync(rc6,[inputSrc,...inputArgs],opts));
       const fixture = path.join(tmp,'compute.runelle');
       fs.copyFileSync(path.join(REPO_ROOT,'tools/stage6/ptx-kit/score.runelle'),fixture);
       for (const [target,extension] of [['wasm32','wasm'],['ptx','ptx'],['spirv','spv']]) {

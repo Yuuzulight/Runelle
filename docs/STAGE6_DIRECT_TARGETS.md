@@ -34,15 +34,16 @@ target remains x64-elf.
 ## Admission
 
 A single translation unit is required. Unsupported operations fail with exit
-2 before writing output. Imports, external functions, services, RMI and
+2 before writing output. Except for the single opt-in Wasm input declaration,
+imports, external functions, services, RMI and
 --emit-exe are excluded. The restrictions below apply to surviving lowered
 operations. Unused declarations or folded expressions may disappear.
 
 | Target | Accepted computation | Limits |
 | --- | --- | --- |
-| wasm32 | Scalar i32, i64, u64, Bool, f32, f64, direct calls, recursion, branches, loops, mutable locals, checked integer operations, geis and bounded ptr_* memory | Import-free module. No heap, host I/O, SIMD, indirect calls, multi-value aggregate ABI, float-to-integer or u64-to-float conversion |
+| wasm32 | Scalar i32, i64, u64, Bool, f32, f64, direct calls, recursion, branches, loops, mutable locals, checked integer operations, geis and bounded ptr_* memory | Import-free by default. Optional read-only input and guest arena. No host allocator, general I/O, SIMD, indirect calls, multi-value aggregate ABI, float-to-integer or u64-to-float conversion |
 | ptx | One exported function with 1–16 arguments. i64 arithmetic, comparisons, bits, shifts, geis, branches and loops. Straight-line floating arithmetic with explicit f32 and f64 casts | PTX 8.7 sm_120, up to 4096 virtual registers. No helper calls or general runtime |
-| spirv | One export with 1–16 inputs. Straight-line f32 or f64 add/subtract/multiply and explicit widening. For i64, signed arithmetic, bitwise AND/OR/XOR/complement, negation, comparison-based geis, structured if/else and while | Vulkan 1.0 SPIR-V, shaderInt64 required. Final return required. An i64 if arm can return early. No break, continue, short-circuit conditions, shifts, floating division, float control flow or calls |
+| spirv | One export with 1–16 inputs. Straight-line f32 or f64 add/subtract/multiply and explicit widening. For i64, signed arithmetic, bitwise AND/OR/XOR/complement, negation, comparison-based geis, structured if/else and while | Vulkan 1.0 SPIR-V, shaderInt64 required. Final return required. An i64 if arm can end in return or a loop exit. No bare break or continue, short-circuit conditions, shifts, floating division, float control flow or calls |
 
 Wasm exports main when defined and explicitly exported functions. It has
 no automatic start. Pass BigInt for 64-bit integers and 0 or 1 for Bool.
@@ -59,7 +60,7 @@ module-owned 65,536-byte memory exported as `memory`. The first argument
 is a byte offset. Index and length count elements. A 64-bit element uses
 eight little-endian bytes. Explicit unsigned bounds checks precede address
 narrowing, then Wasm enforces the full access width. Failed stores leave
-the destination unchanged. There is no heap allocator or growth. A user
+the destination unchanged. There is no automatic allocation or growth. A user
 export named memory conflicts with this export and is refused. Scalar-only
 modules omit memory. Run `node tools/stage6/wasm-kit/check.js "$RC"`.
 
@@ -67,7 +68,13 @@ See the [Wasm capability tests](../tools/stage6/wasm-kit/README.md) for
 host access refusals and the optional binary64 AXPY grant. A grant permits
 only the pinned function with three disjoint buffers of 1–2730 elements.
 The adapter checks all staged results before copying to the caller.
-No host imports or allocator are enabled. The runelle2
+The separate arena.runelle module implements 64 fixed heap slots within
+one page. Neither that module nor AXPY imports any host functions.
+
+Only `--target wasm32 --wasm-input` permits the exact declaration
+`extern fn input_at(index:i64) -> i64`. The compiler emits one function
+import, `runelle.input_at`. The embedding host decides whether to supply
+it. See the Wasm kit for the pinned read-only snapshot adapter. The runelle2
 wrapper rejects runtime objects, link objects and RMI for compute builds.
 On compiler exit 2 it prints a profile reminder for the selected target.
 The reminder does not identify a particular failing token.
@@ -87,7 +94,9 @@ Before dispatch, verify whole rows, 8-byte alignment, live allocation
 bounds, distinct backing allocations, arity and capacity. The Vulkan
 input descriptor covers the active rows exactly. CUDA supplies the active
 count separately. Use dedicated allocations without imported aliases.
-These checks live in the host launchers. Raw device addresses carry no
+The launchers also validate subranges of those allocations before deriving
+addresses. `r6_gpu_slice` restricts a child view to whole rows within its
+parent and preserves allocation identity. These checks live in the host launchers. Raw device addresses carry no
 ownership metadata. The compiler supports row maps only, with no arbitrary
 indexing into adjacent rows, scatter writes or shared mutable arrays.
 
@@ -108,7 +117,9 @@ indexing into adjacent rows, scatter writes or shared mutable arrays.
   after a fault uses safe divisors and preserves the first failure.
   Each invocation has 4,096 loop body entries shared by nested loops.
   An additional requested entry returns value zero and status 4.
-  The original straight-line score shader keeps its byte digest. See
+  Terminal break and continue in an if/else arm target the nearest loop.
+  The compiler rejects bare loop exits and exits followed by operations
+  in the same arm. The original straight-line score shader keeps its byte digest. See
   the [Vulkan kit](../tools/stage6/spirv-kit/README.md).
 
 - Vulkan f32 and f64 use the same bit layout as PTX with status zero.

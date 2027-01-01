@@ -1,0 +1,69 @@
+// Instance-local fixed-block arena. One 65536-byte page, 64 slots.
+// Each 1024-byte slot holds generation, length, then 126 u64 elements.
+// Length zero means free. Handles encode generation << 6 | slot.
+// The last generation retires a slot permanently instead of wrapping.
+// Keep the instance memory private. Handles are indices, not secrets.
+
+fn arena_clear(base:u64)->u64 {
+  let mut j = 0u64
+  while j < 126u64 {
+    ptr_set64(base + 16u64, j, 126u64, 0i64)
+    j = j + 1u64
+  }
+  return 0u64
+}
+
+// Invalid counts trap. Exhaustion returns zero without changing the page.
+export fn arena_alloc(n:u64)->u64 {
+  geis n > 0u64 && n <= 126u64
+  let mut slot = 0u64
+  while slot < 64u64 {
+    let base = slot * 1024u64
+    let generation = u64(ptr_get64(base, 0u64, 2u64))
+    if ptr_get64(base, 1u64, 2u64) == 0i64 && generation < 144115188075855871u64 {
+      let next = generation + 1u64
+      arena_clear(base)
+      ptr_set64(base, 0u64, 2u64, i64(next))
+      ptr_set64(base, 1u64, 2u64, i64(n))
+      return (next << 6u64) | slot
+    }
+    slot = slot + 1u64
+  }
+  return 0u64
+}
+
+// Check the handle and stored length before using any payload address.
+fn arena_base(h:u64)->u64 {
+  let generation = h >> 6u64
+  geis generation > 0u64 && generation <= 144115188075855871u64
+  let base = (h & 63u64) * 1024u64
+  geis u64(ptr_get64(base, 0u64, 2u64)) == generation
+  let n = u64(ptr_get64(base, 1u64, 2u64))
+  geis n > 0u64 && n <= 126u64
+  return base
+}
+
+export fn arena_length(h:u64)->u64 {
+  let base = arena_base(h)
+  return u64(ptr_get64(base, 1u64, 2u64))
+}
+
+export fn arena_load(h:u64, i:u64)->u64 {
+  let base = arena_base(h)
+  let n = u64(ptr_get64(base, 1u64, 2u64))
+  return u64(ptr_get64(base + 16u64, i, n))
+}
+
+export fn arena_store(h:u64, i:u64, value:u64)->u64 {
+  let base = arena_base(h)
+  let n = u64(ptr_get64(base, 1u64, 2u64))
+  ptr_set64(base + 16u64, i, n, i64(value))
+  return 0u64
+}
+
+export fn arena_release(h:u64)->u64 {
+  let base = arena_base(h)
+  arena_clear(base)
+  ptr_set64(base, 1u64, 2u64, 0i64)
+  return 0u64
+}

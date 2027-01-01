@@ -32,4 +32,20 @@ static inline int r6_gpu_layout_ok(R6GpuBinding input, R6GpuBinding output,
            r6_gpu_rows_fit(input, rows, arity * 8) &&
            r6_gpu_rows_fit(output, rows, 16);
 }
+
+/* Select whole rows within one live view. Check using subtraction before
+ * forming byte products. The caller supplies the device offset alignment.
+ * Leave the previous result intact on every refusal. */
+static inline int r6_gpu_slice(R6GpuBinding parent, uint64_t first, uint64_t rows,
+                               uint64_t stride, uint64_t alignment, R6GpuBinding *view) {
+    if (!view || !alignment || !rows || rows > UINT32_MAX ||
+        stride < 8 || stride > 128 || stride % 8 ||
+        !r6_gpu_rows_fit(parent, first, stride) ||
+        rows > parent.binding_bytes / stride - first) return 0;
+    parent.offset_bytes += first * stride;
+    if (parent.offset_bytes % alignment) return 0;
+    parent.binding_bytes = rows * stride;
+    *view = parent;
+    return 1;
+}
 #endif

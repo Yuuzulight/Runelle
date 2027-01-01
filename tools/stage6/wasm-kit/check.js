@@ -111,6 +111,8 @@ function check(rc) {
   assert.deepEqual(WebAssembly.Module.imports(scalar), []);
   assert.deepEqual(WebAssembly.Module.exports(scalar), [{name:'main',kind:'function'}]);
   require('./check-axpy')(rc);
+  require('./check-arena')(rc);
+  require('./check-input')(rc);
 }
 module.exports = check;
 if (require.main === module) check(process.argv[2]);
