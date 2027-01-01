@@ -5294,33 +5294,13 @@ fn opt_refinement() -> i64 {
           let dst = get(base + 2)
           let a = get(base + 3)
           let b = get(base + 4)
-          if op == IR_MOV && dst >= 0 && a >= 0 && get(VR_LOOP_LIM_BASE + a) >= 0 {
-            put(VR_LOOP_LIM_BASE + dst, get(VR_LOOP_LIM_BASE + a))
-          } else if op == IR_MEM_BOUNDS {
-            let mut ra = a
-            let mut rb = b
-            if get(VR_LOOP_LIM_BASE + ra) < 0 {
-              let mut pk = bi - 1
-              while pk > j {
-                if ir_op(pk) == IR_MOV && ir_dst(pk) == ra { ra = ir_a(pk) break }
-                pk = pk - 1
-              }
-            }
-            if rb != limv && get(VR_MUT_BASE + rb) == 0 {
-              let mut pk = bi - 1
-              while pk > j {
-                if ir_op(pk) == IR_MOV && ir_dst(pk) == rb { rb = ir_a(pk) break }
-                pk = pk - 1
-              }
-            }
-            if (ra == iv || get(VR_LOOP_LIM_BASE + ra) == limv) && (rb == limv || (get(VR_HAS_RNG_BASE + limv) != 0 && get(VR_HAS_RNG_BASE + rb) != 0 && get(VR_MAX_BASE + limv) <= get(VR_MIN_BASE + rb))) {
-              put(base, IR_NOP)
-            }
-          } else if op == IR_ADD && (ty == TY_I32 || ty == TY_I64) && a == iv {
-            let bc = get(VR_CONST_BASE + b)
-            if bc >= 0 && c_is_s32(c_lo(bc), c_hi(bc)) != 0 && c_lo(bc) == 1 && get(VR_HAS_RNG_BASE + limv) != 0 && get(VR_MAX_BASE + limv) < 2147483647 {
-              put(base + 5, 1)
-            }
+          // A loop edge proves this unsigned relation only before the
+          // update, for the same operands and a stable limit. Do not
+          // export it through mutable copies, joins or the loop exit.
+          if op == IR_MEM_BOUNDS && bi < step_idx && ir_ty(j) == TY_U64 &&
+             a == ir_a(j) && b == ir_b(j) && get(VR_MUT_BASE + b) == 0 &&
+             ir_a(br_j) == ir_dst(j) {
+            put(base, IR_NOP)
           }
           bi = bi + 1
         }
@@ -5337,6 +5317,12 @@ fn opt_refinement() -> i64 {
     let dst = get(base + 2)
     let a = get(base + 3)
     let b = get(base + 4)
+    // A mutable home may be reached from a back edge or another arm.
+    if dst >= 0 && get(VR_MUT_BASE + dst) != 0 {
+      put(VR_HAS_RNG_BASE + dst, 0)
+      i = i + 1
+      continue
+    }
     if op == IR_NOP { i = i + 1 continue }
     if op == IR_CONST_I {
       let cid = a
@@ -5426,25 +5412,7 @@ fn opt_refinement() -> i64 {
         }
       }
     } else if op == IR_MEM_BOUNDS && a >= 0 && b >= 0 {
-      let mut ra = a
-      let mut rb = b
-      if get(VR_LOOP_LIM_BASE + ra) < 0 && get(VR_MUT_BASE + ra) == 0 {
-        let mut pk = i - 1
-        while pk >= 0 {
-          if ir_op(pk) == IR_MOV && ir_dst(pk) == ra { ra = ir_a(pk) break }
-          pk = pk - 1
-        }
-      }
-      if get(VR_MUT_BASE + rb) == 0 {
-        let mut pk = i - 1
-        while pk >= 0 {
-          if ir_op(pk) == IR_MOV && ir_dst(pk) == rb { rb = ir_a(pk) break }
-          pk = pk - 1
-        }
-      }
       if get(VR_HAS_RNG_BASE + a) != 0 && get(VR_MIN_BASE + a) >= 0 && get(VR_HAS_RNG_BASE + b) != 0 && get(VR_MAX_BASE + a) < get(VR_MIN_BASE + b) {
-        put(base, IR_NOP)
-      } else if get(VR_LOOP_LIM_BASE + ra) == rb {
         put(base, IR_NOP)
       }
     }
@@ -5456,6 +5424,129 @@ fn opt_refinement() -> i64 {
 // ============================================================================
 // 10. Structured-Loop Live Intervals & Linear-Scan Register Allocation
 // ============================================================================
+
+// Late LICM for one structured loop. Recompute local definitions after
+// region rewriting and coalescing. Neither parse-time indices nor lexical
+// immutability alone prove a value invariant across a back edge.
+fn loop_fixed(v: i64) -> i64 {
+  return if v >= 0 && get(VR_MUT_BASE + v) == 0 && get(VR_USED_BASE + v) == 0 { 1 } else { 0 }
+}
+
+fn loop_copy(to: i64, src: i64) -> i64 {
+  let mut j = 0
+  while j < 6 {
+    put(IR_BASE + to * 6 + j, get(IR_BASE + src * 6 + j))
+    j = j + 1
+  }
+  return 0
+}
+
+// If a dominating geis already checks count <= capacity, use the
+// unsigned loop condition to discharge the FIRST body check only.
+// No joins, renames, assignments to the bounds, or intervening effects.
+fn loop_guarded_limit(ls: i64, le: i64) -> i64 {
+  let c = ls + 2
+  let b = c + 2
+  if ir_op(c) != IR_CMP_LT || ir_ty(c) != TY_U64 || ir_op(c + 1) != IR_BR_IF_NOT ||
+     ir_a(c + 1) != ir_dst(c) || ir_op(le - 1) != IR_LABEL || ir_b(c + 1) != ir_a(le - 1) ||
+     ir_op(b) != IR_MEM_BOUNDS || ir_a(b) != ir_a(c) ||
+     loop_fixed(ir_b(c)) == 0 || loop_fixed(ir_b(b)) == 0 { return 0 }
+  let mut k = ls - 1
+  while k >= 0 && (ir_op(k) == IR_NOP || ir_op(k) == IR_CONST_I || ir_op(k) == IR_MOV) {
+    if ir_op(k) != IR_NOP && (ir_dst(k) == ir_b(c) || ir_dst(k) == ir_b(b)) { return 0 }
+    k = k - 1
+  }
+  if k >= 3 && ir_op(k) == IR_LABEL && ir_op(k - 1) == IR_TRAP2 &&
+     ir_op(k - 2) == IR_BR_IF && ir_b(k - 2) == ir_a(k) &&
+     ir_op(k - 3) == IR_CMP_LE && ir_ty(k - 3) == TY_U64 &&
+     ir_a(k - 2) == ir_dst(k - 3) && ir_a(k - 3) == ir_b(c) && ir_b(k - 3) == ir_b(b) {
+    ir_kill(b)
+  }
+  return 0
+}
+
+fn opt_loop_preheader() -> i64 {
+  if get(F_LOOP_CNT) != 1 { return 0 }
+  let mut ls = get(LOOP_START_BASE)
+  let mut le = get(LOOP_END_BASE)
+  let n = get(F_IR_CNT)
+  if le <= ls + 4 || le >= n || ir_op(ls) != IR_LOOP_BEGIN || ir_op(ls + 1) != IR_LABEL || ir_op(le) != IR_LOOP_END { return 0 }
+  let mut i = 0
+  while i < get(F_VR_CNT) { put(VR_USED_BASE + i, 0) i = i + 1 }
+  i = ls + 2
+  while i < le {
+    let d = ir_dst(i)
+    if ir_op(i) != IR_NOP && d >= 0 {
+      put(VR_USED_BASE + d, get(VR_USED_BASE + d) + 1)
+    }
+    i = i + 1
+  }
+  loop_guarded_limit(ls, le)
+  // A bounds trap cannot be speculated. Duplicate just the integer
+  // entry test, branching directly to the original exit on zero trips.
+  // The very first body instruction must be this guard. Memory accesses
+  // stay inside, even when a store aliases the next iteration's load.
+  let c = ls + 2
+  let b = c + 2
+  if n + 2 <= MAX_IR && get(F_VR_CNT) < MAX_VR &&
+     ir_op(c) == IR_CMP_LT && (ir_ty(c) == TY_U64 || ir_ty(c) == TY_I64) &&
+     ir_op(c + 1) == IR_BR_IF_NOT && ir_a(c + 1) == ir_dst(c) &&
+     ir_op(le - 1) == IR_LABEL && ir_b(c + 1) == ir_a(le - 1) &&
+     ir_op(b) == IR_MEM_BOUNDS && ir_aux(b) == 0 &&
+     loop_fixed(ir_a(b)) != 0 && loop_fixed(ir_b(b)) != 0 {
+    let pred = vr_new(TY_BOOL, 0)
+    let idx = ir_a(b)
+    let len = ir_b(b)
+    i = n - 1
+    while i >= ls { loop_copy(i + 2, i) i = i - 1 }
+    loop_copy(ls, c + 2)
+    loop_copy(ls + 1, c + 3)
+    put(IR_BASE + ls * 6 + 2, pred)
+    put(IR_BASE + (ls + 1) * 6 + 3, pred)
+    i = b + 2
+    while i > ls + 2 { loop_copy(i, i - 1) i = i - 1 }
+    // Restore the original invariant operands saved before the rotation.
+    // The entry check now dominates identical guards in this loop.
+    i = b + 3
+    while i < le + 2 {
+      if ir_op(i) == IR_MEM_BOUNDS && ir_a(i) == idx && ir_b(i) == len && ir_aux(i) == 0 { ir_kill(i) }
+      i = i + 1
+    }
+    let guard = IR_BASE + (ls + 2) * 6
+    put(guard, IR_MEM_BOUNDS) put(guard + 1, 0) put(guard + 2, -1)
+    put(guard + 3, idx) put(guard + 4, len) put(guard + 5, 0)
+    put(F_IR_CNT, n + 2)
+    ls = ls + 3
+    le = le + 2
+    put(LOOP_END_BASE, le)
+  }
+  // Move a bounded chain of total wrapping operations in source order.
+  // Leave signed arithmetic, divisions, calls, loads and stores in place.
+  let mut count = 0
+  i = ls + 2
+  while i < le && count < 4 {
+    let op = ir_op(i)
+    let d = ir_dst(i)
+    if ir_ty(i) == TY_U64 && ((op >= IR_ADD && op <= IR_MUL) || (op >= IR_AND && op <= IR_XOR)) &&
+       d >= 0 && get(VR_MUT_BASE + d) == 0 && get(VR_USED_BASE + d) == 1 &&
+       loop_fixed(ir_a(i)) != 0 && loop_fixed(ir_b(i)) != 0 {
+      let a = ir_a(i)
+      let r = ir_b(i)
+      let aux = ir_aux(i)
+      let mut k = i
+      while k > ls { loop_copy(k, k - 1) k = k - 1 }
+      let base = IR_BASE + ls * 6
+      put(base, op) put(base + 1, TY_U64) put(base + 2, d)
+      put(base + 3, a) put(base + 4, r) put(base + 5, aux)
+      put(VR_USED_BASE + d, 0)
+      ls = ls + 1
+      count = count + 1
+    }
+    i = i + 1
+  }
+  put(LOOP_START_BASE, ls)
+  return 0
+}
 
 fn vr_touch(v: i64, idx: i64, is_def: i64) -> i64 {
   if v < 0 || v >= get(F_VR_CNT) { return 0 }
@@ -7555,6 +7646,7 @@ fn compile_fn_body(fid: i64) -> i64 {
   opt_refinement()
   opt_dce()
   opt_coalesce_dst()
+  opt_loop_preheader()
   if get(G_TARGET) == 2 || get(G_TARGET) == 3 {
     run_regalloc_arm64()
     emit_fn_code_arm64(fid)

@@ -490,6 +490,98 @@ fn main() -> i64 {
       ]);
     });
 
+    await t.test('Loop preheaders preserve aliasing, zero trips, strict faults and mutable bounds', () => {
+      const src = `program
+extern fn r6_alloc(bytes: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+export fn alias_sum(h: Handle, count: u64, idx: u64) -> i64 {
+  let mut acc: i64 = 0i64
+  tether h as p, cap {
+    let mut i: u64 = 0u64
+    while i < count {
+      let v: i64 = ptr_get8(p, idx, cap)
+      ptr_set8(p, idx, cap, v + 1i64)
+      acc = acc + v
+      i = i + 1u64
+    }
+  }
+  return acc
+}
+export fn flagged(h: Handle, count: u64, a: u64, b: u64) -> u64 {
+  let mut acc: u64 = 0u64
+  tether h as p, cap {
+    geis count <= cap
+    let mut i: u64 = 0u64
+    while i < count {
+      let v: u64 = u64(ptr_get8(p, i, cap))
+      acc = acc + (v & (a | b))
+      i = i + 1u64
+    }
+  }
+  return acc
+}
+export fn ordered(h: Handle, count: u64, idx: u64, x: i64) -> i64 {
+  let mut acc: i64 = 0i64
+  tether h as p, cap {
+    let mut i: u64 = 0u64
+    while i < count {
+      let y: i64 = x + 1i64
+      acc = y + ptr_get8(p, idx, cap)
+      i = i + 1u64
+    }
+  }
+  return acc
+}
+fn changing(h: Handle, count: u64) -> i64 {
+  let mut acc: i64 = 0i64
+  tether h as p, cap {
+    let mut i: u64 = 0u64
+    while i < count {
+      i = i + 1u64
+      acc = acc + ptr_get8(p, i, count)
+    }
+  }
+  return acc
+}
+fn main() -> i64 {
+  let h: Handle = r6_alloc(4u64)
+  tether h as p, n {
+    let mut k: u64 = 0u64
+    while k < n {
+      ptr_set8(p, k, n, 0i64)
+      k = k + 1u64
+    }
+  }
+  let z: i64 = alias_sum(h, 0u64, 4u64)
+  let x: i64 = alias_sum(h, 4u64, 3u64)
+  let y: u64 = flagged(h, 4u64, 2u64, 4u64)
+  let result: i64 = RESULT
+  r6_free(h)
+  return result
+}
+`;
+      const cases = [
+        ['loop_ok', 'x + z + i64(y)', 10],
+        ['loop_empty', 'ordered(h, 0u64, 4u64, 9223372036854775807i64)', 0],
+        ['loop_bounds', 'alias_sum(h, 1u64, 4u64)', 2],
+        ['loop_limit', 'i64(flagged(h, 5u64, 2u64, 4u64))', 2],
+        ['loop_first', 'ordered(h, 1u64, 4u64, 9223372036854775807i64)', 3],
+        ['loop_step', 'changing(h, 2u64)', 2],
+      ];
+      for (const [name, expr, status] of cases) {
+        const {res, objPath} = compileAndRun(rc6, rt6Obj, tmp, name, src.replace('RESULT', expr));
+        assert.equal(res.status, status, name);
+        if (name !== 'loop_ok') continue;
+        const dis = fn => execFileSync('objdump', ['-d', '--disassemble=' + fn, objPath], {encoding:'utf8', env:CLEAN_ENV});
+        const flags = dis('flagged');
+        assert.equal(flags.match(/\bjae\b/g)?.length, 1, flags);
+        assert.match(flags, /\bjbe\b[\s\S]*\bor\b[\s\S]*\bjae\b/, flags);
+        const alias = dis('alias_sum');
+        assert.equal(alias.match(/\bjae\b/g)?.length, 3, alias);
+        assert.match(alias, /\bjae\b[\s\S]*\bjae\b[\s\S]*\bjae\b[\s\S]*\bmovzb/, alias);
+      }
+    });
+
     await t.test('6. Escape-to-region (0 vheap allocs), refinement trap/bounds elision & ARM64 .text identity', () => {
       const src = `program
 extern fn r6_alloc(bytes: u64) -> Handle
