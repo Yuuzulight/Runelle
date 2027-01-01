@@ -83,3 +83,33 @@ Audio objects were byte-identical, so the mixed timing result supplies a
 noise check. Both peers won all 36 confirmation comparisons against the new
 compiler. Pooling the 36 no-work startup samples per compiler gives medians
 2.253 ms baseline and 2.236 ms candidate. No startup improvement is inferred.
+
+### Replay the recorded source revisions
+
+The timing builds used the runtime at e98869b for **all** implementations,
+before the separate runtime dispatch change. The final combined compiler
+emitted identical kernel and audio objects. Its runtime conversion timings
+are a separate experiment in `tests/stage6-runtime/`. For the recorded input
+files use the following in a full trusted git checkout with Node available.
+The release helper below only bootstraps the compiler in scratch space. Its
+link options can change executable hashes. Compare the self-host object and
+workload object digests for codegen reproducibility.
+
+```sh
+set -eu
+work=$(mktemp -d)
+for ref in e98869b1a2b1d29daa6fb685ebefdeb685814f08 56a8326d19fdcf13bdb68d62314a0a2d08c80a03
+do
+  mkdir "$work/$ref" "$work/$ref/build"
+  git archive "$ref" | tar -x -C "$work/$ref"
+  (cd "$work/$ref" && node -e '
+    const env = {PATH:"/usr/bin:/bin",LC_ALL:"C"};
+    const {bootstrapHostRc6} = require("./tools/ci/package-stage6-release");
+    bootstrapHostRc6(process.cwd()+"/build",env,env);')
+done
+base="$work/e98869b1a2b1d29daa6fb685ebefdeb685814f08"
+new="$work/56a8326d19fdcf13bdb68d62314a0a2d08c80a03"
+cp -R tools/bench/opt381 "$new/tools/bench/"
+sha256sum "$new/build/rc6_3.o"
+taskset -c 2 python3 "$new/tools/bench/opt381/run.py" "$base/build/rc6_3" "$new/build/rc6_3" --trials 6 > "$work/pilot.json"
+```
