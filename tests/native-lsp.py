@@ -1,5 +1,6 @@
 """Exercise installed native Stage-6 LSP via byte-framed pipes without a PATH."""
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -34,7 +35,12 @@ def decode(raw):
 
 
 def run(binary, cwd, data, exit_code=0):
-    proc = subprocess.run([binary, "--stdio"], env={"PATH": ""}, cwd=cwd,
+    # Windows process startup needs SystemRoot, even with an absolute exe.
+    # Keep binary pipes and omit all search paths on every host.
+    env = {"PATH": ""}
+    if os.name == "nt":
+        env["SystemRoot"] = os.environ["SystemRoot"]
+    proc = subprocess.run([binary, "--stdio"], env=env, cwd=cwd,
                           input=data, capture_output=True, timeout=10)
     assert proc.returncode == exit_code and not proc.stderr, proc
     return decode(proc.stdout)
@@ -170,7 +176,8 @@ def modules(binary, root):
     messages = run(binary, root, b"".join(data))
     res = {m["id"]: m["result"] for m in messages if "id" in m}
     assert res[1]["uri"] == path("mid") and res[1]["range"]["start"] == dict(line=2, character=13)
-    assert "bridge" in res[2]["contents"]["value"] and "send" in res[2]["contents"]["value"]
+    hover = res[2]["contents"]["value"]
+    assert "bridge" in hover and "manifest art send(x: i64) -> i64" in hover and "Capability: io" in hover, hover
     assert [x["uri"] for x in res[3]] == [path("main"), path("mid")]
     assert res[3][0]["range"]["start"]["character"] == column
     symbols = {x["label"] for x in res[4]["items"]}
@@ -200,6 +207,45 @@ def modules(binary, root):
                 assert issue["data"]["leafLine"] == 2
     # The same frames give the same diagnostics, references and completion order.
     assert run(binary, root, b"".join(data)) == messages
+
+
+def nested_bindings(binary, root, uri):
+    lines = [
+        "program",
+        "enum Pair { Left(i64), Right(i64) }",
+        "fn sum(x: i64, p: Pair) -> i64 {",
+        "  let inc: Fn(i64) -> i64 = |x: i64| -> i64 { x + 1i64 }",
+        "  let y: i64 = match p {",
+        "    Pair::Left(x) => x,",
+        "    Pair::Right(x) => inc(x),",
+        "  }",
+        "  return x + y",
+        "}",
+    ]
+    doc = dict(uri=uri, version=1)
+    data = [
+        rpc("initialize", 0, capabilities={}),
+        rpc("textDocument/didOpen", textDocument=dict(doc, text="\r\n".join(lines))),
+    ]
+    for line in [3, 5, 6, 8]:
+        data.append(rpc("textDocument/definition", line, textDocument=doc,
+                        position=dict(line=line, character=lines[line].rindex("x"))))
+    for version, bad in enumerate(["program\nfn broken -> i64 { return 1 }",
+                                    'program\nfn f() -> str { return "oops',
+                                    "spell\nart f() -> i64 { return 'oops",
+                                    "unknown\nfn f() -> i64 { return 1 }"], 2):
+        data.append(rpc("textDocument/didChange", textDocument=dict(doc, version=version),
+                        contentChanges=[dict(text=bad)]))
+        data.append(rpc("textDocument/formatting", 10 + version, textDocument=dict(uri=uri)))
+    data.extend([rpc("shutdown", 20), rpc("exit")])
+    messages = run(binary, root, b"".join(data))
+    replies = {m["id"]: m["result"] for m in messages if "id" in m}
+    for line, declaration in [(3, 3), (5, 5), (6, 6), (8, 2)]:
+        assert replies[line]["range"]["start"] == dict(line=declaration, character=lines[declaration].index("x"))
+    issues = [m["params"]["diagnostics"] for m in messages if "method" in m]
+    assert not issues[0]
+    assert [batch[0]["code"] for batch in issues[1:]] == ["Syntax", "StringEnd", "Syntax", "Syntax"]
+    assert all(replies[version + 10] == [] for version in range(2, 6))
 
 
 def main(binary):
@@ -259,6 +305,7 @@ def main(binary):
         assert not run(binary, directory, b"Content-Length: 99\r\n\r\n{}", 1)
         effects_and_rename(binary, directory, uri)
         modules(binary, directory)
+        nested_bindings(binary, directory, uri)
         assert not list(directory.iterdir())
     print("PASS native LSP stdio, CRLF/UTF-16, versions, format, local rename, imports and effects")
 

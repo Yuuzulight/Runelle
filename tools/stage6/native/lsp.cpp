@@ -3,6 +3,7 @@
 #include "lsp-catalog.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -57,6 +58,7 @@ struct Document {
     map<string,set<string>> variants, operations;
     map<int,int> bodies; // function name token -> opening brace
     vector<pair<int,J>> fixes;
+    map<int,string> effectSummary;
     J diagnostics=J::array();
     int n=0;
     bool valid=true;
@@ -68,7 +70,7 @@ struct Document {
     const string &w(int i) const { return at(i).word; }
     int after(int i) const { return at(i).peer>i?at(i).peer+1:i+1; }
     void diag(const Token &t,string codeName,string message) {
-        if (codeName=="Syntax") valid=false;
+        if (codeName=="Syntax"||codeName=="StringEnd") valid=false;
         if (diagnostics.arr.size()<100)
             diagnostics.arr.push_back(J{{"code",codeName},{"source","runelle"},{"severity",1},
                                         {"range",t.range()},{"message",message.substr(0,256)}});
@@ -137,7 +139,10 @@ struct Document {
             } else advance();
             tokens.push_back({source.substr(start,i-start),kind,pos,end,-1,stack.empty()?-1:stack.back()});
             auto &tok=tokens.back();
-            if (bad) diag(tok,"Syntax","Unterminated string");
+            if (bad) {
+                if(c==39)diag(tok,"Syntax","Unterminated character literal");
+                else diag(tok,"StringEnd","Unterminated string literal");
+            }
             if (kind==8) continue;
             code.push_back(int(tokens.size()-1));
             int j=n++;
@@ -185,8 +190,17 @@ struct Document {
             auto recv=lookup(w(i-2),i);
             return recv?recv->type:"?";
         }
-        auto it=receivers.find(at(i).parent);
-        return it!=receivers.end()&&w(i+1)==":"?it->second:"";
+        int parent=at(i).parent;
+        if(w(i+1)!=":")return "";
+        auto it=receivers.find(parent);
+        if(it!=receivers.end())return it->second;
+        if(w(parent)=="{"&&at(parent-1).kind==5&&(i==parent+1||w(i-1)==",")) {
+            auto type=lookup(w(parent-1),0);
+            if(type&&type->kind==3)return w(parent-1);
+            auto ext=imported.find({"",w(parent-1)});
+            if(ext!=imported.end()&&ext->second.symbol&&ext->second.symbol->kind==3)return w(parent-1);
+        }
+        return "";
     }
     const Symbol *resolve(int i) const {
         if (i<0||i>=n||at(i).kind!=5) return nullptr;
@@ -194,7 +208,35 @@ struct Document {
         if(it!=declaration.end()) return &symbols[it->second];
         return lookup(w(i),i,ownerAt(i));
     }
+    // Keep nested bindings inside their arm or closure. An identically
+    // spelled parameter in the enclosing function remains visible afterwards.
+    void indexBindings(int i) {
+        if(w(i)=="|"&&one(w(i-1),{"=","return","(","[","{",",",":",";","->","=>"})) {
+            int close=findWord(i+1,"|",i+128);
+            if(close<0||!one(w(close+1),{"->","{"}))return;
+            int body=findWord(close+1,"{",close+40);
+            if(body<0||at(body).peer<0)return;
+            for(int j=i+1;j<close;j=after(j)) {
+                if((j==i+1||w(j-1)==",")&&at(j).kind==5)
+                    add(j,4,w(j+1)==":"?w(j+2):"","",i,at(body).peer,"closure");
+            }
+        }
+        if(w(i)!="=>"||w(i-1)!=")")return;
+        int open=at(i-1).peer, block=at(i).parent;
+        if(open<1||block<0||w(block)!="{"||at(block).peer<0)return;
+        int end=i+1;
+        while(end<at(block).peer&&w(end)!=",")end=after(end);
+        for(int j=open+1;j<i-1;j=after(j)) {
+            if((j==open+1||w(j-1)==",")&&at(j).kind==5&&w(j)!="_")
+                add(j,5,"","",open,end,"match binding");
+        }
+    }
     void index() {
+        if(at(0).kind==5&&!one(w(0),{"program","spell","system","module","domain","import","access",
+            "export","pub","grant","manifest","extern","fn","art","struct","form","enum","element",
+            "aspect","service","foundation","trait","impl","const","rune","kernel","incantation",
+            "collection","weave","return"}))
+            diag(at(0),"Syntax","Unexpected top-level token "+w(0));
         // Map nominal owners before indexing nested method declarations.
         for(int i=0;i<n;i++) {
             auto &k=w(i);
@@ -218,9 +260,23 @@ struct Document {
         for(int i=0;i<n;i++) {
             auto &k=w(i);
             int stop=at(at(i).parent).peer;
+            indexBindings(i);
             if(one(k,{"fn","art"})&&at(i+1).kind==5) {
-                int args=findWord(i+2,"(",i+50);
-                if(args<0||at(args).peer<0) continue;
+                int args=i+2;
+                if(w(args)=="<") {
+                    int depth=0;
+                    do {
+                        if(w(args)=="<") ++depth;
+                        if(w(args)==">") --depth;
+                        if(w(args)==">>") depth-=2;
+                        ++args;
+                    } while(depth>0&&args<n&&args<i+128);
+                }
+                if(w(args)!="(") {
+                    diag(at(i+1),"Syntax","Expected parameter list after "+w(i+1));
+                    continue;
+                }
+                if(at(args).peer<0) continue;
                 int close=at(args).peer;
                 auto r=receivers.find(at(i).parent);
                 string owner=r==receivers.end()?"":r->second;
@@ -239,7 +295,8 @@ struct Document {
                 int j=i+1+(w(i+1)=="mut");
                 add(j,5,w(j+1)==":"?w(j+2):"","",at(i).parent<0?0:j,stop);
             }
-            if(one(k,{"tether","anchor"})) {
+            if(one(k,{"tether","anchor"})&&at(i).parent>=0&&!one(w(i+1),{":","("})&&
+               (at(i-1).end.line!=at(i).pos.line||!one(w(i-1),{".","::"}))) {
                 int body=findWord(i+1,"{",i+80);
                 int as=findWord(i+1,"as",body);
                 if(as<0||w(as+2)!=","||at(as+1).kind!=5||at(as+3).kind!=5)
@@ -308,6 +365,7 @@ struct Document {
         modules=available;
         diagnostics.arr.resize(localIssues);
         fixes.clear();
+        effectSummary.clear();
         set<string> hidden;
         bool incomplete=false;
         for(auto [m,selected]:imports) {
@@ -441,6 +499,10 @@ struct Document {
             auto it=graph.find({this,fn});
             if(it==graph.end())continue;
             const auto &info=it->second;
+            for(const auto &entry:info.origin) {
+                auto &name=entry.first;
+                effectSummary[fn]+=(name[0]=='!'?"\n- Fault: ":"\n- Capability: ")+name.substr(name[0]=='!');
+            }
             // Collect contiguous annotation lines before the declaration.
             int start=fn-1;
             if(one(w(start-1),{"pub","manifest","export","grant","kernel","incantation"})) --start;
@@ -589,12 +651,39 @@ struct Document {
             list.arr.push_back(J{{"label",key},{"kind",kind}});
         return J{{"isIncomplete",false},{"items",move(list)}};
     }
+    string signature(const Symbol &s) const {
+        int first=s.token-1;
+        if(one(w(first-1),{"pub","manifest","export","grant","extern"}))--first;
+        int args=findWord(s.token+1,"(",s.token+128);
+        if(args<0||at(args).peer<0)return "";
+        int stop=at(args).peer+1;
+        if(w(stop)=="->") {
+            stop+=2;
+            if(w(stop)=="("&&at(stop).peer>stop) {
+                stop=after(stop);
+                if(w(stop)=="->")stop+=2;
+            }
+        }
+        string result;
+        for(int j=first;j<min(stop,n);++j) {
+            if(result.size()>512||at(j).kind==7||w(j).find('`')!=string::npos)return "";
+            if(j!=first&&!one(w(j),{"(",")",":",",","<",">","::"})&&!one(w(j-1),{"(","<","::"}))result+=' ';
+            if(j==s.token&&!s.owner.empty())result+=s.owner+"::";
+            result+=w(j);
+        }
+        return "```runelle\n"+result+"\n```";
+    }
     J hover(int i) const {
         auto &doc=docs[w(i)].arr;
         auto ref=target(i);
         auto s=ref.symbol;
         string md;
         if(!doc.empty()) md=doc[1].str;
+        else if(s&&s->kind==1) {
+            md=ref.doc->signature(*s);
+            auto effects=ref.doc->effectSummary.find(s->token);
+            if(effects!=ref.doc->effectSummary.end())md+="\n\n**Effects**"+effects->second;
+        }
         else if(s) md=s->detail+" "+(s->owner.empty()?"":s->owner+"::")+w(i)+(s->type.empty()?"":" : "+s->type);
         if(s&&ref.doc!=this) {
             md="Module `"+ref.doc->module+"`\n\n"+md;

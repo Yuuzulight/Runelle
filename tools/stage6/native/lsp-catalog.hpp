@@ -29,6 +29,7 @@ static const J docs = J::parse(R"catalog({
 "export":[0,"Marks a `fn`/`art`, `struct`/`form`, `enum`/`element`, or `service`/`foundation` as publicly exported (`STB_GLOBAL` + `.rmi` entry). Aliases include `pub` (standard) and `grant` / `manifest` (spell) in Stage-6. manifest"],
 "pub":[0,"Marks a Stage-6 declaration as publicly exported (`pub fn`, `pub struct`, `pub enum`, `pub service`). Standard visibility alias for `export`; spell equivalents are `grant` and `manifest`. manifest"],
 "manifest":[0,"Marks a Stage-6 Spell declaration as publicly exported (`manifest art`, `manifest form`, `manifest element`, `manifest foundation`). Spell dialect counterpart of `export` / `pub` (alongside `grant`). export"],
+)catalog" R"catalog(
 "trait":[0,"Declares a static-dispatch trait interface (`trait Name { fn|art method(self, ...) -> R }`). Constrains generic type parameters `<T: Trait>` and is implemented with `impl Trait for Type { ... }` or spell `grant Trait for Type { ... }` with zero vtables."],
 "impl":[0,"Implements inherent methods (`impl Type { ... }`) or a trait (`impl Trait for Type { ... }` / `impl Trait for Type = fn;`). Standard dialect counterpart of spell keyword `grant`. Compiles to static zero-vtable dispatch in Stage-6. grant"],
 "grant":[0,"Implements a trait in spell syntax (`grant Trait for Type { ... }` / `grant Trait for Type = art;`) or exports a spell declaration (`grant art`). Spell dialect counterpart of standard `impl` (for `grant Trait for Type`) and `export` (for `grant art`/`form`/`element`/`foundation`). impl"],
@@ -68,6 +69,7 @@ static const J docs = J::parse(R"catalog({
 "extern":[0,"Declares an external C runtime function (`extern fn r6_alloc(bytes: u64) -> Handle` or `extern fn r4_alloc(bytes: Int) -> Int`). Tracked automatically by `tools/verify/effect-check.js` for capability and fault verification."],
 "aspect":[0,"Declares a tagged sum type in Stage-4 spell-like syntax (`aspect Name { Variant, ... }`). Spell dialect counterpart of `enum` (use `element` in Stage-6 and Stage-3). enum"],
 "kernel":[0,"Declares a checked GPU kernel compiled directly to PTX 8.0+ (`kernel fn name(...) -> i32 { ... }`). Standard dialect counterpart of spell keyword `incantation`. Compiled by `runellec-ptx`. incantation"],
+)catalog" R"catalog(
 "incantation":[0,"Declares a checked GPU kernel in spell-like syntax (`incantation art name(...) -> i32 { ... }`). Spell dialect counterpart of standard keyword `kernel`. Compiled by `runellec-ptx`. kernel"],
 "//@needs":[0,"Declares allowed runtime capabilities on a function (`//@needs fs, net, clock, heap, io, media, proc, env, thread`). Verified statically and transitively by `tools/verify/effect-check.js` and live LSP diagnostics. //@invokes"],
 "//@invokes":[0,"Spell alias for `//@needs` declaring allowed runtime capabilities on a function. Verified statically and transitively by `tools/verify/effect-check.js`. //@needs"],
@@ -116,6 +118,7 @@ static const J docs = J::parse(R"catalog({
 "v2f64_sqrt":[1,"`fn v2f64_sqrt(v: v2f64) -> v2f64`\n\nComputes lane-wise IEEE-754 square root across both `f64` lanes of `v`.\n\nLowers to `sqrtpd` (x86-64 SSE2) / `fsqrt.2d` (ARM64 NEON).",[],[]],
 "v2f64_hsum":[1,"`fn v2f64_hsum(v: v2f64) -> f64`\n\nComputes horizontal sum `v[0] + v[1]` of a `v2f64` SIMD vector.\n\nLowers to `IR_VHSUM` (`unpckhpd` + `addsd` on x86-64 SSE2, `faddp` on ARM64 NEON).",[],[]],
 "v4f32_splat":[1,"`fn v4f32_splat(v: f32) -> v4f32`\n\nBroadcasts scalar `f32` `v` into all four lanes of a 128-bit `v4f32` SIMD vector.\n\nLowers to `IR_VSPLAT` (`shufps`/`pshufd` on x86-64 SSE, `dup.4s` on ARM64 NEON).",[],[]],
+)catalog" R"catalog(
 "v4f32_make":[1,"`fn v4f32_make(a: f32, b: f32, c: f32, d: f32) -> v4f32`\n\nConstructs a 128-bit `v4f32` vector `[a, b, c, d]` from four `f32` lanes.\n\nLowers to `IR_VPACK2_F32` + `IR_VMOVLH` (`unpcklps` + `movlhps` on x86-64 SSE, NEON `ins.s` on ARM64).",[],[]],
 "v4f32_sqrt":[1,"`fn v4f32_sqrt(v: v4f32) -> v4f32`\n\nComputes lane-wise IEEE-754 square root across all four `f32` lanes of `v`.\n\nLowers to `sqrtps` (x86-64 SSE) / `fsqrt.4s` (ARM64 NEON).",[],[]],
 "v4f32_hsum":[1,"`fn v4f32_hsum(v: v4f32) -> f32`\n\nComputes horizontal sum `v[0] + v[1] + v[2] + v[3]` of a `v4f32` SIMD vector.\n\nLowers to `IR_VHSUM` on x86-64 SSE / ARM64 NEON `faddp`.",[],[]],
@@ -150,6 +153,7 @@ static const J docs = J::parse(R"catalog({
 "r6_region_alloc_u64":[1,"`extern fn r6_region_alloc_u64(bytes: u64) -> u64`\n\nBump-allocates `bytes` inside the scratch region and returns the address as `u64`.\n\nUsed by `opt_escape_to_region()` to eliminate vheap allocations for non-escaping buffers.\n\n`heap`",["heap"],["bounds"]],
 "r6_region_exit":[1,"`extern fn r6_region_exit(mark: u64) -> i64`\n\nRewinds the thread-local scratch region back to `mark`.\n\nTraps with `exit 2` on an invalid region mark.\n\n`heap`",["heap"],["bounds"]],
 "r6_vheap_live_bytes":[1,"`extern fn r6_vheap_live_bytes() -> u64`\n\nReturns total currently live bytes allocated across the Stage-6 virtual heap.\n\nUseful for deterministic leak assertions (`r6_vheap_live_bytes() == 0u64`).\n\n`heap`",["heap"],[]],
+)catalog" R"catalog(
 "r6_vheap_live_handles":[1,"`extern fn r6_vheap_live_handles() -> u64`\n\nReturns total currently live generational handles across the Stage-6 virtual heap.\n\nUseful for deterministic leak checks (`r6_vheap_live_handles() == 0u64`).\n\n`heap`",["heap"],[]],
 "r6_vheap_alloc_count":[1,"`extern fn r6_vheap_alloc_count() -> u64`\n\nReturns cumulative count of `r6_alloc` calls since process startup.\n\nUsed to assert zero-allocation fast paths (e.g., SROA, escape-to-region, lexical services).\n\n`heap`",["heap"],[]],
 "r6_root_set":[1,"`extern fn r6_root_set(h: Handle) -> i64`\n\nSets the dynamic generational state-root handle for `r6_sget`/`r6_sput`.\n\nReplaces Stage-4 fixed `g_cells` global arrays in self-hosted compilers.\n\n`heap`",["heap"],["bounds"]],
@@ -186,6 +190,7 @@ static const J docs = J::parse(R"catalog({
 "r6_thread_spawn":[1,"`extern fn r6_thread_spawn(fn_ptr: u64, arg: i64) -> Handle`\n\nSpawns a native OS thread executing `fn_ptr(arg)` and returns a join `Handle`.\n\nEach thread receives isolated thread-local regions and lexical service stacks.\n\n`thread`",["thread"],["io"]],
 "r6_thread_join":[1,"`extern fn r6_thread_join(th: Handle) -> i64`\n\nWaits for thread `th` to finish and returns its `i64` exit value.\n\nConsumes and frees the thread handle.\n\n`thread`",["thread"],["bounds"]],
 "r6_thread_id":[1,"`extern fn r6_thread_id() -> u64`\n\nReturns a unique non-zero identifier for the current OS thread.\n\nStage-6d concurrency primitive.\n\n`thread`",["thread"],[]],
+)catalog" R"catalog(
 "r6_cpu_count":[1,"`extern fn r6_cpu_count() -> i64`\n\nReturns the number of logical CPU cores available to the process.\n\nStage-6d concurrency primitive.\n\n`thread`",["thread"],[]],
 "r6_yield":[1,"`extern fn r6_yield() -> i64`\n\nHints the OS scheduler to yield the current thread time slice.\n\nStage-6d concurrency primitive.\n\n`thread`",["thread"],[]],
 "r6_atomic_new":[1,"`extern fn r6_atomic_new(init: i64) -> Handle`\n\nAllocates a 64-bit atomic integer initialized to `init`.\n\nSafe for concurrent access across OS threads.\n\n`thread`",["thread"],["bounds"]],
