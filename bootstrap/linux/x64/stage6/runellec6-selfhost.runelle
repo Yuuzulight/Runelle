@@ -4860,7 +4860,7 @@ fn opt_dce() -> i64 {
                       op == IR_RET2 || op == IR_TRAP2 || op == IR_TRAP3 || op == IR_LOOP_BEGIN ||
                       op == IR_LOOP_END || op == IR_WRITE_BYTE || op == IR_DIV || op == IR_MOD ||
                       op == IR_SVC_PUSH || op == IR_SVC_POP || op == IR_SVC_CALL ||
-                      op == IR_CALL_IND || op == IR_MEM_BOUNDS || op == IR_MEM_VAL || op == IR_MEM_STORE ||
+                      op == IR_CALL_IND || op == IR_MEM_BOUNDS || op == IR_MEM_VAL || op == IR_MEM_STORE || (op == IR_MEM_LOAD && get(G_TARGET) == 4) || (op == IR_MEM_LOAD && get(G_TARGET) == 4) ||
                       ((op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_NEG) && (ty == TY_I32 || ty == TY_I64) && get(base + 5) == 0))
       let mut keep = side_eff
       if dst >= 0 && get(VR_KEEP_BASE + dst) != 0 { keep = 1 }
@@ -4888,7 +4888,7 @@ fn opt_dce() -> i64 {
                     op == IR_RET2 || op == IR_TRAP2 || op == IR_TRAP3 || op == IR_LOOP_BEGIN ||
                     op == IR_LOOP_END || op == IR_WRITE_BYTE || op == IR_DIV || op == IR_MOD ||
                     op == IR_SVC_PUSH || op == IR_SVC_POP || op == IR_SVC_CALL ||
-                    op == IR_CALL_IND || op == IR_MEM_BOUNDS || op == IR_MEM_VAL || op == IR_MEM_STORE ||
+                    op == IR_CALL_IND || op == IR_MEM_BOUNDS || op == IR_MEM_VAL || op == IR_MEM_STORE || (op == IR_MEM_LOAD && get(G_TARGET) == 4) || (op == IR_MEM_LOAD && get(G_TARGET) == 4) ||
                     ((op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_NEG) && (ty == TY_I32 || ty == TY_I64) && get(base + 5) == 0))
     if side_eff == 0 && dst >= 0 && get(VR_KEEP_BASE + dst) == 0 {
       put(base, IR_NOP)
@@ -7552,13 +7552,17 @@ fn compile_fn_body(fid: i64) -> i64 {
   opt_copy_prop_and_fold()
   opt_local_cse()
   opt_escape_to_region()
-  opt_refinement()
+  // Wasm combines explicit element counts with implicit linear-memory traps.
+  if get(G_TARGET) != 4 { opt_refinement() }
   opt_dce()
+  // Consume direct targets before native-only loop and allocation passes.
+  if get(G_TARGET) >= 4 {
+    opt_coalesce_dst()
+    if get(G_TARGET) == 4 { return wasm_fn(fid) }
+    if get(G_TARGET) == 5 { return ptx_fn(fid) }
+    return spirv_fn(fid)
+  }
   opt_coalesce_dst()
-  // Consume this function before the streaming arena is reset.
-  if get(G_TARGET) == 4 { return wasm_fn(fid) }
-  if get(G_TARGET) == 5 { return ptx_fn(fid) }
-  if get(G_TARGET) == 6 { return spirv_fn(fid) }
   if get(G_TARGET) == 2 || get(G_TARGET) == 3 {
     run_regalloc_arm64()
     emit_fn_code_arm64(fid)
@@ -9112,29 +9116,19 @@ fn build_elf64_static_exe() -> i64 {
 // 14. CLI Argument Helper & Main Entrypoint
 // ============================================================================
 
-fn hstr_eq_2(h: Handle, a: i64, b: i64) -> i64 {
-  return i64(r6_len(h)) == 2 && r6_get8(h, 0) == a && r6_get8(h, 1) == b
-}
-fn hstr_eq_5(h: Handle, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
-  return i64(r6_len(h)) == 5 && r6_get8(h, 0) == a && r6_get8(h, 1) == b && r6_get8(h, 2) == c && r6_get8(h, 3) == d && r6_get8(h, 4) == e
-}
-fn hstr_eq_7(h: Handle, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64 {
-  return i64(r6_len(h)) == 7 && r6_get8(h, 0) == a && r6_get8(h, 1) == b && r6_get8(h, 2) == c && r6_get8(h, 3) == d && r6_get8(h, 4) == e && r6_get8(h, 5) == f && r6_get8(h, 6) == g
-}
-fn hstr_eq_8(h: Handle, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h1: i64) -> i64 {
-  return i64(r6_len(h)) == 8 && r6_get8(h, 0) == a && r6_get8(h, 1) == b && r6_get8(h, 2) == c && r6_get8(h, 3) == d && r6_get8(h, 4) == e && r6_get8(h, 5) == f && r6_get8(h, 6) == g && r6_get8(h, 7) == h1
-}
-fn hstr_eq_9(h: Handle, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h1: i64, i1: i64) -> i64 {
-  return i64(r6_len(h)) == 9 && r6_get8(h, 0) == a && r6_get8(h, 1) == b && r6_get8(h, 2) == c && r6_get8(h, 3) == d && r6_get8(h, 4) == e && r6_get8(h, 5) == f && r6_get8(h, 6) == g && r6_get8(h, 7) == h1 && r6_get8(h, 8) == i1
-}
-fn hstr_eq_10(h: Handle, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h1: i64, i1: i64, j: i64) -> i64 {
-  return i64(r6_len(h)) == 10 && r6_get8(h, 0) == a && r6_get8(h, 1) == b && r6_get8(h, 2) == c && r6_get8(h, 3) == d && r6_get8(h, 4) == e && r6_get8(h, 5) == f && r6_get8(h, 6) == g && r6_get8(h, 7) == h1 && r6_get8(h, 8) == i1 && r6_get8(h, 9) == j
-}
-fn hstr_eq_11(h: Handle, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h1: i64, i1: i64, j: i64, k: i64) -> i64 {
-  return i64(r6_len(h)) == 11 && r6_get8(h, 0) == a && r6_get8(h, 1) == b && r6_get8(h, 2) == c && r6_get8(h, 3) == d && r6_get8(h, 4) == e && r6_get8(h, 5) == f && r6_get8(h, 6) == g && r6_get8(h, 7) == h1 && r6_get8(h, 8) == i1 && r6_get8(h, 9) == j && r6_get8(h, 10) == k
-}
-fn hstr_eq_12(h: Handle, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h1: i64, i1: i64, j: i64, k: i64, l: i64) -> i64 {
-  return i64(r6_len(h)) == 12 && r6_get8(h, 0) == a && r6_get8(h, 1) == b && r6_get8(h, 2) == c && r6_get8(h, 3) == d && r6_get8(h, 4) == e && r6_get8(h, 5) == f && r6_get8(h, 6) == g && r6_get8(h, 7) == h1 && r6_get8(h, 8) == i1 && r6_get8(h, 9) == j && r6_get8(h, 10) == k && r6_get8(h, 11) == l
+// Exact length plus two little-endian ASCII words. The seed compiler
+// has no string literals. No hashes or prefix matching in option dispatch.
+fn cli_match(h: Handle, n: i64, lo: i64, hi: i64) -> i64 {
+  if i64(r6_len(h)) != n { return 0 }
+  let mut i = 0
+  let mut word = lo
+  while i < n {
+    if i == 8 { word = hi }
+    if r6_get8(h, i) != (word & 255) { return 0 }
+    word = shr64(word, 8)
+    i = i + 1
+  }
+  return 1
 }
 
 fn parse_const_decl() -> i64 {
@@ -9353,33 +9347,33 @@ fn main() -> i64 {
   let mut ai = 1
   while ai < argc {
     let ah = r6_argv(ai)
-    if hstr_eq_2(ah, 45, 111) != 0 { // -o
+    if cli_match(ah, 2, 0x6f2d, 0x0) != 0 { // -o
       ai = ai + 1 chk(ai < argc)
       puth(G_OUT_PATH_H, r6_argv(ai))
-    } else if hstr_eq_5(ah, 45, 45, 108, 105, 98) != 0 { // --lib
+    } else if cli_match(ah, 5, 0x62696c2d2d, 0x0) != 0 { // --lib
       put(G_LIB_MODE, 1)
-    } else if hstr_eq_8(ah, 45, 45, 116, 97, 114, 103, 101, 116) != 0 { // --target
+    } else if cli_match(ah, 8, 0x7465677261742d2d, 0x0) != 0 { // --target
       ai = ai + 1 chk(ai < argc)
       let th = r6_argv(ai)
-      if hstr_eq_7(th, 120, 54, 52, 45, 101, 108, 102) != 0 { put(G_TARGET, 0) }
-      else if hstr_eq_10(th, 119, 105, 110, 54, 52, 45, 99, 111, 102, 102) != 0 { put(G_TARGET, 1) }
-      else if hstr_eq_9(th, 97, 114, 109, 54, 52, 45, 101, 108, 102) != 0 { put(G_TARGET, 2) }
-      else if hstr_eq_11(th, 97, 114, 109, 54, 52, 45, 109, 97, 99, 104, 111) != 0 { put(G_TARGET, 3) }
+      if cli_match(th, 7, 0x666c652d343678, 0x0) != 0 { put(G_TARGET, 0) } // x64-elf
+      else if cli_match(th, 10, 0x6f632d34366e6977, 0x6666) != 0 { put(G_TARGET, 1) } // win64-coff
+      else if cli_match(th, 9, 0x6c652d34366d7261, 0x66) != 0 { put(G_TARGET, 2) } // arm64-elf
+      else if cli_match(th, 11, 0x616d2d34366d7261, 0x6f6863) != 0 { put(G_TARGET, 3) } // arm64-macho
       // Direct SSA backends: wasm32, ptx, spirv
-      else if i64(r6_len(th)) == 6 && r6_get8(th, 0) == 119 && r6_get8(th, 1) == 97 && r6_get8(th, 2) == 115 && r6_get8(th, 3) == 109 && r6_get8(th, 4) == 51 && r6_get8(th, 5) == 50 { put(G_TARGET, 4) }
-      else if i64(r6_len(th)) == 3 && r6_get8(th, 0) == 112 && r6_get8(th, 1) == 116 && r6_get8(th, 2) == 120 { put(G_TARGET, 5) }
-      else if hstr_eq_5(th, 115, 112, 105, 114, 118) != 0 { put(G_TARGET, 6) }
+      else if cli_match(th, 6, 0x32336d736177, 0x0) != 0 { put(G_TARGET, 4) } // wasm32
+      else if cli_match(th, 3, 0x787470, 0x0) != 0 { put(G_TARGET, 5) } // ptx
+      else if cli_match(th, 5, 0x7672697073, 0x0) != 0 { put(G_TARGET, 6) } // spirv
       else { die() }
-    } else if hstr_eq_10(ah, 45, 45, 101, 109, 105, 116, 45, 114, 109, 105) != 0 { // --emit-rmi
+    } else if cli_match(ah, 10, 0x722d74696d652d2d, 0x696d) != 0 { // --emit-rmi
       ai = ai + 1 chk(ai < argc)
       puth(G_RMI_PATH_H, r6_argv(ai))
-    } else if hstr_eq_12(ah, 45, 45, 105, 109, 112, 111, 114, 116, 45, 114, 109, 105) != 0 { // --import-rmi
+    } else if cli_match(ah, 12, 0x74726f706d692d2d, 0x696d722d) != 0 { // --import-rmi
       ai = ai + 1 chk(ai < argc)
       let ic = get(G_IMP_RMI_CNT)
       chk(ic < 64)
       puth(IMP_RMI_BASE + ic, r6_argv(ai))
       put(G_IMP_RMI_CNT, ic + 1)
-    } else if hstr_eq_10(ah, 45, 45, 101, 109, 105, 116, 45, 101, 120, 101) != 0 { // --emit-exe
+    } else if cli_match(ah, 10, 0x652d74696d652d2d, 0x6578) != 0 { // --emit-exe
       ai = ai + 1 chk(ai < argc)
       put(G_EXE_MODE, 1)
       puth(G_EXE_PATH_H, r6_argv(ai))
@@ -9790,6 +9784,10 @@ fn wasm_patch(h: i64, at: i64, end: i64) -> i64 {
   return buf_put_at(h, at + 4, n)
 }
 
+// Only functions using ptr_* need a module-owned fixed one-page memory.
+// Check full-width p and i before narrowing. With both <= 65535, p + i*8
+// fits i32. Wasm also checks the full access width at that effective offset.
+const G_WASM_MEMORY: i64 = 155
 fn wasm_fn(fid: i64) -> i64 {
   let fb = FN_BASE + fid * 16
   chk(get(fb + 2) == 0 && get(fb + 7) == get(F_PARAM_CNT))
@@ -9819,6 +9817,7 @@ fn wasm_fn(fid: i64) -> i64 {
   eb2(3, 64)
   i = 0
   let mut args = 0
+  let mut valvr = -1
   while i < n {
     let op = ir_op(i)
     let t = ir_ty(i)
@@ -9847,6 +9846,27 @@ fn wasm_fn(fid: i64) -> i64 {
       if cond { eb(11) }
     } else if op == IR_TRAP2 || op == IR_TRAP3 {
       eb(0)
+    } else if op == IR_MEM_BOUNDS {
+      wasm_get(a) wasm_get(b) eb(90) // i64.ge_u
+      eb4(4, 64, 0, 11)
+    } else if op == IR_MEM_VAL {
+      valvr = a
+    } else if op == IR_MEM_LOAD || op == IR_MEM_STORE {
+      put(G_WASM_MEMORY, 1)
+      wasm_get(a) wasm_get(b) eb2(132, 66) wasm_int(65535) eb(86)
+      eb4(4, 64, 0, 11)
+      wasm_get(a) eb(167)
+      wasm_get(b) eb(167)
+      if ir_aux(i) != 0 { eb3(65, 3, 116) }
+      eb(106)
+      let code = if ir_aux(i) == 0 { 49 } else if t == TY_F64 { 43 } else { 41 }
+      if op == IR_MEM_STORE {
+        wasm_get(valvr)
+        eb3(if code == 49 { 60 } else { code + 14 }, 0, 0)
+      } else {
+        eb3(code, 0, 0)
+        wasm_local(33, d)
+      }
     } else if op == IR_RET {
       if t != TY_VOID { wasm_get(a) }
       eb(15)
@@ -9898,10 +9918,17 @@ fn wasm_finish() -> i64 {
   out_32(0x6d736100) out_32(1)
   let mut section = 1
   while section <= 10 {
+    if section == 7 && get(G_WASM_MEMORY) != 0 {
+      out_32(0x01010405) out_16(257) // memory 1..1 pages
+      exports = exports + 1
+    }
     out_b(section)
     let at = get(G_OUT_LEN)
     out_32(0) out_b(0)
     wasm_out(if section == 7 { exports } else { count })
+    if section == 7 && get(G_WASM_MEMORY) != 0 {
+      out_32(0x6d656d06) out_32(0x0279726f) out_b(0) // memory
+    }
     let mut idx = 0
     i = 0
     while i < nf && section != 10 {
@@ -9922,6 +9949,7 @@ fn wasm_finish() -> i64 {
           wasm_out(idx)
         } else if wasm_export(i) != 0 {
           let sb = SYM_BASE + get(fb) * 4
+          if get(G_WASM_MEMORY) != 0 { chk(sym_eq_6(get(fb), 109, 101, 109, 111, 114, 121) == 0) }
           let ln = get(sb + 1)
           wasm_out(ln)
           let mut k = 0
@@ -9941,7 +9969,6 @@ fn wasm_finish() -> i64 {
   }
   return 0
 }
-
 
 // PTX 8.7, one independent invocation per row. Only compiler-owned text,
 // decimal indices and hex bit patterns reach the assembler.
@@ -9989,6 +10016,47 @@ fn ptx_src(v: i64) -> i64 {
   return ptx_reg(v)
 }
 
+// The profile follows native Stage-6 scalar floating semantics, including
+// signed zero, gradual underflow and nontrapping division by zero. Narrow
+// only the bit container. Explicit .rn keeps adjacent products unfused.
+fn ptx_float(op: i64, ty: i64, b: i64) -> i64 {
+  let small = ty == TY_F32
+  let binary = op <= IR_FDIV
+  if small {
+    // cvt.u32.u64 %c, %a;\n
+    ptx_ascii(0x2e3233752e747663) ptx_ascii(0x202c632520343675) ptx_ascii(0x0a3b6125)
+  }
+  if binary {
+    // mov.b64 %b,
+    ptx_ascii(0x203436622e766f6d) ptx_ascii(0x202c6225) ptx_src(b) ptx_ascii(0x0a3b)
+    if small {
+      // cvt.u32.u64 %d, %b;\n
+      ptx_ascii(0x2e3233752e747663) ptx_ascii(0x202c642520343675) ptx_ascii(0x0a3b6225)
+    }
+  }
+  // add, sub, mul, div, neg or sqrt
+  if op == IR_FADD { ptx_ascii(0x646461) }
+  else if op == IR_FSUB { ptx_ascii(0x627573) }
+  else if op == IR_FMUL { ptx_ascii(0x6c756d) }
+  else if op == IR_FDIV { ptx_ascii(0x766964) }
+  else if op == IR_FNEG { ptx_ascii(0x67656e) }
+  else { ptx_ascii(0x74727173) }
+  if op != IR_FNEG { ptx_ascii(0x6e722e) } // .rn
+  if small {
+    // .f32 %c, %c
+    ptx_ascii(0x2c6325203233662e) ptx_ascii(0x632520)
+    if binary { ptx_ascii(0x6425202c) } // , %d
+    // ;\ncvt.u64.u32 %r, %c;\n
+    ptx_ascii(0x36752e7476630a3b) ptx_ascii(0x7225203233752e34) ptx_ascii(0x0a3b6325202c)
+  } else {
+    // .f64 %r, %a
+    ptx_ascii(0x2c7225203436662e) ptx_ascii(0x612520)
+    if binary { ptx_ascii(0x6225202c) } // , %b
+    ptx_ascii(0x0a3b)
+  }
+  return 0
+}
+
 // Stage both inputs before mutating a coalesced destination. Recheck
 // overflow even when range analysis marked a guard redundant.
 fn ptx_alu(op: i64, ty: i64, a: i64, b: i64) -> i64 {
@@ -9999,6 +10067,7 @@ fn ptx_alu(op: i64, ty: i64, a: i64, b: i64) -> i64 {
     ptx_ascii(0x203436622e766f6d) ptx_ascii(0x0a3b6125202c7225)
     return 0
   }
+  if op >= IR_FADD && op <= IR_FSQRT { return ptx_float(op, ty, b) }
   if op == IR_LNOT {
     // setp.eq.s64 %p, %a, 0;\nselp.b64 %r, 1, 0, %p;\n
     ptx_ascii(0x2e71652e70746573) ptx_ascii(0x202c702520343673) ptx_ascii(0x730a3b30202c6125)
@@ -10092,7 +10161,9 @@ fn ptx_alu(op: i64, ty: i64, a: i64, b: i64) -> i64 {
 
 fn ptx_fn(fid: i64) -> i64 {
   let fb = FN_BASE + fid * 16
-  chk(get(G_OUT_LEN) == 0 && get(fb + 3) == 1 && get(fb + 5) == TY_I64)
+  let scalar = get(fb + 5)
+  let fp = scalar == TY_F32 || scalar == TY_F64
+  chk(get(G_OUT_LEN) == 0 && get(fb + 3) == 1 && (scalar == TY_I64 || fp))
   let argc = get(F_PARAM_CNT)
   chk(get(G_STRUCT_CNT) == 0 && get(G_ENUM_CNT) == 0)
   chk(argc >= 1 && argc <= 16 && get(fb + 7) == argc)
@@ -10102,7 +10173,7 @@ fn ptx_fn(fid: i64) -> i64 {
   while i < vc {
     let vt = get(VR_TY_BASE + i)
     // Shift counts are reinterpreted as u64 by parse_shift.
-    chk(vt == TY_I64 || vt == TY_BOOL || vt == TY_U64)
+    chk(vt == scalar || (!fp && (vt == TY_BOOL || vt == TY_U64)))
     i = i + 1
   }
   // .version 8.7\n.target sm_120\n.address_size 64\n.visible .entry runelle_map(.param .u64 inputs, .param .u64 outputs, .param .u32 rows)\n{\n
@@ -10120,6 +10191,10 @@ fn ptx_fn(fid: i64) -> i64 {
   ptx_ascii(0x752e206765722e0a) ptx_ascii(0x636f6c6225203233) ptx_ascii(0x6874646977252c6b)
   ptx_ascii(0x252c656e616c252c) ptx_ascii(0x73252c746e756f63) ptx_ascii(0x722e0a3b74666968)
   ptx_ascii(0x646572702e206765) ptx_ascii(0x0a3b71252c702520)
+  if scalar == TY_F32 {
+    // .reg .b32 %c,%d;\n
+    ptx_ascii(0x33622e206765722e) ptx_ascii(0x3b64252c63252032) ptx_ascii(0x0a)
+  }
   // mov.u32 %block, %ctaid.x;\nmov.u32 %width, %ntid.x;\nmov.u32 %lane, %tid.x;\nld.param.u32 %count, [rows];\n
   ptx_ascii(0x203233752e766f6d) ptx_ascii(0x202c6b636f6c6225) ptx_ascii(0x782e646961746325)
   ptx_ascii(0x33752e766f6d0a3b) ptx_ascii(0x6874646977252032) ptx_ascii(0x2e6469746e25202c)
@@ -10144,7 +10219,7 @@ fn ptx_fn(fid: i64) -> i64 {
   ptx_ascii(0x25203436752e766f) ptx_ascii(0x202c737574617473) ptx_ascii(0x0a3b30)
   i = 0
   while i < argc {
-    chk(get(PAR_TY_BASE + i) == TY_I64)
+    chk(get(PAR_TY_BASE + i) == scalar)
     // ld.global.b64
     ptx_ascii(0x61626f6c672e646c) ptx_ascii(0x203436622e6c) ptx_reg(get(PAR_VR_BASE + i))
     // , [%src+ ... ];\n
@@ -10160,7 +10235,11 @@ fn ptx_fn(fid: i64) -> i64 {
     let d = ir_dst(i)
     i = i + 1
     if op == IR_NOP || op == IR_LOOP_BEGIN || op == IR_LOOP_END { continue }
-    chk(ty == TY_VOID || ty == TY_I64 || ty == TY_BOOL || (ty == TY_U64 && (op == IR_MOV || op == IR_CONST_I)))
+    if fp {
+      chk(ty == scalar && (op == IR_CONST_F || op == IR_MOV || op == IR_RET || (op >= IR_FADD && op <= IR_FSQRT)))
+    } else {
+      chk(ty == TY_VOID || ty == TY_I64 || ty == TY_BOOL || (ty == TY_U64 && (op == IR_MOV || op == IR_CONST_I)))
+    }
     if op == IR_LABEL {
       // :\n
       out_b(76) ptx_num(a) ptx_ascii(0x0a3a)
@@ -10180,16 +10259,16 @@ fn ptx_fn(fid: i64) -> i64 {
     // bra FAULT3;\n
     else if op == IR_TRAP3 { ptx_ascii(0x4c55414620617262) ptx_ascii(0x0a3b3354) }
     else if op == IR_RET {
-      chk(ty == TY_I64)
+      chk(ty == scalar)
       // mov.b64 %r,  ... ;\nbra STORE;\n
       ptx_ascii(0x203436622e766f6d) ptx_ascii(0x202c7225) ptx_src(a) ptx_ascii(0x5453206172620a3b) ptx_ascii(0x0a3b45524f)
-    } else if op == IR_CONST_I {
+    } else if op == IR_CONST_I || op == IR_CONST_F {
       // mov.b64  ... , 0x
       ptx_ascii(0x203436622e766f6d) ptx_reg(d) ptx_ascii(0x7830202c)
       // ;\n
       ptx_word(c_hi(a)) ptx_word(c_lo(a)) ptx_ascii(0x0a3b)
     } else {
-      chk(op == IR_MOV || (op >= IR_ADD && op <= IR_LNOT) || (op >= IR_CMP_EQ && op <= IR_CMP_GE) || (op == IR_IEXT && ir_aux(i - 1) == TY_BOOL))
+      chk(fp || op == IR_MOV || (op >= IR_ADD && op <= IR_LNOT) || (op >= IR_CMP_EQ && op <= IR_CMP_GE) || (op == IR_IEXT && ir_aux(i - 1) == TY_BOOL))
       ptx_alu(op, ty, a, b)
       // mov.b64  ... , %r;\n
       ptx_ascii(0x203436622e766f6d) ptx_reg(d) ptx_ascii(0x0a3b7225202c)
@@ -10202,7 +10281,12 @@ fn ptx_fn(fid: i64) -> i64 {
   ptx_ascii(0x0a3b45524f545320) ptx_ascii(0x0a3a33544c554146) ptx_ascii(0x203436752e766f6d)
   ptx_ascii(0x2c73757461747325) ptx_ascii(0x2e766f6d0a3b3320) ptx_ascii(0x202c722520343675) ptx_ascii(0x0a3b30)
   // STORE:\nst.global.b64 [%dst], %r;\nst.global.b64 [%dst+8], %status;\nDONE:\nret;\n}\n
-  ptx_ascii(0x730a3a45524f5453) ptx_ascii(0x6c61626f6c672e74) ptx_ascii(0x64255b203436622e)
+  ptx_ascii(0x0a3a45524f5453)
+  if scalar == TY_F32 {
+    // and.b64 %r, %r, 0xffffffff;\n
+    ptx_ascii(0x203436622e646e61) ptx_ascii(0x202c7225202c7225) ptx_ascii(0x6666666666667830) ptx_ascii(0x0a3b6666)
+  }
+  out_b(115) ptx_ascii(0x6c61626f6c672e74) ptx_ascii(0x64255b203436622e)
   ptx_ascii(0x3b7225202c5d7473) ptx_ascii(0x626f6c672e74730a) ptx_ascii(0x5b203436622e6c61)
   ptx_ascii(0x2c5d382b74736425) ptx_ascii(0x7375746174732520) ptx_ascii(0x0a3a454e4f440a3b)
   ptx_ascii(0x0a7d0a3b746572) return 0
@@ -10213,7 +10297,7 @@ fn ptx_finish() -> i64 {
   return 0
 }
 
-// Vulkan 1.0, Shader + Int64. One straight-line exported i64 function.
+// Vulkan 1.0, Shader + Int64. One exported i64 function.
 // Set 0 SSBOs: binding 0 = rows of arguments, 1 = pairs (value, status).
 // Only the X dimension is active. Ignore incomplete/out-of-range rows.
 // Id 1=void, 2=bool, 3=u32, 4=i64, 5=vec3u, 6=input pointer,
@@ -10250,9 +10334,17 @@ fn spirv_select(cond: i64, a: i64, b: i64) -> i64 {
   spirv_h(6, 169) out_32(4) out_32(id) out_32(cond) out_32(a) out_32(b)
   return id
 }
+fn spirv_load(ptr: i64) -> i64 {
+  let id = spirv_id()
+  spirv_3(61, 4, id, ptr)
+  return id
+}
+fn spirv_jump(label: i64) -> i64 { spirv_h(2, 249) return out_32(label) }
+fn spirv_label(label: i64) -> i64 { spirv_h(2, 248) return out_32(label) }
 fn spirv_value(v: i64) -> i64 {
   chk(v >= 0 && v < get(F_VR_CNT) && get(VR_TY_BASE + v) == TY_I64)
   let id = get(VR_REG_BASE + v)
+  if id < -1 { return spirv_load(-id) }
   chk(id > 0)
   return id
 }
@@ -10286,8 +10378,13 @@ fn spirv_fn(fid: i64) -> i64 {
   spirv_3(43, 3, 23, 63)
   let mut i = 0
   while i <= 16 { spirv_3(43, 3, 32 + i, i) i = i + 1 }
+  let mut flow = 0
   i = 0
   while i < get(F_IR_CNT) {
+    if ir_op(i) == IR_BR_IF_NOT {
+      flow = 1
+    }
+    if ir_op(i) == IR_LABEL { put(LBL_IDX_BASE + ir_a(i), i) }
     if ir_op(i) == IR_CONST_I {
       let c = ir_a(i)
       let id = spirv_id()
@@ -10296,8 +10393,31 @@ fn spirv_fn(fid: i64) -> i64 {
     }
     i = i + 1
   }
+  let mut exhausted = 0
+  if flow != 0 {
+    spirv_3(32, 29, 7, 4)
+    spirv_const(49, 4096, 0)
+    exhausted = spirv_id()
+    spirv_const(exhausted, 4, 0)
+  }
   spirv_h(5, 54) out_32(1) out_32(16) out_32(0) out_32(11)
   spirv_h(2, 248) out_32(24)
+  if flow != 0 {
+    // Function-private status, remaining iteration budget and mutable slots.
+    spirv_3(59, 29, 30, 7)
+    spirv_3(59, 29, 31, 7)
+    i = 0
+    while i < get(F_VR_CNT) {
+      if get(VR_MUT_BASE + i) != 0 {
+        chk(get(VR_TY_BASE + i) == TY_I64)
+        let ptr = spirv_id()
+        spirv_3(59, 29, ptr, 7)
+        put(VR_REG_BASE + i, -ptr)
+      }
+      i = i + 1
+    }
+    spirv_2(62, 31, 49)
+  }
   spirv_3(61, 5, 25, 13)
   let x = spirv_bin(81, 3, 25, 0)
   let y = spirv_bin(81, 3, 25, 1)
@@ -10321,12 +10441,108 @@ fn spirv_fn(fid: i64) -> i64 {
   let mut fault = 22
   let mut result = 0
   let mut status = 19
+  // Stack records: expected IR label index, merge id, loop header,
+  // continue or else id, back edge target. Each frame consumes a fresh
+  // IR label, so at most 4096*5 words beyond the 16384 literal ids.
+  // Reject arbitrary jumps. Negative VR ids below -1 name local slots.
+  let bottom = IR_TMP_BASE + MAX_IR
+  let mut top = bottom
+  let mut header = 0
+  let mut back = 0
   i = 0
   while i < get(F_IR_CNT) {
     let op = ir_op(i)
     if op != IR_NOP {
       chk(result == 0)
-      // The sole admitted conditional shape is geis. Arithmetic after
+      if op == IR_LOOP_BEGIN || op == IR_BR_IF_NOT || op == IR_LABEL || op == IR_JMP {
+        chk(flow != 0)
+        if op == IR_BR_IF_NOT {
+          let cond = get(VR_REG_BASE + ir_a(i))
+          chk(cond > 0 && ir_ty(i) == TY_BOOL && get(VR_TY_BASE + ir_a(i)) == TY_BOOL)
+          let end = get(LBL_IDX_BASE + ir_b(i))
+          chk(end > i && end < get(F_IR_CNT))
+          let body = spirv_id()
+          let merge = spirv_id()
+          top = top + 5
+          put(top, end)
+          put(top + 1, merge)
+          put(top + 2, header)
+          if header != 0 {
+            chk(end + 1 < get(F_IR_CNT) && ir_op(end + 1) == IR_LOOP_END)
+            let cont = spirv_id()
+            put(top + 3, cont)
+            put(top + 4, back)
+            let fuel = spirv_load(31)
+            let empty = spirv_bin(170, 2, fuel, 17)
+            let limit = spirv_bin(167, 2, cond, empty)
+            let stop = spirv_bin(166, 2, fault, limit)
+            let ready = spirv_id()
+            spirv_3(168, 2, ready, stop)
+            let go = spirv_bin(167, 2, cond, ready)
+            spirv_2(62, 30, spirv_select(fault, status, spirv_select(limit, exhausted, 17)))
+            spirv_3(246, merge, cont, 0)
+            spirv_3(250, go, body, merge)
+            spirv_label(body)
+            spirv_2(62, 31, spirv_bin(130, 4, fuel, 18))
+            header = 0
+          } else {
+            spirv_2(62, 30, spirv_select(fault, status, 17))
+            let mut other = merge
+            if ir_op(end - 1) == IR_JMP {
+              other = spirv_id()
+              put(top + 3, other)
+            }
+            spirv_2(247, merge, 0)
+            spirv_3(250, cond, body, other)
+            spirv_label(body)
+          }
+        } else {
+          chk(header == 0)
+          spirv_2(62, 30, spirv_select(fault, status, 17))
+          if op == IR_LOOP_BEGIN {
+            i = i + 1
+            chk(i < get(F_IR_CNT) && ir_op(i) == IR_LABEL)
+            back = ir_a(i)
+            header = spirv_id()
+            spirv_jump(header)
+            spirv_label(header)
+          } else {
+            chk(top > bottom)
+            let merge = get(top + 1)
+            if op == IR_LABEL {
+              chk(get(top) == i && get(top + 2) == 0)
+              spirv_jump(merge)
+              spirv_label(merge)
+              top = top - 5
+            } else {
+              let target = get(LBL_IDX_BASE + ir_a(i))
+              i = i + 1
+              chk(get(top) == i && ir_op(i) == IR_LABEL)
+              let other = get(top + 3)
+              if get(top + 2) != 0 {
+                chk(ir_a(i - 1) == get(top + 4))
+                spirv_jump(other)
+                spirv_label(other)
+                spirv_jump(get(top + 2))
+                spirv_label(merge)
+                top = top - 5
+                i = i + 1
+              } else {
+                chk(target > i && target < get(F_IR_CNT))
+                spirv_jump(merge)
+                spirv_label(other)
+                put(top, target)
+              }
+            }
+          }
+        }
+        let prev_status = spirv_load(30)
+        fault = spirv_bin(171, 2, prev_status, 17)
+        status = spirv_select(fault, prev_status, 19)
+        i = i + 1
+        continue
+      }
+      // geis is a comparison followed by a conditional skip. Arithmetic after
       // failure is totalized and may never overwrite an earlier status.
       if op == IR_BR_IF {
         chk(i + 2 < get(F_IR_CNT) && ir_op(i + 1) == IR_TRAP2 &&
@@ -10389,12 +10605,14 @@ fn spirv_fn(fid: i64) -> i64 {
             die()
           }
         }
-        put(VR_REG_BASE + dst, r)
+        let ptr = get(VR_REG_BASE + dst)
+        if ptr < -1 { spirv_2(62, -ptr, r) }
+        else { put(VR_REG_BASE + dst, r) }
       }
     }
     i = i + 1
   }
-  chk(result != 0)
+  chk(result != 0 && top == bottom && header == 0)
   let off = spirv_bin(132, 3, x, 34)
   spirv_2(62, spirv_ptr(15, off), spirv_select(fault, 17, result))
   spirv_2(62, spirv_ptr(15, spirv_bin(128, 3, off, 33)), spirv_select(fault, status, 17))

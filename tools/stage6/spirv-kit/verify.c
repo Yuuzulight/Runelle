@@ -9,6 +9,18 @@
 #define CHECK(call) do { VkResult rc=(call); if (rc!=VK_SUCCESS) { \
   fprintf(stderr,"%s failed (%d)\n",#call,rc); exit(1); } } while (0)
 
+#ifdef LOOP_CASE
+static const int64_t input[][4]={
+  {10,3,2,4},{-8,3,1,3},{INT64_MAX,1,0,1},{INT64_MIN,1,-1,1},
+  {INT64_MAX,2,0,1},{INT64_MIN,1,0,1},{INT64_MAX,1,1,1},
+  {1,4096,0,1},{1,4097,0,1},{0,4097,0,0},{1,4096,0,0},
+  {INT64_MIN,-1,1,0},{7,0,17,-2},{INT64_MIN,0,4,2}
+};
+static const int64_t expected[][2]={
+  {8,0},{8,0},{INT64_MAX,0},{INT64_MAX,0},
+  {0,3},{0,3},{0,3},{4096,0},{0,4},{0,4},{0,3},{0,2},{-8,0},{2,0}
+};
+#else
 static const int64_t input[][4]={
   {10,3,2,4},{-8,3,1,3},{INT64_MAX,1,0,1},{INT64_MIN,1,0,2},
   {INT64_MAX,2,0,1},{INT64_MIN,2,0,1},{INT64_MAX,1,1,1},
@@ -19,6 +31,7 @@ static const int64_t expected[][2]={
   {8,0},{-7,0},{INT64_MAX,0},{INT64_MIN/2,0},
   {0,3},{0,3},{0,3},{0,3},{0,3},{0,3},{0,2},{-8,0},{2,0}
 };
+#endif
 enum { N=sizeof(input)/sizeof(input[0]) };
 
 int main(int argc,char **argv) {

@@ -166,7 +166,7 @@ int main(void){
         const refused = [['--target',target,bad],[...args,'--emit-exe',output]];
         if (target !== 'wasm32') {
           const float = path.join(tmp, 'float.runelle');
-          fs.writeFileSync(float,'export fn f(x:f64)->f64{return x+x}');
+          fs.writeFileSync(float,'export fn f(x:f64,y:i64)->f64{return x+f64(y)}');
           refused.push(['--target',target,float]);
         }
         for (const argv of refused) {
@@ -232,6 +232,26 @@ fn main()->i64{return fib(10)}`;
       const x = Math.fround(1/3), y = Math.fround(7/13);
       assert.equal(f.scale(x,y),Math.fround(Math.fround(x*y)+x));
       assert.equal(f.divide(1,3),1/3);
+    });
+
+    await t.test('Direct Wasm memory, PTX floating fixtures and Vulkan flow', () => {
+      require('../tools/stage6/wasm-kit/check.js')(rc6);
+      const kit = path.join(REPO_ROOT,'tools/stage6/ptx-kit');
+      for (const type of ['f32','f64']) {
+        const src = path.join(kit,type+'.runelle');
+        const bytes = mustRunRc6(rc6,['--target','ptx',src]).stdout;
+        assert.deepEqual(bytes,fs.readFileSync(path.join(kit,type+'.ptx')));
+        const cwd = fs.mkdtempSync(path.join(tmp,'float-'));
+        execFileSync(process.execPath,[path.join(kit,'prepare-float.js'),type,rc6],{cwd,env:CLEAN_ENV});
+      }
+      const args = ['--target','spirv',path.join(kit,'../spirv-kit/loop.runelle')];
+      const bytes = mustRunRc6(rc6,args).stdout;
+      assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),
+        '4c52d1dfdb304677ee6ba42388ba38a4b88eeb6fb17b4a763450e380522dce7b');
+      const unsupported = 'export fn f(x:i64)->i64 { while x>0 { break } return x }';
+      const rejected = spawnSync(rc6,['--target','spirv'],{input:unsupported,env:CLEAN_ENV});
+      assert.equal(rejected.status,2);
+      assert.equal(rejected.stdout.length,0);
     });
 
     const mods = ['wasm_emit', 'gpu_emit', 'obj_inspect'];

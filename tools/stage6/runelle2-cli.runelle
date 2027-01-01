@@ -503,6 +503,9 @@ fn make_temp_path(tmpdir: Handle, prefix: str, suffix: str) -> Handle {
 }
 
 fn normalize_target(raw: Handle) -> Handle {
+  if eq_lit(raw, "wasm32") != 0i64 { return "wasm32" }
+  if eq_lit(raw, "ptx") != 0i64 { return "ptx" }
+  if eq_lit(raw, "spirv") != 0i64 { return "spirv" }
   if eq_lit(raw, "x64-elf") != 0i64 { return "x64-elf" }
   if eq_lit(raw, "linux-x64") != 0i64 { return "x64-elf" }
   if eq_lit(raw, "win64-coff") != 0i64 { return "win64-coff" }
@@ -574,6 +577,7 @@ fn cmd_help() -> i64 {
   print_lit("  runelle2 rmi-hash <file.rmi> [-o <out>]")
   print_lit("")
   print_lit("Targets: x64-elf (linux-x64), win64-coff, arm64-elf, arm64-macho")
+  print_lit("Compute targets: wasm32, ptx, spirv")
   print_lit("Env: RUNELLE_RC6, RUNELLE_RT6, RUNELLE_CC, TMPDIR")
   return 0i64
 }
@@ -722,7 +726,7 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
         free_opt(src_path)
         free_opt(target_h)
         hlist_free_all(import_rmis)
-        eprint_lit("error: unsupported target (expected x64-elf, win64-coff, arm64-elf, arm64-macho)")
+        eprint_lit("error: unsupported target (expected x64-elf, win64-coff, arm64-elf, arm64-macho, wasm32, ptx, spirv)")
         return 1i64
       }
       free_opt(target_h)
@@ -853,7 +857,7 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
       let norm_t: Handle = normalize_target(raw_t)
       r6_free(raw_t)
       if is_null_h(norm_t) != 0i64 {
-        eprint_lit("error: unsupported target (expected x64-elf, win64-coff, arm64-elf, arm64-macho)")
+        eprint_lit("error: unsupported target (expected x64-elf, win64-coff, arm64-elf, arm64-macho, wasm32, ptx, spirv)")
         free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
         hlist_free_all(import_rmis) hlist_free_all(link_objs)
         return 1i64
@@ -983,6 +987,12 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
       let stem: Handle = strip_runelle_ext(src_path)
       if is_null_h(target_h) == 0i64 && eq_lit(target_h, "win64-coff") != 0i64 {
         obj_out = concat_free_both(stem, ".obj")
+      } else if is_null_h(target_h) == 0i64 && eq_lit(target_h, "wasm32") != 0i64 {
+        obj_out = concat_free_both(stem, ".wasm")
+      } else if is_null_h(target_h) == 0i64 && eq_lit(target_h, "ptx") != 0i64 {
+        obj_out = concat_free_both(stem, ".ptx")
+      } else if is_null_h(target_h) == 0i64 && eq_lit(target_h, "spirv") != 0i64 {
+        obj_out = concat_free_both(stem, ".spv")
       } else {
         obj_out = concat_free_both(stem, ".o")
       }

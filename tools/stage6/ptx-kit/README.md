@@ -61,3 +61,21 @@ in declaration order. Each output row holds the i64 result and status.
 Status 0 indicates success, 2 indicates a failed guard and 3 indicates
 arithmetic failure. Faults write zero for the result. The caller owns
 buffer sizing and lifetime. This is a correctness check without timings.
+
+## Optional floating-point checks
+
+Use a separate clean directory for each of `f32` and `f64`. Repeat the
+procedure above with the corresponding source and PTX filenames. Replace
+`node prepare.js` with `node prepare-float.js f32` or
+`node prepare-float.js f64` and recompile verify.cpp against the new
+fixture.h each time. The preparation script verifies the respective file
+digests and writes 257 rows. Retain the device and pass records separately.
+
+Each row computes `((x * scale + bias) - x) / divisor`. Four 64-bit
+words hold the IEEE bit patterns. For f32 the low half contains the bits
+and the upper half is ignored on input and zeroed on output. Each
+arithmetic instruction rounds to nearest, ties to even. Stage-6 floating
+division by zero is nontrapping. The result word follows IEEE arithmetic
+and the status word stays zero. Checks include signed zero, subnormals,
+tie rounding, overflow, division by negative zero and a case that detects
+contraction of the product and sum. No NaN payload comparison is assumed.

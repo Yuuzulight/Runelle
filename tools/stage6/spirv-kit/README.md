@@ -36,3 +36,21 @@ one extra workgroup to exercise the input length guard. Expect exit
 zero and `13 exact rows and sentinel passed`. Inputs must stay unchanged.
 Failures include geis before arithmetic, checked multiply/add overflow,
 zero divisor and signed minimum divided by −1. No timing is collected.
+
+## Structured control flow
+
+Run `node "$kit/check-flow.js" "$RC"` for validator and rejection checks
+without a device. To exercise the second shader, repeat preparation with
+`node "$kit/prepare.js" "$RC" --loop`, then recompile verify.c using the
+new score.h and repeat the chosen device mode. Expect `14 exact rows and
+sentinel passed`. The original score shader retains its digest.
+
+The loop fixture uses a checked accumulator, nested if/else and a geis
+guard. A single budget per invocation permits 4,096 total body entries
+across all loops. A true condition requesting another entry yields
+`[0,4]`. A false condition at the boundary completes normally. Earlier
+faults retain priority. The test includes exhaustion followed by a zero
+divisor, zero iterations, both arithmetic branches, signed overflow and
+geis before division. This profile supports structured statements with
+comparison conditions and one final return. It rejects early returns,
+break, continue and short-circuit control flow.

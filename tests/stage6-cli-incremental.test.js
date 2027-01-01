@@ -290,6 +290,18 @@ fn main() -> i64 { return f(State::A) }
       fs.copyFileSync(rt6Obj, path.join(sibDir, 'runtime-stage6-vheap.o'));
       fs.chmodSync(sibCli, 0o755);
       fs.chmodSync(path.join(sibDir, 'rc6_3'), 0o755);
+      // Check installed sibling dispatch and implicit target-specific extensions.
+      const fixture = path.join(tmp,'compute.runelle');
+      fs.copyFileSync(path.join(REPO_ROOT,'tools/stage6/ptx-kit/score.runelle'),fixture);
+      for (const [target,extension] of [['wasm32','wasm'],['ptx','ptx'],['spirv','spv']]) {
+        const options = { env: { ...CLEAN_ENV, TMPDIR: tmp }, cwd: tmp, timeout: 10000 };
+        for (const command of ['check','build']) {
+          const result = spawnSync(sibCli,[command,'compute.runelle','--target',target],options);
+          assert.equal(result.status,0,String(result.stderr));
+        }
+        const direct = execFileSync(rc6,[fixture,'--target',target],options);
+        assert.deepEqual(fs.readFileSync(path.join(tmp,'compute.'+extension)),direct);
+      }
       const sibRun = spawnSync(sibCli, ['run', appSrc, '--import-rmi', depRmi, '--', 'sib'], {
         env: { ...CLEAN_ENV, TMPDIR: tmp },
         encoding: 'utf8',
