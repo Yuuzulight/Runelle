@@ -101,6 +101,8 @@ with tempfile.TemporaryDirectory(prefix="graph execution ") as tmp:
     src = base.read_text()
     base.write_text("module base\nexport fn\n")
     run(*cmd, *graph, error="compile step failed")
+    base.write_bytes(bytes(1048577))
+    run(*cmd, *graph, error="compile step failed")
     base.write_text(src)
     run(*cmd, *graph, "--dep", "app", error="cycle")
     run(*cmd, *graph, "--dep", "missing", error="unknown module")

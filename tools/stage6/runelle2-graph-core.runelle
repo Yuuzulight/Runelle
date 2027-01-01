@@ -238,7 +238,10 @@ fn drop_opt(h: Handle) -> i64 {
 fn record(buf: Handle, data: Handle) -> Handle {
   let size = r6_len(data)
   let off = r6_len(buf)
-  if off + size + 8u64 > 8388608u64 { return Handle(0u64) }
+  if off + size + 8u64 > 8388608u64 {
+    r6_free(buf)
+    return Handle(0u64)
+  }
   let header = r6_alloc(8u64)
   r6_set64(header, 0u64, i64(size))
   let result = r6_realloc(buf, off + 8u64 + size)
@@ -261,7 +264,6 @@ fn add_file(buf: Handle, path: Handle, rmi: i64) -> Handle {
     return Handle(0u64)
   }
   let next = record(buf, data)
-  if u64(next) == 0u64 { r6_free(buf) }
   r6_free(data)
   return next
 }
@@ -387,8 +389,6 @@ fn build_step(cmd: Handle, key: Handle, stem: Handle, is_link: i64) -> i64 {
     }
     drop_opt(disk)
     r6_free(inputs)
-  } else {
-    r6_free(key)
   }
   r6_free(argv)
   r6_free(rmi_tmp)
