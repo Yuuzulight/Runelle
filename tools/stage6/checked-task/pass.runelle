@@ -1,0 +1,171 @@
+
+// Native rc6 pass over the same lexer, symbol table and source as normal lowering.
+// No compiler arena reservations. Frame loan and role IDs are lexical locals.
+fn tv_id(h:Handle)->i64 {
+  let id = intern_bytes(h,0,i64(r6_len(h)))
+  r6_free(h)
+  return id
+}
+fn tv_fail(h:Handle)->i64 {
+  r6_eprint_str(h)
+  return die()
+}
+fn tv_name(h:Handle)->i64 {
+  let id = tv_id(h)
+  if token_kind()!=TK_IDENT || token_value()!=id { return tv_fail("checked-task-v1: forbidden binding or effect\n") }
+  return next_tok()
+}
+fn tv_kw(k:i64)->i64 {
+  if is_kw(k)==0 { return tv_fail("checked-task-v1: expected structured control flow\n") }
+  return next_tok()
+}
+fn tv_is(h:Handle)->i64 {
+  let sym = tv_id(h)
+  return token_kind()==TK_IDENT && token_value()==sym
+}
+fn tv_num(limit:i64)->i64 {
+  if token_kind()!=TK_INT || source_position()==input_position() { return tv_fail("checked-task-v1: expected scalar literal\n") }
+  let mut i = source_position()
+  let mut n = 0
+  while i<input_position() {
+    let d = src_at(i) - 48
+    if d<0 || d>9 || d>limit || n>(limit-d)/10 { return tv_fail("checked-task-v1: decimal range\n") }
+    n = n*10+d
+    i = i+1
+  }
+  next_tok()
+  return n
+}
+fn tv_signed()->i64 {
+  if token_kind()==45 { next_tok() return 0-tv_num(9223372036854775807) }
+  return tv_num(9223372036854775807)
+}
+fn tv_return(clean:i64)->i64 {
+  tv_kw(KW_RETURN)
+  let code = tv_num(9223372036854775807)
+  if code==1 || (clean!=0 && code!=0) { return tv_fail("checked-task-v1: invalid terminal status\n") }
+  return 0
+}
+fn tv_loan(id:i64)->i64 {
+  expect_ch(40)
+  if expect_ident()!=id { return tv_fail("checked-task-v1: expected direct frame loan\n") }
+  return 0
+}
+fn tv_signature()->i64 {
+  expect_ch(41) expect_ch(OP_ARROW) tv_name("i64") expect_ch(123)
+  return 0
+}
+fn tv_offset()->i64 {
+  let n = source_position()
+  r6_write_byte(n & 255)
+  r6_write_byte(n / 256)
+  return 0
+}
+fn tv_role(clean:i64)->i64 {
+  tv_kw(KW_FN)
+  let name = expect_ident()
+  chk(name!=tv_id("tok") && name!=tv_id("scope") && name!=tv_id("status"))
+  chk(find_fn(name)<0 && name!=tv_id("main") && get(sym_entry(name)+1)<=48)
+  expect_ch(40)
+  let loan = expect_ident()
+  chk(find_fn(loan)<0 && name!=loan)
+  expect_ch(58) tv_name("Handle") tv_signature()
+  let mut pc = 0
+  while is_kw(KW_IF)!=0 {
+    next_tok()
+    if clean==0 && tv_is("task_pc")!=0 {
+      next_tok() tv_loan(loan) expect_ch(41) expect_ch(OP_EQEQ)
+      chk(tv_num(1024)==pc)
+      expect_ch(123) tv_kw(KW_RETURN)
+      let timer = tv_is("task_sleep")
+      if timer!=0 { next_tok() } else { tv_name("task_yield") }
+      tv_loan(loan) expect_ch(44)
+      pc = pc+1
+      if tv_num(1024)!=pc { return tv_fail("checked-task-v1: nonforward transition\n") }
+      if timer!=0 { expect_ch(44) tv_num(60000) }
+      expect_ch(41) expect_ch(125)
+    } else {
+      if clean!=0 && tv_is("task_status")!=0 { next_tok() }
+      else { tv_name("task_context") }
+      tv_loan(loan) expect_ch(41) expect_ch(OP_EQEQ) tv_signed()
+      expect_ch(123) tv_return(clean) expect_ch(125)
+      break
+    }
+  }
+  tv_return(clean) expect_ch(125)
+  return name
+}
+fn tv_unary(op:Handle,arg:Handle)->i64 {
+  tv_name(op) expect_ch(40) tv_name(arg) expect_ch(41)
+  return 0
+}
+fn tv_bind(name:Handle)->i64 {
+  tv_kw(KW_LET) tv_name(name) expect_ch(61)
+  return 0
+}
+fn tv_commit(step:i64,clean:i64)->i64 {
+  tv_kw(KW_LET)
+  let id = expect_ident()
+  chk(find_fn(id)<0 && id!=step && id!=clean && id!=tv_id("scope") && id!=tv_id("tok") && id!=tv_id("status"))
+  expect_ch(61) tv_offset() tv_name("loop_add") expect_ch(40) tv_name("scope") expect_ch(44)
+  if expect_ident()!=step { return tv_fail("checked-task-v1: direct step role required\n") }
+  expect_ch(44)
+  if expect_ident()!=clean { return tv_fail("checked-task-v1: direct cleanup role required\n") }
+  expect_ch(44) tv_signed() expect_ch(44) tv_num(60000) expect_ch(41)
+  tv_kw(KW_IF)
+  if expect_ident()!=id || token_kind()!=60 { return tv_fail("checked-task-v1: split admission at index < 0\n") }
+  next_tok() tv_num(0) expect_ch(123)
+  tv_unary("loop_run","scope") tv_unary("cancel_free","tok") tv_return(0)
+  expect_ch(125)
+  return 0
+}
+fn tv_proof(id:i64)->i64 {
+  let b = sym_entry(id)
+  let mut i = 0
+  while i<get(b+1) {
+    r6_write_byte(r6_get8(geth(H_POOL),get(b)+i))
+    i = i+1
+  }
+  r6_write_byte(10)
+  return 0
+}
+fn tv_check()->i64 {
+  chk(get(G_SLEN)<=32768 && get(G_IMP_RMI_CNT)==3 && current_target()==0)
+  put(G_POS,0) next_tok()
+  tv_kw(KW_PROGRAM) tv_kw(KW_IMPORT)
+  if tv_is("s6_reactor")==0 { return tv_fail("checked-task-v1: requires reactor and async-v1 imports, explicit roles and direct admission\n") }
+  next_tok() tv_kw(KW_IMPORT) tv_name("s6_async_v1")
+  tv_offset() tv_name("task_step")
+  let step = tv_role(0)
+  tv_offset() tv_name("task_cleanup")
+  let clean = tv_role(1)
+  chk(step!=clean)
+  tv_kw(KW_FN) tv_name("main") expect_ch(40) tv_signature()
+  tv_bind("tok") tv_name("cancel_new") expect_ch(40) expect_ch(41)
+  tv_bind("scope") tv_name("loop_new") expect_ch(40) tv_name("tok") expect_ch(44)
+  tv_num(60000) expect_ch(44) chk(tv_num(1)==1) expect_ch(41)
+  tv_kw(KW_IF) tv_unary("u64","scope") expect_ch(OP_EQEQ) tv_num(0)
+  expect_ch(123) tv_unary("cancel_free","tok") tv_return(0) expect_ch(125)
+  if tv_is("cancel")!=0 { tv_unary("cancel","tok") }
+  let mut n = 0
+  while is_kw(KW_LET)!=0 {
+    tv_commit(step,clean)
+    n = n+1
+    chk(n<=65)
+    if tv_is("cancel")!=0 { tv_unary("cancel","tok") }
+    if is_kw(KW_LET)!=0 {
+      let mark = source_position()
+      next_tok()
+      let done = tv_is("status")
+      put(G_POS,mark) next_tok()
+      if done!=0 { break }
+    }
+  }
+  chk(n>0)
+  tv_bind("status") tv_unary("loop_run","scope")
+  tv_unary("cancel_free","tok") tv_kw(KW_RETURN) tv_name("status") expect_ch(125)
+  chk(token_kind()==TK_EOF)
+  r6_write_byte(255) r6_write_byte(255)
+  tv_proof(step) tv_proof(clean)
+  return 0
+}

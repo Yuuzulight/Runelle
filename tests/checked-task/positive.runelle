@@ -1,0 +1,23 @@
+program
+import s6_reactor
+import s6_async_v1
+task_step fn advance(f:Handle)->i64 {
+  if task_pc(f) == 0 { return task_yield(f,1) }
+  if task_pc(f) == 1 { return task_sleep(f,2,1) }
+  if task_context(f) == 65 { return 0 }
+  return 23
+}
+task_cleanup fn finish(f:Handle)->i64 {
+  if task_status(f) == 0 { return 0 }
+  return 0
+}
+fn main()->i64 {
+  let tok = cancel_new()
+  let scope = loop_new(tok,5000,1)
+  if u64(scope) == 0 { cancel_free(tok) return 91 }
+  let idx = loop_add(scope,advance,finish,65,5000)
+  if idx < 0 { loop_run(scope) cancel_free(tok) return 90 }
+  let status = loop_run(scope)
+  cancel_free(tok)
+  return status
+}
