@@ -684,6 +684,7 @@ fn cmd_help() -> i64 {
   print_lit("  runelle2 build <src.runelle> --emit-cdylib <library> --target <t> --stage-link [--emit-header <lib.h>]")
   print_lit("  runelle2 run <src.runelle> [-g] [-O0] [--import-rmi <p>] [--link-obj <obj.o>] [-- args...]")
   print_lit("  runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]")
+  print_lit("  runelle2 check --keep-going <src.runelle>... [--lib] [--target <t>] [--import-rmi <p>]")
   print_lit("  runelle2 rmi-hash <file.rmi> [-o <out>]")
   print_lit("")
   print_lit("  runelle2 {build-graph|migrate|fmt|test|doc|inspect|eval|pkg|registry|lsp} [args...]")
@@ -828,7 +829,8 @@ fn compute_hint(t: Handle) -> i64 {
 }
 
 fn cmd_check(argc: i64, start_idx: i64) -> i64 {
-  let mut src_path: Handle = Handle(0u64)
+  let sources = hlist_new()
+  let mut batch = 0i64
   let mut target_h: Handle = host_target()
   let mut input_cap = 0i64
   let mut is_lib: i64 = 0i64
@@ -836,7 +838,10 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
   let mut ai: i64 = start_idx
   while ai < argc {
     let a: Handle = r6_argv(ai)
-    if eq_lit(a, "--lib") != 0i64 {
+    if ai == start_idx && eq_lit(a, "--keep-going") {
+      batch = 1
+      r6_free(a)
+    } else if eq_lit(a, "--lib") != 0i64 {
       r6_free(a)
       is_lib = 1i64
     } else if eq_lit(a, "--wasm-input") != 0i64 {
@@ -846,7 +851,7 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
       r6_free(a)
       ai = ai + 1i64
       if ai >= argc {
-        free_opt(src_path)
+        hlist_free_all(sources)
         free_opt(target_h)
         hlist_free_all(import_rmis)
         eprint_lit("error: --target requires a target name")
@@ -856,7 +861,7 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
       let norm_t: Handle = normalize_target(raw_t)
       r6_free(raw_t)
       if is_null_h(norm_t) != 0i64 {
-        free_opt(src_path)
+        hlist_free_all(sources)
         free_opt(target_h)
         hlist_free_all(import_rmis)
         eprint_lit("error: unsupported target (expected x64-elf, win64-coff, arm64-elf, arm64-macho, wasm32, ptx, spirv)")
@@ -868,34 +873,41 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
       r6_free(a)
       ai = ai + 1i64
       if ai >= argc {
-        free_opt(src_path)
+        hlist_free_all(sources)
         free_opt(target_h)
         hlist_free_all(import_rmis)
         eprint_lit("error: --import-rmi requires a path")
         return 1i64
       }
       hlist_push(import_rmis, r6_argv(ai))
-    } else if is_null_h(src_path) != 0i64 {
-      src_path = a
+    } else if batch && (r6_len(a) == 0u64 || r6_get8(a, 0u64) == 45 || hlist_len(sources) >= 16u64) {
+      eprint_lit("error: --keep-going expects 1-16 sources and shared check options")
+      r6_free(a)
+      hlist_free_all(sources) free_opt(target_h) hlist_free_all(import_rmis)
+      return 1
+    } else if batch || hlist_len(sources) == 0u64 {
+      hlist_push(sources, a)
     } else {
       eprint_prefix("error: unexpected argument for check: ", a)
       r6_free(a)
-      free_opt(src_path)
+      hlist_free_all(sources)
       free_opt(target_h)
       hlist_free_all(import_rmis)
       return 1i64
     }
     ai = ai + 1i64
   }
-  if is_null_h(src_path) != 0i64 {
+  if hlist_len(sources) == 0u64 {
+    hlist_free_all(sources)
     free_opt(target_h)
     hlist_free_all(import_rmis)
     eprint_lit("error: usage: runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]")
     return 1i64
   }
-  if r6_file_exists(src_path) == 0i64 {
-    eprint_prefix("error: source file not found: ", src_path)
-    r6_free(src_path)
+  let first = hlist_get(sources, 0u64)
+  if !batch && r6_file_exists(first) == 0i64 {
+    eprint_prefix("error: source file not found: ", first)
+    hlist_free_all(sources)
     free_opt(target_h)
     hlist_free_all(import_rmis)
     return 1i64
@@ -903,26 +915,49 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
 
   if input_cap != 0 && (input_cap != 1 || is_null_h(target_h) != 0 || eq_lit(target_h, "wasm32") == 0) {
     eprint_lit("error: --wasm-input requires --target wasm32 and may only appear once")
-    free_opt(src_path) free_opt(target_h) hlist_free_all(import_rmis)
+    hlist_free_all(sources) free_opt(target_h) hlist_free_all(import_rmis)
     return 1i64
   }
   if compute_target(target_h) != 0i64 && hlist_len(import_rmis) != 0u64 {
     eprint_lit("error: direct compute targets cannot import RMI")
-    r6_free(src_path) free_opt(target_h) hlist_free_all(import_rmis)
+    hlist_free_all(sources) free_opt(target_h) hlist_free_all(import_rmis)
     return 1i64
   }
-  let rc6: Handle = find_rc6()
-  let mut discard_out: Handle = Handle(0u64)
-  if exists_lit("/dev/null") != 0i64 {
-    discard_out = "/dev/null"
-  } else {
-    let td: Handle = ensure_tmpdir()
-    discard_out = make_temp_path(td, "chk_", ".o")
-    r6_free(td)
+  // Each input gets an isolated compiler process, including its own
+  // diagnostic counter, scanner and import table. Only status 2 is
+  // a source refusal. A tool or invocation failure stops the batch.
+  let mut index = 0u64
+  let mut failed = 0i64
+  while index < hlist_len(sources) {
+    let src = hlist_get(sources, index)
+    index = index + 1u64
+    if batch && r6_file_exists(src) == 0 {
+      let number = u64_to_str(index)
+      eprint_prefix("error: source file not found at input ", number)
+      r6_free(number)
+      failed = 1
+      break
+    }
+    let status = check_one(src, target_h, is_lib, input_cap, import_rmis, batch)
+    if status != 0 {
+      failed = status
+      if !batch || status != 2 { break }
+      let number = u64_to_str(index)
+      eprint_prefix("error: check failed for input ", number)
+      r6_free(number)
+    }
   }
+  hlist_free_all(sources)
+  free_opt(target_h)
+  hlist_free_all(import_rmis)
+  return failed
+}
 
+fn check_one(src_path: Handle, target_h: Handle, is_lib: i64, input_cap: i64, import_rmis: Handle, batch: i64) -> i64 {
+  let rc6 = find_rc6()
   let av: Handle = buf_new(256u64)
   buf_push_arg(av, rc6)
+  if batch { buf_push_arg_lit(av, "--diagnose") }
   buf_push_arg(av, src_path)
   if is_lib != 0i64 {
     buf_push_arg_lit(av, "--lib")
@@ -939,23 +974,29 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
     buf_push_arg(av, hlist_get(import_rmis, ii))
     ii = ii + 1u64
   }
-  buf_push_arg_lit(av, "-o")
-  buf_push_arg(av, discard_out)
-
+  if !batch {
+    let mut discard_out: Handle = Handle(0u64)
+    if exists_lit("/dev/null") != 0i64 {
+      discard_out = "/dev/null"
+    } else {
+      let td: Handle = ensure_tmpdir()
+      discard_out = make_temp_path(td, "chk_", ".o")
+      r6_free(td)
+    }
+    buf_push_arg_lit(av, "-o")
+    buf_push_arg(av, discard_out)
+    r6_free(discard_out)
+  }
   let rc: i64 = spawn_buf(av)
   if rc == 2i64 { compute_hint(target_h) }
   buf_free(av)
-  r6_free(discard_out)
   r6_free(rc6)
-  r6_free(src_path)
-  free_opt(target_h)
-  hlist_free_all(import_rmis)
   if rc < 0i64 {
     eprint_lit("error: failed to invoke Stage-6 compiler (set RUNELLE_RC6)")
     return 1i64
   }
   if rc != 0i64 {
-    eprint_lit("error: check failed")
+    if !batch || rc != 2 { eprint_lit("error: check failed") }
     return rc
   }
   return 0i64
