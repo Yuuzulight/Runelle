@@ -1,0 +1,310 @@
+--- async.runelle
++++ owned.runelle
+@@ -1,6 +1,5 @@
+ // Opt-in one-shot nursery. Only its owner mutates the scope and frames.
+-module s6_async_v1
+-import s6_pool
++module s6_owned_socket_v2
+ import s6_reactor
+
+ extern fn r6_alloc(n: u64) -> Handle
+@@ -9,18 +8,12 @@
+ extern fn r6_set64(h: Handle, i: u64, x: i64) -> i64
+ extern fn r6_clock_ns() -> u64
+ extern fn r6_sleep_ms(n: i64) -> i64
+-extern fn r6_tcp_start_numeric_v1(host: Handle, port: i64) -> Handle
+-extern fn r6_tcp_finish_v1(sock: Handle) -> i64
+-extern fn r6_wake_new_v1() -> Handle
+-extern fn r6_wake_signal_v1(h: Handle) -> i64
+-extern fn r6_wake_drain_v1(h: Handle) -> i64
+-extern fn r6_net_close(sock: Handle) -> i64
++extern fn r6_open_udp_local_v2() -> Handle
++extern fn r6_net_rekey_exclusive_v2(owner: Handle) -> Handle
++extern fn r6_net_drop_owned_v2(owner: Handle) -> i64
+ extern fn r6_net_poll(sock: Handle, events: i64, ms: i64) -> i64
+ extern fn r6_net_wait_v1(rows: Handle, count: i64, limit_ns: i64, token: Handle) -> i64
+-extern fn r6_atomic_new(x: i64) -> Handle
+-extern fn r6_atomic_store(h: Handle, x: i64) -> i64
+-extern fn r6_atomic_load(h: Handle) -> i64
+-extern fn r6_atomic_free(h: Handle) -> i64
++export fn open_udp_local_v2() -> Handle { return r6_open_udp_local_v2() }
+
+ fn tl_ref(h: Handle, idx: u64) -> Handle {
+   return Handle(u64(r6_get64(h,idx)))
+@@ -55,10 +48,10 @@
+ // Frame: step, cleanup, context, pc, value, state, deadline ns,
+ // wait parameter, event mask/helper argument, helper result, published, status, cancel token, event bits,
+ // owned dial socket, pending promotion flag, wake token.
+-// State 0 ready, 1 timer, 2 socket, 3 helper requested, 4 in flight, 5 terminal.
+-export fn loop_add(s: Handle, step: fn(Handle) -> i64, cleanup: fn(Handle) -> i64, ctx: i64, ms: i64) -> i64 {
++// State 0 ready, 1 timer, 2 socket, 5 terminal.
++export fn loop_add_socket_v2(s: Handle, step: fn(Handle) -> i64, cleanup: fn(Handle) -> i64, ctx: i64, owner: Handle, ms: i64) -> i64 {
+   let n = r6_get64(s,0u64)
+-  if n >= 64 || r6_get64(s,4u64) != 0 || ms < 0 || ms > 60000 { return -1 }
++  if n >= 64 || r6_get64(s,4u64) != 0 || ms <= 0 || ms > 60000 { return -1 }
+   let now = tl_now()
+   if now == 0 || now >= r6_get64(s,2u64) || cancel_is_cancelled(tl_ref(s,1u64)) != 0 { return -1 }
+   let f = r6_alloc(136u64)
+@@ -71,18 +64,21 @@
+   let mut end_ns = now + ms * 1000000
+   if end_ns > r6_get64(s,2u64) { end_ns = r6_get64(s,2u64) }
+   r6_set64(f,6u64,end_ns)
+-  r6_set64(f,10u64,i64(u64(r6_atomic_new(0))))
+   r6_set64(f,11u64,0)
+   r6_set64(f,12u64,r6_get64(s,1u64))
+   r6_set64(f,14u64,0)
+   r6_set64(f,15u64,0)
+-  // Last observation before publication. On refusal the caller still owns ctx.
+   let commit_ns = tl_now()
+-  if commit_ns == 0 || commit_ns >= r6_get64(s,2u64) || cancel_is_cancelled(tl_ref(s,1u64)) != 0 {
+-    r6_atomic_free(tl_ref(f,10u64))
++  if commit_ns == 0 || commit_ns >= end_ns || cancel_is_cancelled(tl_ref(s,1u64)) != 0 {
+     r6_free(f)
+     return -1
+   }
++  let moved = r6_net_rekey_exclusive_v2(owner)
++  if u64(moved) == 0u64 {
++    r6_free(f)
++    return -1
++  }
++  r6_set64(f,14u64,i64(u64(moved)))
+   r6_set64(s,6u64 + u64(n),i64(u64(f)))
+   r6_set64(s,0u64,n + 1)
+   return n
+@@ -90,7 +86,6 @@
+
+ export fn task_context(f: Handle) -> i64 { return r6_get64(f,2u64) }
+ export fn task_pc(f: Handle) -> i64 { return r6_get64(f,3u64) }
+-export fn task_value(f: Handle) -> i64 { return r6_get64(f,4u64) }
+ export fn task_status(f: Handle) -> i64 { return r6_get64(f,11u64) }
+
+ // Return one transition directly from each step. Zero completes successfully.
+@@ -108,7 +103,9 @@
+   return task_yield(f,pc)
+ }
+
+-export fn task_poll(f: Handle, pc: i64, sock: Handle, mask: i64) -> i64 {
++export fn task_wait_owned_v2(f: Handle, pc: i64, mask: i64) -> i64 {
++  let sock = tl_ref(f,14u64)
++  if pc <= task_pc(f) || u64(sock) == 0u64 { return -3 }
+   if mask < 1 || mask > 3 { return -3 }
+   r6_set64(f,5u64,2)
+   r6_set64(f,7u64,i64(u64(sock)))
+@@ -116,48 +113,6 @@
+   return task_yield(f,pc)
+ }
+
+-// One numeric TCP connection per frame. Borrow host for this call only.
+-// Start, publish to owner cleanup, then park. No worker-local budget at a cut.
+-export fn task_dial_v1(f: Handle, pc: i64, host: Handle, port: i64) -> i64 {
+-  if r6_get64(f,14u64) != 0 { return -3 }
+-  if cancel_is_cancelled(tl_ref(f,12u64)) != 0 { return -1 }
+-  let now = tl_now()
+-  if now == 0 { return -3 }
+-  if now >= r6_get64(f,6u64) { return -2 }
+-  let sock = r6_tcp_start_numeric_v1(host,port)
+-  if u64(sock) == 0u64 { return -3 }
+-  r6_set64(f,14u64,i64(u64(sock)))
+-  r6_set64(f,15u64,1)
+-  return task_poll(f,pc,sock,2)
+-}
+-
+-// Borrow only inside the resumed step. Never close or transfer this token.
+-export fn task_socket_v1(f: Handle) -> Handle {
+-  if r6_get64(f,15u64) != 0 { return Handle(0u64) }
+-  return tl_ref(f,14u64)
+-}
+-
+-export fn task_block(f: Handle, pc: i64, job: fn(i64,Handle,i64) -> i64, arg: i64) -> i64 {
+-  r6_set64(f,5u64,3)
+-  r6_set64(f,7u64,i64(u64(job)))
+-  r6_set64(f,8u64,arg)
+-  return task_yield(f,pc)
+-}
+-
+-// Copy both sync handles before atomic publication. A new callback can
+-// already own this frame by the time the notification is delivered.
+-fn tl_job(raw: i64) -> i64 {
+-  let f = Handle(u64(raw))
+-  let job: fn(i64,Handle,i64) -> i64 = u64(r6_get64(f,7u64))
+-  let done = tl_ref(f,10u64)
+-  let wake = tl_ref(f,16u64)
+-  let value = job(r6_get64(f,8u64),tl_ref(f,12u64),r6_get64(f,6u64))
+-  r6_set64(f,9u64,value)
+-  r6_atomic_store(done,1)
+-  if u64(wake) != 0u64 { geis r6_wake_signal_v1(wake) == 0 }
+-  return 0
+-}
+-
+ fn tl_stop(s: Handle, f: Handle) -> i64 {
+   if cancel_is_cancelled(tl_ref(s,1u64)) != 0 { return -1 }
+   let now = tl_now()
+@@ -166,18 +121,25 @@
+   return 0
+ }
+
+-fn tl_finish(s: Handle, f: Handle, status: i64) -> i64 {
++fn tl_clear_wait(f: Handle) -> i64 {
++  r6_set64(f,7u64,0)
++  r6_set64(f,8u64,0)
++  r6_set64(f,13u64,0)
++  return 0
++}
++
++fn tl_finish(s: Handle, f: Handle, reason: i64) -> i64 {
++  geis r6_get64(f,5u64) != 5
++  r6_set64(f,5u64,5)
++  tl_clear_wait(f)
+   let owned = tl_ref(f,14u64)
+-  if u64(owned) != 0u64 {
+-    r6_set64(f,14u64,0)
+-    // A live pin or external close violates exclusive ownership.
+-    geis r6_net_close(owned) == 0
+-  }
++  r6_set64(f,14u64,0)
++  let dropped = r6_net_drop_owned_v2(owned)
++  let status = if reason == 0 { dropped } else { reason }
+   if status != 0 && r6_get64(s,5u64) == 0 {
+     r6_set64(s,5u64,status)
+     cancel(tl_ref(s,1u64))
+   }
+-  r6_set64(f,5u64,5)
+   r6_set64(f,11u64,status)
+   let cleanup: fn(Handle) -> i64 = u64(r6_get64(f,1u64))
+   cleanup(f)
+@@ -191,7 +153,6 @@
+   let mut limit = r6_get64(s,2u64)
+   let mut count = 0
+   let mut i = 0
+-  let mut helpers = 0
+   let mut runnable = 0
+   while i < n {
+     let f = tl_ref(s,6u64 + u64(i))
+@@ -200,7 +161,6 @@
+       if r6_get64(f,6u64) < limit { limit = r6_get64(f,6u64) }
+       if state == 1 && r6_get64(f,7u64) < limit { limit = r6_get64(f,7u64) }
+       if state == 0 { runnable = 1 }
+-      if state == 3 || state == 4 { helpers = 1 }
+       if state == 2 {
+         r6_set64(f,13u64,0)
+         let idx = u64(count) * 3u64
+@@ -211,33 +171,15 @@
+     }
+     i = i + 1
+   }
+-  // A helper takes one frame, leaving room for the wake row even at cap.
+-  let wake = tl_ref(s,71u64)
+-  let pending = helpers == 1 && u64(wake) != 0u64
+-  let wake_row = u64(count) * 3u64
+-  if pending {
+-    geis count < 64
+-    r6_set64(rows,wake_row,i64(u64(wake)))
+-    r6_set64(rows,wake_row + 1u64,1)
+-    count = count + 1
+-  }
+   if count == 0 {
+     if idle == 1 { r6_sleep_ms(1) }
+     return 0
+   }
+   // A previous step can have parked the last runnable frame. Block on
+   // the first pass in that case, avoiding an extra empty poll and rescan.
+-  if runnable == 1 || (helpers == 1 && idle == 0) { limit = 0 }
+-  if idle == 1 && helpers == 1 {
+-    let now = tl_now()
+-    if now == 0 { return -3 }
+-    if limit > now + 1000000 { limit = now + 1000000 }
+-  }
++  if runnable == 1 { limit = 0 }
+   let ready = r6_net_wait_v1(rows,count,limit,tl_ref(s,1u64))
+   if ready <= 0 { return ready }
+-  if pending {
+-    if r6_get64(rows,wake_row + 2u64) != 0 { geis r6_wake_drain_v1(wake) == 0 }
+-  }
+   i = 0
+   let mut row = 0u64
+   while i < n {
+@@ -254,20 +196,6 @@
+ // One owner arbitrates wake, cancellation and completion. Return 1 on progress.
+ fn tl_visit(s: Handle, f: Handle, batch: i64) -> i64 {
+   let state = r6_get64(f,5u64)
+-  if state == 4 {
+-    // Even on timeout retain the frame until its helper has published.
+-    if r6_atomic_load(tl_ref(f,10u64)) == 0 {
+-      let reason = tl_stop(s,f)
+-      if reason != 0 && r6_get64(s,5u64) == 0 {
+-        r6_set64(s,5u64,reason)
+-        r6_set64(f,11u64,reason)
+-        cancel(tl_ref(s,1u64))
+-      }
+-      return 0
+-    }
+-    if r6_get64(f,11u64) != 0 { return tl_finish(s,f,r6_get64(f,11u64)) }
+-    r6_set64(f,4u64,r6_get64(f,9u64))
+-  }
+   let stop = tl_stop(s,f)
+   if stop != 0 { return tl_finish(s,f,stop) }
+   if state == 1 {
+@@ -279,38 +207,15 @@
+     if batch < 0 { return tl_finish(s,f,batch) }
+     if r6_get64(f,13u64) == 0 { return 0 }
+     // Revalidate the generational token and readiness after intervening callbacks.
+-    let mut events = 0
+-    if r6_get64(f,15u64) == 1 {
+-      let promoted = r6_tcp_finish_v1(tl_ref(f,14u64))
+-      if promoted < 0 { events = -1 }
+-      if promoted == 1 {
+-        r6_set64(f,15u64,0)
+-        events = 2
+-      }
+-    } else {
+-      events = r6_net_poll(tl_ref(f,7u64),r6_get64(f,8u64),0)
+-    }
++    if r6_get64(f,7u64) != r6_get64(f,14u64) { return tl_finish(s,f,-3) }
++    let events = r6_net_poll(tl_ref(f,7u64),r6_get64(f,8u64),0)
+     let after = tl_stop(s,f)
+     if after != 0 { return tl_finish(s,f,after) }
+     if events < 0 { return tl_finish(s,f,-3) }
+     if events == 0 { return 0 }
+     r6_set64(f,4u64,events)
+   }
+-  if state == 3 {
+-    if r6_get64(s,3u64) == 0 {
+-      r6_set64(s,3u64,i64(u64(pool_new(r6_get64(s,70u64)))))
+-      r6_set64(s,71u64,i64(u64(r6_wake_new_v1())))
+-      let reason = tl_stop(s,f)
+-      if reason != 0 { return tl_finish(s,f,reason) }
+-    }
+-    let p = tl_ref(s,3u64)
+-    if pool_pending(p) >= pool_workers(p) { return 0 }
+-    r6_set64(f,16u64,r6_get64(s,71u64))
+-    r6_atomic_store(tl_ref(f,10u64),0)
+-    r6_set64(f,5u64,4)
+-    if pool_submit(p,tl_job,i64(u64(f))) == 0 { return tl_finish(s,f,-3) }
+-    return 1
+-  }
++  tl_clear_wait(f)
+   r6_set64(f,5u64,0)
+   let step: fn(Handle) -> i64 = u64(r6_get64(f,0u64))
+   let result = step(f)
+@@ -320,7 +225,7 @@
+   return 1
+ }
+
+-// Consumes scope and joins helpers. At most one callback per frame per pass.
++// Consumes scope. At most one callback per frame per pass.
+ // Probe while runnable. Only an idle pass may block on the whole socket set.
+ export fn loop_run(s: Handle) -> i64 {
+   geis r6_get64(s,4u64) == 0
+@@ -350,12 +255,9 @@
+     }
+   }
+   r6_free(rows)
+-  if r6_get64(s,3u64) != 0 { pool_shutdown(tl_ref(s,3u64)) }
+-  if r6_get64(s,71u64) != 0 { geis r6_net_close(tl_ref(s,71u64)) == 0 }
+   let mut j = 0
+   while j < n {
+     let frame = tl_ref(s,6u64 + u64(j))
+-    r6_atomic_free(tl_ref(frame,10u64))
+     r6_free(frame)
+     j = j + 1
+   }
