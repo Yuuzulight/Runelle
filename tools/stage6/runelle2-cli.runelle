@@ -1039,7 +1039,7 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
   }
 
   let mut is_cross: i64 = 0i64
-  if is_null_h(target_h) == 0i64 && host_is(target_h) == 0i64 {
+  if is_null_h(target_h) == 0i64 && host_is(str_clone(target_h)) == 0i64 {
     is_cross = 1i64
   }
   if is_null_h(emit_exe) == 0i64 && (is_lib != 0i64 || is_cross != 0i64) {
