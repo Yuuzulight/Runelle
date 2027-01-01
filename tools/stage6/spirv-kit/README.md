@@ -53,8 +53,16 @@ faults retain priority. The test includes exhaustion followed by a zero
 divisor, zero iterations, both arithmetic branches, signed overflow and
 geis before division. This profile supports structured statements with
 comparison conditions and a required final return. An if arm may end in
-a return, including inside a loop. A bare return as the loop body, break,
-continue and short-circuit control flow are refused.
+a return, including inside a loop. Inside a loop an if or else arm can
+also end in break or continue. A bare loop exit, nonterminal exit and
+short-circuit control flow are refused.
+
+Use `--filter` to exercise conditional continue before break on 257 rows.
+The reference counts contributing iterations directly and checks exact
+signed results and first faults. The launcher binds descriptor ranges
+starting after 16 guard rows, checks device alignment and verifies both
+prefixes and the output sentinel. Each filter invocation uses at most
+4,096 iterations. A skipped stop index must leave the loop active.
 
 Use `--early` for a 10-row test of zero iterations, early return inside
 a loop, skipped division, faults and the loop budget boundary. Use

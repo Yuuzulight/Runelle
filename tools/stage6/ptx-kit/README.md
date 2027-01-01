@@ -98,3 +98,16 @@ script name checks all rows against V8 before writing the header.
 The verifier calls cuModuleLoadData on embedded PTX. The driver JIT compiles
 that PTX. Assembling the same file with ptxas independently checks syntax
 and architecture support. The verifier never loads the resulting cubin.
+
+## Filter and buffer ranges
+
+Repeat with filter.runelle, filter.ptx and `node prepare-filter.js`.
+The independent BigInt reference computes the number of included rows
+without iterating the guest loop. A matching skip index takes priority
+over stop. The two geis checks bound n to 0–4096 before iteration.
+Pass an absolute compiler path to the preparation script for V8 parity.
+
+All fixtures now use checked offset views on partial launches. They start
+at row 7 for counts 0, 1, 127, 128 and 129. The full 257-row launch
+starts at zero. Both the prefix and unused suffix must remain untouched.
+A zero-count dispatch still supplies a single valid backing row.

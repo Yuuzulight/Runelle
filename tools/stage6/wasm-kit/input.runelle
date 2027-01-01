@@ -1,0 +1,16 @@
+extern fn input_at(index:i64) -> i64
+
+fn weighted(i:i64) -> i64 {
+  return input_at(i) * (i + 1)
+}
+
+export fn weighted_sum(n:i64) -> i64 {
+  geis n >= 0 && n <= 4096
+  let mut i = 0
+  let mut total = 0
+  while i < n {
+    total = total + weighted(i)
+    i = i + 1
+  }
+  return total
+}

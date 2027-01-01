@@ -35,6 +35,21 @@ int main(void) {
     REQUIRE(r6_gpu_layout_ok(wide_in, wide_out, count, 16));
     REQUIRE(!r6_gpu_layout_ok(wide_in, wide_out, count + 1, 16));
     REQUIRE(!r6_gpu_layout_ok(wide_in, wide_out, UINT64_MAX, 16));
+    R6GpuBinding view = out;
+    REQUIRE(r6_gpu_slice(in, 1, 2, 32, 8, &view));
+    REQUIRE(view.offset_bytes == 40 && view.binding_bytes == 64 && view.allocation_id == 1);
+    REQUIRE(!r6_gpu_slice(in, UINT64_MAX, 1, 32, 8, &view));
+    REQUIRE(!r6_gpu_slice(in, 0, UINT64_MAX, 32, 8, &view));
+    REQUIRE(!r6_gpu_slice(in, 1, 3, 32, 8, &view));
+    REQUIRE(!r6_gpu_slice(in, 1, 1, 32, 16, &view));
+    REQUIRE(!r6_gpu_slice(in, 1, 0, 32, 8, &view));
+    REQUIRE(!r6_gpu_slice(in, 1, 1, 0, 8, &view));
+    REQUIRE(!r6_gpu_slice(in, 1, 1, 32, 0, &view));
+    REQUIRE(!r6_gpu_slice(in, 1, 1, 32, 8, NULL));
+    REQUIRE(view.offset_bytes == 40 && view.binding_bytes == 64 && view.allocation_id == 1);
+    REQUIRE(r6_gpu_slice(view, 1, 1, 32, 8, &view));
+    REQUIRE(view.offset_bytes == 72 && view.binding_bytes == 32);
+    REQUIRE(!r6_gpu_layout_ok(in, view, 1, 4));
     puts("GPU layout tests passed");
     return 0;
 }
