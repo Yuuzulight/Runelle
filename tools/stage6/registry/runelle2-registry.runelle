@@ -3,6 +3,8 @@ program
 // Optional network-capable tool. The offline runelle2-pkg remains libc-only.
 extern fn r6_argc() -> i64
 extern fn r6_argv(i: i64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
 extern fn r6_free(h: Handle) -> i64
 extern fn r6_str_eq(a: str, b: str) -> i64
 extern fn r6_eprint_str(s: str) -> i64
@@ -13,6 +15,38 @@ fn eq(a: Handle, b: str) -> i64 {
   let result: i64 = r6_str_eq(a, b)
   r6_free(b)
   return result
+}
+
+// Borrow a bounded field for this call. Zero is the failure sentinel since
+// serials, expiries, archive sizes and frame lengths must all be positive.
+export fn rn_positive_decimal(field: Handle) -> u64 {
+  let count: u64 = r6_len(field)
+  if count == 0u64 || count > 20u64 { return 0u64 }
+  if r6_get8(field, 0u64) == 48i64 { return 0u64 }
+  let mut value: u64 = 0u64
+  let mut i: u64 = 0u64
+  while i < count {
+    let ch: i64 = r6_get8(field, i)
+    if ch < 48i64 || ch > 57i64 { return 0u64 }
+    let digit: u64 = u64(ch - 48i64)
+    // Check against UINT64_MAX div 10 and remainder before multiplying.
+    if value > 1844674407370955161u64 { return 0u64 }
+    if value == 1844674407370955161u64 && digit > 5u64 { return 0u64 }
+    value = value * 10u64 + digit
+    i = i + 1u64
+  }
+  return value
+}
+
+export fn rn_snapshot_fresh(expires: u64, now: i64) -> i64 {
+  if now <= 0i64 { return 0i64 }
+  if expires > u64(now) { return 1i64 }
+  return 0i64
+}
+
+export fn rn_archive_size_allowed(bytes: u64) -> i64 {
+  if bytes > 0u64 && bytes <= 16777216u64 { return 1i64 }
+  return 0i64
 }
 
 // Policy stays in the native program. The adapter supplies authenticated

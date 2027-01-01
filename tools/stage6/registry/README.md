@@ -1,6 +1,6 @@
 # Stage-6 signed registry client (Linux x64 draft)
 
-This is an optional standalone companion to the libc-only runelle2-pkg. It does not change the seven release tools, the offline FNV lock format, the runtime, or the package server. The Stage-6 entry owns CLI dispatch, argument handles and cleanup. A C++17 adapter uses system OpenSSL 3 EVP, libcurl 7.85+ and Linux filesystem calls. No registry, dependency manager or model download is needed to build it.
+This is an optional standalone companion to the libc-only runelle2-pkg. It does not change the seven release tools, the offline FNV lock format, the runtime, or the package server. The Stage-6 entry owns CLI dispatch, argument handles, positive decimal parsing, archive size limits, snapshot freshness and rollback policy. A C++17 adapter uses system OpenSSL 3 EVP, libcurl 7.85+ and Linux filesystem calls. No registry, dependency manager or model download is needed to build it.
 
 ## Build and test
 
@@ -42,6 +42,14 @@ VERSION SIZE SHA256_HEX ARCHIVE_SIGNATURE_HEX
 
 The first line is a lowercase 128-digit Ed25519 signature over all following bytes, including the final LF. Serial and expiry (Unix seconds) are positive canonical uint64 decimals. There are 1–512 strictly increasing eligible rows. Omit yanked versions. SIZE is the byte count of the exact canonical runelle-bundle/v1 body at GET /v1/packages/NAME/VERSION/archive, at most 16 MiB. Both the lowercase SHA-256 and the separate publisher Ed25519 archive signature cover those exact bytes. A positive yank header also causes rejection. No proxy, redirection or insecure TLS fallback. Test-only HTTP accepts only http://127.0.0.1:PORT with --test-loopback. Test-only HTTPS also requires RUNELLE_TEST_CA.
 
+The adapter authenticates the signed bytes with OpenSSL before interpreting
+numeric metadata. It copies at most 20 bytes per decimal field to a temporary
+runtime handle. Runelle rejects zero, leading zeros, signs, nondigits and
+overflow before multiply-add. The same parser handles locked snapshot lengths,
+ports and timeout values. The native freshness check requires a positive clock
+reading strictly below the unsigned expiry. Expired snapshots remain usable
+only as historical rollback floors, never to authorize offline installation.
+
 Per-package registry.lock records publisher fingerprint (SHA-256 of raw public key), origin, constraint, selected version, digest and the exact signed snapshot. Under an exclusive directory lock, update rejects older serials, changed bytes at equal serial, lower selected versions and rebindings at equal precedence. Replaying identical current metadata is idempotent. Expired locks cannot be used offline. A fresh signed update can supersede an expired lock. Locked mode performs no network I/O, revalidates the exact selection, cached bytes, package signature, paths and installed contents, and refuses modified constraints.
 
 The decoder accepts only the compact field order produced by tools/registry/registry-server.js. It requires runelle.pkg and checks declared identity, per-file hashes, canonical base64, byte-sorted portable ASCII paths and prefix collisions. Limits are 1,024 files, 512 bytes per path, 32 components and 255 bytes per component. No archive links, executable permissions, traversal, device names, arbitrary metadata or package scripts. Files are created exclusively in a private staging directory, synced and published under NAME/DIGEST/src before atomically replacing the lock. Old content is retained. Interrupted initial publication can leave unreferenced content. A nonempty package directory missing its lock fails closed and requires trusted recovery.
@@ -59,7 +67,9 @@ The harness builds the optional companion twice using only kit sources and
 the system toolchain. It runs the installed `runelle2 registry` entry with no
 usable PATH against the same signed HTTPS loopback service. Both variants must
 produce byte-identical graph locks, refuse untrusted TLS, time out on a stalled
-response and replay offline. The test server uses the source checkout and
+response and replay offline. The fixture exercises maximum uint64 serials and
+expiries and requires rejection of changed signed dependency metadata and
+damaged cached archives, including during offline repair. The test server uses the source checkout and
 ephemeral credentials. No server or network dependency is added to the base
 installation. To build the companion separately use
 
