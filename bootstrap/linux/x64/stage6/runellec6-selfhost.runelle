@@ -6118,7 +6118,11 @@ fn emit_epilogue_regs(cs_mask: i64) -> i64 {
       }
     }
   }
-  return 0
+  if get(G_TARGET) == 0 {
+    return eb2(0xC9, 0xC3) // leave; ret
+  }
+  eb3(0x48, 0x89, 0xEC)
+  return eb2(0x5D, 0xC3)
 }
 fn add_lea_fixup(off: i64, fid: i64) -> i64 {
   let c = get(115) // global LEA fixup count stored in cell 115
@@ -6336,21 +6340,36 @@ fn emit_fn_code(fid: i64) -> i64 {
   // Prologue
   eb(0x55)              // push rbp
   eb3(0x48, 0x89, 0xE5) // mov rbp, rsp
-  if frame_sz > 0 {
-    if frame_sz <= 127 {
-      eb4(0x48, 0x83, 0xEC, frame_sz)
+  // A prefix mask maps exactly onto consecutive frame slots.
+  // Save in slot order before allocating the remainder. No calls
+  // intervene, and the body observes the same aligned stack pointer.
+  let compact = win64 == 0 && cs_mask <= 31 && (cs_mask & (cs_mask + 1)) == 0 && frame_sz >= cs_cnt * 8
+  let mut reserve = frame_sz
+  if compact {
+    if cs_cnt >= 1 { eb(0x53) }
+    if cs_cnt >= 2 { eb2(0x41, 0x54) }
+    if cs_cnt >= 3 { eb2(0x41, 0x55) }
+    if cs_cnt >= 4 { eb2(0x41, 0x56) }
+    if cs_cnt >= 5 { eb2(0x41, 0x57) }
+    reserve = frame_sz - cs_cnt * 8
+  }
+  if reserve > 0 {
+    if reserve <= 127 {
+      eb4(0x48, 0x83, 0xEC, reserve)
     } else {
       eb3(0x48, 0x81, 0xEC)
-      e32(frame_sz)
+      e32(reserve)
     }
   }
-  if (cs_mask & 1) != 0 { emit_store_rbp_r64(-8, 3) }
-  if (cs_mask & 2) != 0 { emit_store_rbp_r64(-16, 12) }
-  if (cs_mask & 4) != 0 { emit_store_rbp_r64(-24, 13) }
-  if (cs_mask & 8) != 0 { emit_store_rbp_r64(-32, 14) }
-  if (cs_mask & 16) != 0 { emit_store_rbp_r64(-40, 15) }
-  if (cs_mask & 32) != 0 { emit_store_rbp_r64(-48, 6) }
-  if (cs_mask & 64) != 0 { emit_store_rbp_r64(-56, 7) }
+  if !compact {
+    if (cs_mask & 1) != 0 { emit_store_rbp_r64(-8, 3) }
+    if (cs_mask & 2) != 0 { emit_store_rbp_r64(-16, 12) }
+    if (cs_mask & 4) != 0 { emit_store_rbp_r64(-24, 13) }
+    if (cs_mask & 8) != 0 { emit_store_rbp_r64(-32, 14) }
+    if (cs_mask & 16) != 0 { emit_store_rbp_r64(-40, 15) }
+    if (cs_mask & 32) != 0 { emit_store_rbp_r64(-48, 6) }
+    if (cs_mask & 64) != 0 { emit_store_rbp_r64(-56, 7) }
+  }
   let xmm_cs = get(F_XMM_CS_MASK)
   if win64 != 0 && xmm_cs != 0 {
     let mut xk = 0
@@ -7006,9 +7025,6 @@ fn emit_fn_code(fid: i64) -> i64 {
       carg_n = 0
       if ty != TY_VOID && i + 1 < n && ir_op(i + 1) == IR_RET && ir_a(i + 1) == dst && ir_ty(i + 1) == ty {
         emit_epilogue_regs(cs_mask)
-        eb3(0x48, 0x89, 0xEC) // mov rsp, rbp
-        eb(0x5D)              // pop rbp
-        eb(0xC3)              // ret
         i = i + 2
         continue
       }
@@ -7156,9 +7172,6 @@ fn emit_fn_code(fid: i64) -> i64 {
         }
       }
       emit_epilogue_regs(cs_mask)
-      eb3(0x48, 0x89, 0xEC) // mov rsp, rbp
-      eb(0x5D)              // pop rbp
-      eb(0xC3)              // ret
     }
     i = i + 1
   }
@@ -7168,9 +7181,6 @@ fn emit_fn_code(fid: i64) -> i64 {
   while last_i >= 0 && (ir_op(last_i) == IR_NOP || ir_op(last_i) == IR_LOOP_END) { last_i = last_i - 1 }
   if last_i < 0 || (ir_op(last_i) != IR_RET && ir_op(last_i) != IR_RET2) {
     emit_epilogue_regs(cs_mask)
-    eb3(0x48, 0x89, 0xEC)
-    eb(0x5D)
-    eb(0xC3)
   }
 
   // Patch intra-function label jumps
