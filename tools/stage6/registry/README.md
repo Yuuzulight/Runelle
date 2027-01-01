@@ -56,20 +56,54 @@ The decoder accepts only the compact field order produced by tools/registry/regi
 
 ## Installed Linux x64 client
 
-From a source checkout, supply a locally built trusted Linux x64 kit. This
-acceptance test verifies its manifest and creates a fresh temporary installation.
+For a new SDK prefix, choose `curl` (libcurl and OpenSSL development
+packages) or `runtime` (the kit's OpenSSL 3 TLS runtime and libcrypto).
+The default `off` leaves networking out of the installation. The installer
+stages the companion before publishing the prefix and includes it in
+`SHA256SUMS`. Use a trusted kit, private store and a separate, owner-only
+directory of trusted NAME.pem publisher keys. Authenticate keys independently.
+
+The example assumes the fixture's module layout, an existing local
+`consumer.runelle` importing app, and a trusted HTTPS origin. Keep source
+paths and dependencies explicit in the local project. Registry manifests
+do not select compiler flags, output paths or build hooks.
+
+```sh
+set -eu
+RUNELLE_INSTALL_REGISTRY=runtime sh "$KIT/tools/stage6/install-native.sh" "$PREFIX"
+(cd "$PREFIX" && sha256sum --quiet -c SHA256SUMS)
+rn="$PREFIX/bin/runelle2"
+install -d -m 700 "$STORE"
+"$rn" registry graph-update app 1.0.0 "$STORE" "$KEYS" "$ORIGIN"
+
+# Offline, with the same trusted inputs and an unexpired lock
+g=$("$rn" registry graph-locked app 1.0.0 "$STORE" "$KEYS" "$ORIGIN")
+"$rn" build-graph --module "math=$g/math/src/lib.runelle" \
+  --module "tools=$g/tools/src/lib.runelle:math" \
+  --module "app=$g/app/src/lib.runelle:tools,math" \
+  --module "consumer=consumer.runelle:app" --entry consumer -o consumer
+```
+
+Only build and execute reviewed code. Keep the store private and unchanged
+between verification and compilation. For the self-contained loopback
+rehearsal, supply a locally built trusted Linux x64 kit from this revision.
+From the source checkout run
 
 ```sh
 node tests/stage6-installed-registry.cjs "$KIT"
 ```
 
-The harness builds the optional companion twice using only kit sources and
+The harness verifies the kit and installs both variants using kit sources and
 the system toolchain. It runs the installed `runelle2 registry` entry with no
 usable PATH against the same signed HTTPS loopback service. Both variants must
 produce byte-identical graph locks, refuse untrusted TLS, time out on a stalled
 response and replay offline. The fixture exercises maximum uint64 serials and
 expiries and requires rejection of changed signed dependency metadata and
-damaged cached archives, including during offline repair. The test server uses the source checkout and
+damaged cached archives, including during offline repair. An expired index,
+a signed serial rollback, a modified index or a modified archive must leave
+the entire prior store intact. With the server stopped, each installation
+verifies the lock and builds a fresh consumer that prints 42. The fixture
+uses the source checkout and
 ephemeral credentials. No server or network dependency is added to the base
 installation. To build the companion separately use
 
@@ -173,3 +207,12 @@ graph resolution independently of the Linux transport and store adapters.
 For explicit offline repair of installed source trees from intact signed
 archives, see [graph recovery](GRAPH_RECOVERY.md). Recovery does not relax
 signature, expiry, lock identity or rollback checks.
+
+Both Linux x64 registry profiles include a checksummed `bin/runelle2.target`
+marker. The companion's transport does not enable TLS for ordinary builds.
+To build a TLS application, use the matching authenticated kit's separate
+[OpenSSL 3 helper](../NATIVE.md) with that prefix. The installed registry
+test also needs Python 3.10+, local OpenSSL 3 development headers and
+libraries for its loopback client, and verifies the installation again
+after both the ordinary and TLS application checks. The default shell
+installation remains offline and omits the registry companion.

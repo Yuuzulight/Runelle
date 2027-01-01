@@ -1,0 +1,7 @@
+module meter
+
+export form Stereo { left:Handle, right:Handle }
+
+export art weighted(left:i64, right:i64)->i64 {
+  return 2 * left + right
+}

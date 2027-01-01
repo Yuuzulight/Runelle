@@ -109,7 +109,7 @@ The environment outlives the factory call. Declare a private, non-generic
 factory before its caller with one to five distinct parameters. Their
 types determine the layout, including unused parameters. Each parameter
 is an immutable `i64`, `u64` or `bool` snapshot, except that the last
-parameter may instead consume a scoped `Handle` or a private record
+parameter may instead consume a scoped `Handle` or a scoped record
 of one or two scoped buffers. Each field counts toward the five-lane
 limit. Return one literal with one distinct `i64` input and an `i64`
 result. Use a fresh factory name
@@ -149,9 +149,10 @@ raw extraction, retransfer and manual release are rejected.
 takes a complete `Channels` record as the final argument. The compiler
 checks its exact nominal type before forwarding both buffers in field
 declaration order. A same-shaped record of another name is rejected.
-A library can export a scalar wrapper around a private factory. An
-imported or exported record lacks the local ownership contract, so
-it cannot serve as the capture even when its fields match.
+A library can export a scalar wrapper around a private factory.
+The client can also [import a nominal record declaration](STAGE6_SCOPES.md#importing-a-buffer-record)
+and move a locally acquired instance into its own factory. Acquisition,
+the closure and both releases remain in the same compilation unit.
 
 The caller's `using` block inherits the existing releases. Each runs
 once in reverse acquisition order after inner defers on fallthrough,

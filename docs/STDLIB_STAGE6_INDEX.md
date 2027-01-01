@@ -1,7 +1,7 @@
 # Runelle 2.0 / Stage-6 Standard Library Catalog (`stdlib/stage6/`)
 
-> **Catalog:** **96 modules** (`43,730` lines, `1,132` exported functions, `52` structs, `7` enums, `5` lexical services) across 11 domains.
-> **Architecture:** Pure Stage-6c/6d native Runelle modules compiled independently via content-hashed `RMI1` interfaces (`.rmi`) and linked solely with `runtime-stage6-vheap.c` and `libc.so.6`.
+> **Catalog:** **97 modules** (`43,802` lines, `1,133` exported functions, `52` structs, `7` enums, `5` lexical services) across 11 domains.
+> **Architecture:** Pure Stage-6c/6d native Runelle modules compiled independently via content-hashed `RMI1` interfaces (`.rmi`) and linked with the Stage-6 runtime. The optional TLS client requires OpenSSL 3 for live connections.
 > **Guarantees:** Zero Stage-4 legacy dependencies, zero LLVM/Node/Rust runtime overhead, 4-target cross-OS compilation (`x64-elf`, `win64-coff`, `arm64-elf`, `arm64-macho`) with bit-identical AArch64 `.text` words, deterministic safety (`exit 2`) and arithmetic (`exit 3`) traps, and zero-leak 64-bit generational virtual heap discipline (`r6_vheap_live_handles() == 0`).
 
 ---
@@ -152,6 +152,7 @@ node --test tests/stage6-stdlib-catalog.test.js
 | --- | --- | --- | --- |
 | `ip.runelle` | `s6_ip` | IPv4/IPv6 parse/format, CIDR subnet matching & private/loopback classification | Network addressing & policy predicates |
 | `url.runelle` | `s6_url` | `url_{parse,free,scheme,host,port,path,query,fragment,pct_encode,pct_decode,is_safe_public}` | RFC 3986 URL parser (incl. IPv6) & fail-closed SSRF guard |
+| `tls.runelle` | `s6_tls` | `tls_exchange` | [Bounded verified client](../tools/stage6/NATIVE.md#optional-tls-client) requiring the OpenSSL 3 runtime |
 | `http.runelle` | `s6_http` | `http_{parse_req,req_method,req_path,req_header,req_body,req_free,build_resp,parse_status,decode_chunked,route_match}` | HTTP/1.1 request/response framing, chunked decoding & `:param` routing |
 | `ws.runelle` | `s6_ws` | `ws_{encode_frame,decode_frame,frame_opcode,frame_fin,frame_masked,frame_payload,frame_consumed,frame_free}` | RFC 6455 WebSocket 7/16/64-bit wire framing & XOR masking |
 | `resp.runelle` | `s6_resp` | Redis RESP2/RESP3 frame encoder & streaming parser | Binary-safe request/response wire protocol |

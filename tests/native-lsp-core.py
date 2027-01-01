@@ -119,3 +119,69 @@ with tempfile.TemporaryDirectory(prefix='LSP proof ') as tmp:
         trial.unlink()
     assert list(root.iterdir()) == [lib] and lib.read_bytes() == provider.encode()
 print('PASS native Runelle LSP snapshots, reference edits, UTF-16, versions and refusals')
+
+with tempfile.TemporaryDirectory(prefix='Reference chain ') as tmp:
+    root = Path(tmp).resolve()
+    lib = root / 'price #1.runelle'
+    lib.write_bytes(provider.encode())
+    uri = lib.as_uri()
+    bridge = (root / 'bridge.runelle').as_uri()
+    app = (root / 'shop.runelle').as_uri()
+    source = ('module rates\r\nimport prices\r\n'
+              'export fn total(x: i64) -> i64 { /* 🌙 */ return charge(x) + charge(x) }\r\n')
+    mid = opened(bridge, source, 7)
+    main = opened(app, 'program\nimport rates\nfn main() -> i64 { return total(1i64) }\n', 3)
+    other = opened((root / 'other.runelle').as_uri(), provider.replace('prices','other'), 1)
+    args = ['--module', str(lib)]
+    prefix = source.splitlines()[2].split('charge')[0]
+    column = len(prefix.encode('utf-16-le')) // 2
+
+    def uses(i, include=True, version=7, shift=0, **extras):
+        return rpc('textDocument/references', i, textDocument=dict(uri=bridge, version=version),
+                   position=dict(line=2, character=column+shift),
+                   context=dict(includeDeclaration=include), **extras)
+
+    packets = [other, main, mid, uses(1), uses(2,False),
+               rpc('textDocument/definition',3,textDocument=dict(uri=app,version=3),
+                   position=dict(line=2,character=26))]
+    actual = session(core,*packets,args=args)
+    reference = session(oracle,*packets,args=args)
+    assert actual[0]['result']['capabilities']['referencesProvider']
+    for i in (1,2,3):
+        assert actual[i] == reference[i], (actual[i],reference[i])
+    assert [r['uri'] for r in actual[1]['result']] == [bridge,bridge,uri]
+    assert actual[2]['result'] == actual[1]['result'][:2]
+    assert actual[3]['result']['uri'] == bridge
+    # Reference server accepts full changes. Compare the final state after
+    # an incremental non-BMP edit against its full-buffer equivalent.
+    changed = source.replace('🌙','🌙🌙')
+    edit = rpc('textDocument/didChange',textDocument=dict(uri=bridge, version=8),
+               contentChanges=[insertion(prefix.index('🌙'),'🌙')])
+    stale = opened(bridge, 'bad', 7)
+    got = session(core,main,mid,edit,stale,uses(4,version=8,shift=2),uses(5),
+                  uses(6,version=8,shift=2,openVersions={bridge:7,app:3}),args=args)
+    wanted = session(oracle,main,opened(bridge,changed,8),uses(4,version=8,shift=2),args=args)
+    assert got[4] == wanted[4] and len(got[4]['result']) == 3
+    code(got[5],-32801)
+    code(got[6],-32801)
+    for invalid in (provider+'{', provider.replace('prices','missing'),
+                    provider.replace('export fn','fn'),provider.replace('export','import rates\nexport')):
+        recovered = session(core,main,mid,opened(uri,invalid,5),uses(1),
+                            rpc('textDocument/didClose',textDocument=dict(uri=uri)),uses(2),args=args)
+        assert recovered[1]['result'] == [] and recovered[2]['result'] == actual[1]['result'], recovered
+    # A consumer importing only rates cannot invoke prices.charge directly.
+    indirect = opened(app, 'program\nimport rates\nfn main() -> i64 { return charge(1i64) }\n', 4)
+    assert session(core,mid,indirect,uses(1),args=args)[1]['result'] == []
+    duplicate = opened((root / 'duplicate.runelle').as_uri(),provider,2)
+    assert session(core,mid,duplicate,uses(1),args=args)[1]['result'] == []
+    select = opened(bridge,source.replace('import prices','import prices.charge'),7)
+    selected = session(core,select,uses(1),args=args)
+    assert selected[1] == session(oracle,select,uses(1),args=args)[1]
+    assert len(selected[1]['result']) == 4
+    refused = session(core,main,mid,opened(uri,provider,5),
+                      rpc('textDocument/rename',1,textDocument=dict(uri=bridge,version=7),
+                          position=dict(line=2,character=column),newName='bill'),uses(2,'yes'))
+    code(refused[1],-32602)
+    code(refused[2],-32602)
+    assert list(root.iterdir()) == [lib] and lib.read_bytes() == provider.encode()
+print('PASS scoped references, direct visibility, import chains, incremental recovery')
