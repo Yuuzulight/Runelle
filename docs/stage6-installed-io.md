@@ -73,7 +73,7 @@ via explicit extern declarations. The HTTP and WebSocket source modules provide
 protocol helpers. The default installed object contains disabled TLS and
 WebSocket challenge stubs. A program requiring them needs a separately built
 full runtime with `R6_OPENSSL`, OpenSSL 3, trusted roots and explicit native
-linkage. See [TLS setup](stage6-tls.md). Do not retry TLS failures in plaintext.
+linkage. Use the [optional client builder](../tools/stage6/NATIVE.md#optional-tls-client) with a matching target kit. See [TLS setup](stage6-tls.md). Do not retry TLS failures in plaintext.
 
 From the checkout, run `python3 tests/stage6-installed-io.py "$PREFIX"` on
 Linux x64. It uses the installed CLI, installed sources and installed runtime

@@ -1,0 +1,23 @@
+spell
+import meter
+
+extern art r6_free(h:Handle)->i64
+extern art r6_print_i64(n:i64)->i64
+extern art r6_vheap_live_handles()->u64
+
+// Only scalar readings cross the call boundary.
+art reader(data:Stereo)->owned Fn(i64)->i64 {
+  return |i:i64|->i64 { weighted(data.left[i], data.right[i]) }
+}
+
+art main()->i64 {
+  using raw = Stereo { right:"CD", left:"AB" } {
+    using preview = borrow(raw) { ward preview.left[0] == 65 }
+    using read = reader(move(raw)) {
+      ward r6_vheap_live_handles() == 2u64
+      r6_print_i64(read(0) + read(1))
+    }
+    ward r6_vheap_live_handles() == 0u64
+  }
+  return 0
+}

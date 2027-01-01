@@ -267,6 +267,86 @@ try {
   const imports=['--import-rmi',dep+'.rmi'];
   check(header+main(''),'',imports);
   check(header+reader+main(''),undefined,imports);
+  // Import the nominal declaration. Only the client acquires or drops buffers.
+  const modules=path.join(__dirname,'../examples/stage6/ergonomics/modules');
+  const provider=path.join(modules,'meter.runelle');
+  const app=fs.readFileSync(path.join(modules,'readings.runelle'),'utf8');
+  const meter=path.join(dir,'meter');
+  execFileSync(compiler,[provider,'--lib','--emit-rmi',meter+'.rmi','-o',meter+'.o'],opts);
+  const flags=['--import-rmi',meter+'.rmi'];
+  for (const mode of [[],['-O0'],['-g'],['-g','-O0']])
+    check(app,'397\n',[...flags,...mode],[meter+'.o']);
+  const imported=src=>src.replace('program','program import foreign').replace(pair,'');
+  check(imported(stressPair),'',imports);
+  for (const [stop,v,log] of [[1,-1,'10'],[2,-2,'120'],[3,-3,'12320'],[0,134,'12320']])
+    check(imported(pairErrors)+main('geis result('+stop+')=='+v),
+      Array.from(log,n=>n+'\n').join(''),imports);
+  check(imported(runPair(capture('trace(f(2))'))),2,imports);
+  const both=[...flags,...imports];
+  check(app.replace('import meter','import meter import foreign'),'397\n',both,[meter+'.o']);
+  for (const [from,to] of [
+    ['import meter',''],['import meter','import foreign'],['reader(move(raw))','reader(raw)'],
+    ['move(raw)','move(raw.left)'],['move(raw)','borrow(raw)'],['art reader','export art reader'],
+    ['weighted(data.left[i], data.right[i])','data.left[i]=1 0'],
+    ['weighted(data.left[i], data.right[i])','r6_free(data.right)'],
+    ['ward r6_vheap_live_handles() == 0u64','raw.left[0]=0'],
+    ['r6_print_i64(read(0) + read(1))','using again=borrow(raw){}'],
+    ['using read = reader(move(raw))','defer r6_print_i64(0) using read = reader(move(raw))'],
+    ['import meter','import meter form Stereo{left:Handle,right:Handle}']
+  ]) {
+    assert(app.includes(from));
+    check(app.replace(from,to),undefined,both);
+  }
+  // Same fields under a different nominal ID, in both CLI import orders.
+  const wrong=app.replace('import meter','import meter import foreign').replace('raw = Stereo','raw = Pair');
+  check(wrong,undefined,both);
+  check(wrong,undefined,[...imports,...flags]);
+  const consumer=imported(runPair(capture('geis f(0)==132')));
+  let serial=0;
+  function other(source) {
+    const file=path.join(dir,'dep'+serial++);
+    fs.writeFileSync(file+'.runelle',source);
+    execFileSync(compiler,[file+'.runelle','--lib','--emit-rmi',file+'.rmi','-o',file+'.o'],opts);
+    return ['--import-rmi',file+'.rmi'];
+  }
+  const collision=other('module different export '+pair);
+  const duplicate=other('module foreign export struct Extra{h:Handle}');
+  for (const depFlags of [collision,duplicate]) {
+    check(consumer,undefined,[...imports,...depFlags]);
+    check(consumer,undefined,[...depFlags,...imports]);
+  }
+  check(consumer,undefined,other('module foreign export struct Pair{left:i64,right:Handle}'));
+  check(consumer,undefined,other('module foreign export struct Pair{left:Handle,right:Handle,x:Handle}'));
+  check(consumer.replace('right:"CD",','').replace('+p.right[i]','').replace('==132','==65'),'',
+    other('module foreign export struct Pair{left:Handle}'));
+  // Stale checksum and correctly rehashed but invalid declarations.
+  const wire=fs.readFileSync(dep+'.rmi','utf8');
+  function stamp(text) {
+    const payload=text.slice(27,-4);
+    let h=14695981039346656037n;
+    for (const c of Buffer.from(payload)) h=BigInt.asUintN(64,(h^BigInt(c))*1099511628211n);
+    return text.replace(/^HASH .+$/m,'HASH '+h.toString(16).padStart(16,'0'));
+  }
+  assert.equal(stamp(wire),wire);
+  for (const bad of [wire.replace('inc','add'),wire.slice(0,-1),wire+'END\n',
+    stamp(wire.replace('sysv-x64','other')),stamp(wire.replace('right:','left:')),
+    stamp(wire.replace('Pair 2','Pair 02')),stamp(wire.replace('left:Handle','left:str')),
+    stamp(wire.replace('MODULE foreign','MODULE foreign\nMODULE foreign'))]) {
+    assert.notEqual(bad,wire);
+    const file=path.join(dir,'bad.rmi');
+    fs.writeFileSync(file,bad);
+    check(imported(header+reader+main('')),undefined,['--import-rmi',file]);
+  }
+  // A second library imports the type and exports only a checked scalar call.
+  const wrap=path.join(dir,'wrap');
+  fs.writeFileSync(wrap+'.runelle','module wrap import foreign\nextern fn r6_free(h:Handle)->i64\n'+reader+
+    'export fn getSum(i:i64)->i64{'+input(capture('return inc(f(i))'))+' return 0}');
+  execFileSync(compiler,[wrap+'.runelle',...imports,'--lib','--emit-rmi',wrap+'.rmi','-o',wrap+'.o'],opts);
+  const published=fs.readFileSync(wrap+'.rmi','utf8');
+  assert.match(published,/^FN getSum 1 i64 -> i64$/m);
+  assert.doesNotMatch(published,/Pair|Handle|make|__clos/);
+  check(pre+main('geis getSum(0)==133 && getSum(1)==135'),'',
+    ['--import-rmi',wrap+'.rmi'],[wrap+'.o',dep+'.o']);
   // A library may keep the entire owner private and export a scalar wrapper.
   const lib=path.join(dir,'channels');
   fs.writeFileSync(lib+'.runelle','module channels\nextern fn r6_free(h:Handle)->i64\n'+pair+reader+

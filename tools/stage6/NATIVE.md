@@ -208,3 +208,57 @@ python3 -I tests/native-container.py tools.tar.gz "$EXPECTED_SHA256"
 This optional smoke test imports only the tools, a shell, host link tools
 and runtime libraries. It runs as an unprivileged user with no network
 or host mounts and removes the temporary image. It never pulls images.
+
+## Optional TLS client
+
+Keep the original authenticated target-linked kit alongside its trusted
+Python installation. The installed runtime object has disabled TLS stubs.
+For a program importing `s6_tls`, build from the kit root with Python 3.10+
+and a maintained OpenSSL 3 development package. This example assumes a new
+output path under an existing private directory outside the kit.
+
+```sh
+python3 -I tools/stage6/build-tls.py "../developer tools" ../client.runelle ../client
+```
+
+The helper checks the kit inventory, host target, installed compiler and TLS
+module. It invokes installed `runelle2 build` to compile the module and
+application, then links the kit's full runtime with `R6_OPENSSL`. Only a
+single program importing this module is supported. The output directory
+must allow hard links for exclusive publication. Never use an untrusted
+kit, installation, compiler environment or directory. The helper does not
+modify the installed runtime or install system dependencies.
+
+Linux uses system headers and libraries by default. On Apple Silicon set
+`OPENSSL_ROOT_DIR` to the trusted OpenSSL 3 prefix. On Windows use the x64
+MSVC developer prompt, set that variable and put its bin directory on PATH
+for the DLLs. Windows expects libssl.lib and libcrypto.lib in lib/VC/x64/MD
+or lib. Use an .exe output name. Keep host libraries updated. Configure
+OpenSSL's trusted CA bundle and directory using SSL_CERT_FILE and SSL_CERT_DIR
+as necessary. System keychains may differ from OpenSSL's trust paths.
+
+```text
+import s6_tls
+// host and request are live Handle values owned by the caller.
+let reply = tls_exchange(host, port, request, 65536u64, 5000, 0u64)
+if u64(reply) == 0u64 { return 1 }
+// Consume the binary response here, then release it.
+r6_free(reply)
+```
+
+Use a service that knows the request framing and sends a TLS close
+notification after one response. A peer waiting for the client to finish
+first can time out. The client verifies the certificate chain and DNS or
+IP subject alternative name. It neither parses HTTP nor supports persistent
+sessions. Request and reply sizes are each limited to 1 MiB. The fourth
+argument is a byte ceiling. A valid empty reply has a nonzero handle.
+
+The fifth argument is one monotonic budget of 1–86400000 ms for resolution,
+connect, handshake, request, response and close. Pass zero or a live Runelle
+atomic as the last argument. Keep the atomic alive and leave it nonzero
+after requesting cancellation until the call returns. A nested network
+scope is refused. OS DNS workers can finish later. Scheduling, trust-store
+access and local CPU work can add latency. Keep input bytes stable during
+the call. Failure including timeout, cancellation, overflow or premature
+EOF returns zero and discards partial data. The peer may already have
+received the request. Avoid automatic replay and plaintext fallback.

@@ -1,8 +1,8 @@
 # First program with the Runelle 2.0 draft SDK
 
-**Linux x64 · Stage 6 · R9 · `1910299d44a41c6837c953d61e9939e75ec8c71d`**
+**Linux x64 · Stage 6 · R10 · `52f02a39bdf8bdf17d79d3f9af66b088ca9521f2`**
 
-Linux x64 review kit SHA-256 `5905a6372f2a4338e44c6122b9f4461b0a73c5d2c702a2b2d6b5630d23a25633`. Verify this digest through an authenticated channel. This pin applies to one Linux build. Other hosts and toolchains require separate receipts.
+Linux x64 review kit SHA-256 `fdf838cb1e81e88d4a963ec1e4aec43bf62c642122241822a07f03fa433dca9c`. Verify this digest through an authenticated channel. This pin applies to one Linux build. Other hosts and toolchains require separate receipts.
 Use this guide with a trusted target-linked kit supplied for this review.
 The [stable v1.2.0 downloads](https://github.com/Yuuzulight/Runelle/releases/tag/v1.2.0)
 use a separate toolchain and edition. They do not supply this draft.
@@ -26,7 +26,7 @@ prefix and keep the whole installed tree together.
 
 ```sh
 set -eu
-test "${SDK_SHA256:?missing trusted kit digest}" = "5905a6372f2a4338e44c6122b9f4461b0a73c5d2c702a2b2d6b5630d23a25633"
+test "${SDK_SHA256:?missing trusted kit digest}" = "fdf838cb1e81e88d4a963ec1e4aec43bf62c642122241822a07f03fa433dca9c"
 printf '%s  kit.tar.gz\n' "${SDK_SHA256:?missing trusted kit digest}" | sha256sum -c -
 tar -xzf kit.tar.gz
 cd runelle-2.0.0-stage6-linux-x64
@@ -35,11 +35,11 @@ import json
 from pathlib import Path
 m = json.loads(Path("MANIFEST.json").read_bytes())
 if (m["gitSha"], m["version"], m["target"], m["compiler"]["kind"]) != (
-    "1910299d44a41c6837c953d61e9939e75ec8c71d", "2.0.0", "linux-x64", "executable"
+    "52f02a39bdf8bdf17d79d3f9af66b088ca9521f2", "2.0.0", "linux-x64", "executable"
 ):
     raise SystemExit("Wrong SDK revision, target or compiler kind")
 PY
-python3 -I tools/stage6/install-native.py "$HOME/runelle-r9"
+python3 -I tools/stage6/install-native.py "$HOME/runelle-r10"
 ```
 
 ## Scaffold, check, test and run
@@ -49,7 +49,7 @@ filesystem that permits execution. This example has no remote dependencies.
 
 ```sh
 set -eu
-export PATH="$HOME/runelle-r9/bin:$PATH"
+export PATH="$HOME/runelle-r10/bin:$PATH"
 runelle2 --version
 test "$(runelle2 --version)" = "runelle 2.0.0-stage6"
 runelle2 pkg init demo hello

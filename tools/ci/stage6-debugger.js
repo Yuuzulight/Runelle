@@ -109,7 +109,16 @@ function verify(target, folder, cwd, hashes) {
           '/link', '/INCREMENTAL:NO', '/DEBUG:FULL', '/PDBALTPATH:%_PDB%');
       } else {
         run(mac ? 'clang' : 'cc', 'runtime-stage6-vheap.o', ...objects, ...(mac ? [] : ['-Wl,-z,noexecstack']), '-o', exe);
-        if (mac) run('dsymutil', exe);
+        if (mac) {
+          run('dsymutil', exe);
+          // dsymutil can succeed with an empty dSYM. Require the linked
+          // line tables before launching either native debugger fixture.
+          const lines = run('dwarfdump', '--debug-line', exe + '.dSYM');
+          for (const obj of objects) {
+            const file = obj.slice(mode.length + 1, -4) + '.runelle';
+            assert.ok(lines.includes(file), 'missing linked dSYM lines for ' + file);
+          }
+        }
       }
       assert.equal(run(path.join(cwd, exe)), '');
       return exe;

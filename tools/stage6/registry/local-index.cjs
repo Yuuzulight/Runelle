@@ -97,7 +97,7 @@ function archive({name, version, deps = {}, files = {}}) {
   return body;
 }
 
-function snapshots(rows, serial, expires, keyDir) {
+function snapshots(rows, serial, expires, keyDir, faults) {
   requireValid(Array.isArray(rows) && rows.length > 0 && rows.length <= 4096, 'invalid fixture size');
   const packages = new Map(), routes = new Map(), keys = new Map();
   for (const row of rows) {
@@ -129,14 +129,23 @@ function snapshots(rows, serial, expires, keyDir) {
     const envelope = Buffer.from(sign(Buffer.from(payload)) + '\n' + payload);
     requireValid(envelope.length <= 256 * 1024, 'index too large');
     routes.set(prefix + 'signed-index', envelope);
+    // Pre-sign fixed negative controls at setup. No request-driven signing.
+    if (faults) {
+      for (const [kind, counter, until] of [['expired', serial, '1'], ['rollback', '1', expires]]) {
+        const alternate = payload.replace(' ' + serial + ' ' + expires + '\n',
+          ' ' + counter + ' ' + until + '\n');
+        faults.set(kind + prefix + 'signed-index', Buffer.from(sign(Buffer.from(alternate)) + '\n' + alternate));
+      }
+    }
   }
   return {routes, keys};
 }
 
-async function startIndex(rows, {tls, serial = 1, expires = Math.floor(Date.now()/1000) + 3600} = {}) {
+async function startIndex(rows, {tls, testFault, serial = 1, expires = Math.floor(Date.now()/1000) + 3600} = {}) {
   const keyDir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), 'rn-index-keys-'));
   try {
-    const {routes, keys} = snapshots(rows, positive(serial), positive(expires), keyDir);
+    const faults = testFault && new Map();
+    const {routes, keys} = snapshots(rows, positive(serial), positive(expires), keyDir, faults);
     const requests = [];
     let authority;
     // TLS is available only to in-process tests with explicit ephemeral material.
@@ -148,8 +157,16 @@ async function startIndex(rows, {tls, serial = 1, expires = Math.floor(Date.now(
       if (req.headers.host !== authority) return res.writeHead(400).end();
       if (req.method !== 'GET') return res.writeHead(405, {Allow: 'GET'}).end();
       // Exact, unnormalized request targets only. No filesystem routing.
-      const body = routes.get(req.url);
+      let body = routes.get(req.url);
       if (!body) return res.writeHead(404).end();
+      if (testFault) {
+        const kind = testFault(req.url);
+        if (kind === 'tamper') {
+          body = Buffer.from(body);
+          body[0] = body[0] === 48 ? 49 : 48;
+        } else if (kind) body = faults.get(kind + req.url);
+        if (!body) return res.writeHead(500).end();
+      }
       if (requests.length < 4096) requests.push(req.url);
       res.setHeader('Content-Type', req.url.endsWith('/archive') ? 'application/json' : 'text/plain');
       res.setHeader('X-Runelle-Yanked', 'false');

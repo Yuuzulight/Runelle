@@ -407,6 +407,7 @@ fn query(s: Handle,t: Handle,id: Handle,mode: i64,p: i64) -> i64 {
   let k = locate(s,BASE,n,uri)
   if k < 0 {
     if mode == 1 { return result(id,"null") }
+    if mode >= 4 { return result(id,"[]") }
     return fail(id,32602)
   }
   let v = lookup(t,d,"version")
@@ -414,7 +415,7 @@ fn query(s: Handle,t: Handle,id: Handle,mode: i64,p: i64) -> i64 {
   let pos = offset(t,lookup(t,p,"position"),ref_at(s,k+1))
   if pos < 0 { return fail(id,32602) }
   let name = string_at(t,lookup(t,p,"newName"))
-  if mode > 1 && (r6_get64(s,RENAME) == 0 || r6_get64(s,SNAP) != 0) { return fail(id,32602) }
+  if (mode == 2 || mode == 3) && (r6_get64(s,RENAME) == 0 || r6_get64(s,SNAP) != 0) { return fail(id,32602) }
   if mode == 3 && (u64(name) == 0u64 || r6_len(name) > 128u64) { return fail(id,32602) }
   let docs = r6_alloc(576u64)
   r6_copy(docs,0u64,s,u64(BASE)*8u64,u64(n)*24u64)
@@ -452,7 +453,7 @@ fn dispatch(s: Handle,t: Handle,id: Handle) -> i64 {
     let edit = lookup(t,lookup(t,caps,"workspace"),"workspaceEdit")
     if kind(t,lookup(t,edit,"documentChanges")) != 116 || r6_get64(s,SNAP) != 0 { r6_set64(s,RENAME,0) }
     let enabled = if r6_get64(s,RENAME) != 0 { "{\"prepareProvider\":true}" } else { "false" }
-    let prefix = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":2,\"definitionProvider\":true,\"renameProvider\":"
+    let prefix = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":2,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":"
     result(id,lsp_append(prefix,lsp_append(enabled,"}}")))
     r6_set64(s,PHASE,1)
   } else if phase == 0 { fail(id,32002) }
@@ -461,6 +462,12 @@ fn dispatch(s: Handle,t: Handle,id: Handle) -> i64 {
     r6_set64(s,PHASE,2)
     result(id,"null")
   } else if named(t,method,"textDocument/definition") != 0 { query(s,t,id,1,p) }
+  else if named(t,method,"textDocument/references") != 0 {
+    let context = lookup(t,p,"context")
+    let flag = kind(t,lookup(t,context,"includeDeclaration"))
+    if kind(t,context) != 123 || (flag != 116 && flag != 102) { fail(id,32602) }
+    else { query(s,t,id,if flag == 116 { 5 } else { 4 },p) }
+  }
   else if named(t,method,"textDocument/prepareRename") != 0 { query(s,t,id,2,p) }
   else if named(t,method,"textDocument/rename") != 0 { query(s,t,id,3,p) }
   else { fail(id,32601) }

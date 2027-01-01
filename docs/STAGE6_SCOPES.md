@@ -122,12 +122,57 @@ fields read-only during calls. An unnamed adjacent compiler local holds the seco
 Both fields share the named binding's access state. No field can be
 moved individually, copied out as a handle, captured, passed, explicitly
 freed or returned. Only checked byte reads, stores and `.len()` are
-available. Exported, imported, mixed, nested and larger records are
-ineligible. Ordinary records retain their existing by-value semantics.
+available. A record exported by the current unit, a mixed or nested
+record, or a record with more than two fields remains ineligible.
+Ordinary records retain their existing by-value semantics.
 
 On Linux x64, run `node tests/stage6-owned-records.js <compiler> <runtime.o>`
 and `node tests/stage6-owned-pairs.js <compiler> <runtime.o>` to check
 ownership, partial acquisition, early exits and nominal field access.
+
+## Importing a buffer record
+
+[Meter](../examples/stage6/ergonomics/modules/meter.runelle) exports a
+two-field `Stereo` declaration and a scalar function.
+[Readings](../examples/stage6/ergonomics/modules/readings.runelle) says
+`import meter` before its factory, constructs the buffers in a local
+`using` block and consumes both with `reader(move(raw))`. The closure
+passes only checked byte values to the separately compiled function.
+The example prints `397` and checks for zero remaining handles.
+
+From the repository root on Linux x64, set `rc6` to the self-hosted compiler
+and `runtime` to its Stage 6 runtime object. Run
+
+```sh
+set -eu
+src=examples/stage6/ergonomics/modules
+out=$(mktemp -d)
+"$rc6" "$src/meter.runelle" --lib --emit-rmi "$out/meter.rmi" -o "$out/meter.o"
+"$rc6" "$src/readings.runelle" --import-rmi "$out/meter.rmi" -o "$out/readings.o"
+cc -no-pie "$out/readings.o" "$out/meter.o" "$runtime" -Wl,-z,noexecstack -o "$out/readings"
+"$out/readings"
+```
+
+Supply the matching `--import-rmi` file and declare the module in the
+source before using its type. Both are required for scoped ownership.
+The compiler checks the RMI1 header, payload checksum, module name,
+ABI line and terminator. The checksum detects stale edits. Use trusted
+interfaces and matching object files from the same build. The checksum
+does not authenticate a provider or identify its implementation.
+
+The unqualified record name must resolve uniquely across loaded
+interfaces. Two providers of the same name are ambiguous in either
+order. Two different names with identical fields remain distinct.
+The imported record must have one or two distinct `Handle` fields.
+The client acquires fresh buffers in initializer order, moves the
+whole record, borrows it read-only during calls and releases it in
+reverse acquisition order on structured exit.
+
+The client does not re-export imported declarations. A library can keep
+this ownership local and export an ordinary scalar wrapper. RMI1 still
+has no transfer contract for passing live owners, destructors or closure
+environments between modules. General imported functions keep their
+existing flattened parameter convention.
 
 ## Cleanup on a lexical exit
 

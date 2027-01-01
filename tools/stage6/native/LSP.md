@@ -38,12 +38,12 @@ runelle2-lsp-core --stdio --open-module-rename
 ```
 
 The installed core handles JSON-RPC framing, initialization, incremental or
-full document synchronization, definition, prepareRename, rename, shutdown
+full document synchronization, definition, references, prepareRename, rename, shutdown
 and exit in compiled Runelle. Its private C++ adapter sets binary stdin on
 Windows and reads only regular, explicit startup files. Use trusted stable
 local paths, without links. No workspace scan, client-driven file loading,
 source execution or edit application occurs. Use the existing
-`runelle2-lsp --stdio` for diagnostics, hover, completion, references, other
+`runelle2-lsp --stdio` for diagnostics, hover, completion, other
 requests or broader grammar support. Neither server delegates requests.
 
 The core accepts up to 16 open buffers and eight startup snapshots. An open
@@ -60,11 +60,22 @@ and the optional complete `openVersions` map described above. Discard any
 reply after a local change or close/reopen, even with a reused version.
 
 Lookup covers a conservative subset of program/module units, a single
-one-hop import per unit, and simple i64 functions with zero or one argument,
-return expressions and direct calls. Edits additionally require no startup
-snapshots, synchronized open consumers, negotiated documentChanges and
-unambiguous bindings across all units. Selective dotted imports can supply
-definitions for editor compatibility. R5 rejects them during compilation,
+direct import per unit, and simple i64 functions with zero or one argument,
+return expressions and direct calls.
+
+Find References (`textDocument/references`) requires a Boolean
+`context.includeDeclaration`. The server returns locations in URI and
+source order across synchronized buffers and explicit startup snapshots.
+Navigation follows acyclic module chains, but a caller sees only its own
+functions and direct imports. Unrelated modules may reuse a name. A
+missing, ambiguous or unsupported binding yields no locations. A stale
+version yields ContentModified. Limits include 256 symbol occurrences and
+128 matches. The core does not report partial results.
+
+Edits additionally require a one-hop workspace, globally unambiguous
+function names, no startup snapshots, synchronized open consumers and
+negotiated documentChanges. Selective dotted imports support definitions
+and references for editor compatibility. The compiler rejects them,
 so the core refuses their rename. Unsupported programs return no definition
 or a refused rename. This index does not certify compiler acceptance.
 

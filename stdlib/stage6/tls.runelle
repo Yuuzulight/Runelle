@@ -1,0 +1,71 @@
+// One authenticated, EOF-delimited exchange. Requires the OpenSSL 3 runtime.
+// Inputs are borrowed. Free the nonzero response even if its length is zero.
+module s6_tls
+
+extern fn r6_net_begin(ms: i64, cancel: u64) -> i64
+extern fn r6_net_end() -> i64
+extern fn r6_tls_connect(host: Handle, port: i64) -> Handle
+extern fn r6_tls_write(client: Handle, data: Handle) -> i64
+extern fn r6_tls_read(client: Handle, count: i64) -> Handle
+extern fn r6_tls_close(client: Handle) -> i64
+extern fn r6_len(data: Handle) -> u64
+extern fn r6_alloc(size: u64) -> Handle
+extern fn r6_free(data: Handle) -> i64
+extern fn r6_realloc(data: Handle, size: u64) -> Handle
+extern fn r6_copy(dst: Handle, pos: u64, src: Handle, start: u64, n: u64) -> i64
+
+fn tls_receive(client: Handle, limit: u64) -> Handle {
+  let response = r6_alloc(limit)
+  let mut used = 0u64
+  while true {
+    // Read one byte beyond the remaining allowance to distinguish a full
+    // response followed by close_notify from a truncated prefix.
+    let remaining = limit - used
+    let want = if remaining < 16384u64 { i64(remaining) + 1 } else { 16384 }
+    let part = r6_tls_read(client,want)
+    if u64(part) == 0u64 {
+      r6_free(response)
+      return Handle(0u64)
+    }
+    let n = r6_len(part)
+    if n == 0u64 {
+      r6_free(part)
+      return r6_realloc(response,used)
+    }
+    if n > remaining {
+      r6_free(part)
+      r6_free(response)
+      return Handle(0u64)
+    }
+    r6_copy(response,used,part,0u64,n)
+    r6_free(part)
+    used = used + n
+  }
+  return Handle(0u64)
+}
+
+// No retry. Failure may occur after the peer received the request.
+export fn tls_exchange(host: Handle, port: i64, request: Handle, limit: u64, ms: i64, cancel: u64) -> Handle {
+  if u64(host) == 0u64 || u64(request) == 0u64 { return Handle(0u64) }
+  if port < 1 || port > 65535 || limit > 1048576u64 { return Handle(0u64) }
+  let n = r6_len(request)
+  if n > 1048576u64 || r6_net_begin(ms,cancel) != 0 { return Handle(0u64) }
+  let client = r6_tls_connect(host,port)
+  let mut result = Handle(0u64)
+  if u64(client) != 0u64 {
+    if r6_tls_write(client,request) == i64(n) {
+      result = tls_receive(client,limit)
+    }
+    let closed = r6_tls_close(client)
+    if closed != 0 && u64(result) != 0u64 {
+      r6_free(result)
+      result = Handle(0u64)
+    }
+  }
+  let status = r6_net_end()
+  if status != 0 && u64(result) != 0u64 {
+    r6_free(result)
+    return Handle(0u64)
+  }
+  return result
+}
