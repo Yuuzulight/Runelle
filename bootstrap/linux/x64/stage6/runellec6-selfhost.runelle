@@ -898,6 +898,7 @@ fn debug_enabled() -> i64 { return r6_sget(u64(D_DEBUG)) }
 fn ir_count() -> i64 { return r6_sget(u64(F_IR_CNT)) }
 fn vr_count() -> i64 { return r6_sget(u64(F_VR_CNT)) }
 fn local_count() -> i64 { return r6_sget(u64(F_LOC_CNT)) }
+fn struct_count() -> i64 { return r6_sget(u64(G_STRUCT_CNT)) }
 fn max_call_args() -> i64 { return r6_sget(u64(F_MAX_CALL_ARGS)) }
 fn current_statement() -> i64 { return r6_sget(u64(D_STMT)) }
 fn input_position() -> i64 { return r6_sget(u64(G_POS)) }
@@ -1911,7 +1912,7 @@ fn expect_ident() -> i64 { if token_kind() != TK_IDENT { diagnostic(source_posit
 // ============================================================================
 
 fn find_struct(sym: i64) -> i64 {
-  let cnt = get(G_STRUCT_CNT)
+  let cnt = struct_count()
   let mut i = 0
   while i < cnt {
     if get(struct_entry(i)) == sym { return i }
@@ -2334,7 +2335,7 @@ fn intern_fnsig(is_clos: i64, rty: i64, pcnt: i64, args_off: i64) -> i64 {
   }
   let mut csid = -1
   if is_clos != 0 {
-    csid = get(G_STRUCT_CNT)
+    csid = struct_count()
     chk(csid < 128)
     put(G_STRUCT_CNT, csid + 1)
     let fstart = get(G_SFIELD_CNT)
@@ -2375,7 +2376,7 @@ fn intern_fnsig_from_fn(fid: i64) -> i64 {
 }
 
 fn struct_add_canon2(sname: i64, f0_sym: i64, f0_ty: i64, f1_sym: i64, f1_ty: i64, is_exp: i64) -> i64 {
-  let sid = get(G_STRUCT_CNT)
+  let sid = struct_count()
   chk(sid < 128)
   put(G_STRUCT_CNT, sid + 1)
   let fstart = get(G_SFIELD_CNT)
@@ -2434,7 +2435,7 @@ fn instantiate_generic_struct(gsym: i64, argc: i64, args_off: i64) -> i64 {
   put(G_POS, get(gb + 6))
   next_tok()
   expect_ch(123)
-  let sid = get(G_STRUCT_CNT)
+  let sid = struct_count()
   chk(sid < 128)
   put(G_STRUCT_CNT, sid + 1)
   let fstart = get(G_SFIELD_CNT)
@@ -2535,8 +2536,10 @@ fn find_src_lparen_before() -> i64 {
 // pops it at compile time, so sibling branches see the same registrations.
 // Parallel registration origins for all 768 cleanup entries.
 const D_CLEAN: i64 = 1939000
+fn cleanup_depth() -> i64 { return r6_sget(u64(F_CLEAN_SP)) }
+
 fn push_cleanup(fid: i64, arg: i64, ty: i64) -> i64 {
-  let n = get(F_CLEAN_SP)
+  let n = cleanup_depth()
   chk(n < 768)
   put(D_CLEAN + n, current_statement())
   let b = CLEAN_BASE + n * 3
@@ -2547,7 +2550,7 @@ fn push_cleanup(fid: i64, arg: i64, ty: i64) -> i64 {
 
 fn emit_cleanup(mark: i64) -> i64 {
   let origin = current_statement()
-  let mut n = get(F_CLEAN_SP)
+  let mut n = cleanup_depth()
   while n > mark {
     n = n - 1
     put(D_STMT, get(D_CLEAN + n))
@@ -2651,7 +2654,7 @@ fn buffer_fields(sid: i64) -> i64 {
       i = i + 1
     }
     i = 0
-    while i < get(G_STRUCT_CNT) {
+    while i < struct_count() {
       chk(i == sid || get(struct_entry(i)) != get(b))
       i = i + 1
     }
@@ -2675,22 +2678,50 @@ fn owner_field(b: i64, sym: i64) -> i64 {
   return get(b + fi * 8 + 3)
 }
 
-// For scoped buffers (+7 = 1 or 2), +5 is the cleanup depth and
-// +6 is the compile-time state: exclusive 0, shared 1, consumed 2.
+// For scoped buffers (+7 = 1 or 2), +5 holds the cleanup depth (at
+// most 768) in ten bits. Fresh owners also remember their direct
+// lexical owner + 1 above it. Branch/loop/borrow blocks have no owner.
+// +6 is exclusive 0, shared 1, consumed 2, consumed with parent 3.
 // Aliases retain the exact nominal type and vreg. No handle expression
 // or extra allocation is introduced.
 fn consume_owner(owner: i64, src: i64) -> i64 {
   chk(src >= 0 && owner == src)
   let b = local_entry(src)
-  chk(get(b + 6) == 0 && get(b + 5) == get(F_CLEAN_SP))
+  chk(get(b + 6) == 0 && (get(b + 5) & 1023) == cleanup_depth())
   return put(b + 6, 2)
 }
 
-fn transfer_buffer(name: i64, owner: i64, moving: i64) -> i64 {
-  next_tok() expect_ch(40)
+fn owner_source() -> i64 {
+  expect_ch(40)
   let src = loc_find(expect_ident())
   expect_ch(41)
   chk(src >= 0)
+  return src
+}
+
+fn move_source() -> i64 {
+  chk(short_name(expect_ident()) == 0x6d6f7665)
+  return owner_source()
+}
+
+// Transfer a complete cleanup suffix without reallocating, pushing
+// new releases or changing acquisition order. Both moves are pure.
+fn join_owners(owner: i64, a: i64, b: i64) -> i64 {
+  chk(a != b && (owner == a || owner == b))
+  let inner = local_entry(owner)
+  let parent = if owner == a { b } else { a }
+  let outer = local_entry(parent)
+  chk(get(inner + 7) == 1 && get(outer + 7) == 1)
+  chk(shr64(get(inner + 5), 10) == parent + 1)
+  chk(get(outer + 6) == 0 && (get(outer + 5) & 1023) + 1 == cleanup_depth())
+  consume_owner(owner, owner)
+  put(outer + 6, 2)
+  return put(inner + 6, 3)
+}
+
+fn transfer_buffer(name: i64, owner: i64, moving: i64) -> i64 {
+  next_tok()
+  let src = owner_source()
   let b = local_entry(src)
   let kind = get(b + 7)
   let prev = get(b + 6)
@@ -2704,7 +2735,7 @@ fn transfer_buffer(name: i64, owner: i64, moving: i64) -> i64 {
     // that registration on fallthrough. Both scopes share the same
     // outer watermark, so later defers still unwind normally.
     consume_owner(owner, src)
-    put(dest + 5, get(F_CLEAN_SP))
+    put(dest + 5, cleanup_depth())
     parse_block(id)
   } else {
     put(b + 6, 1)
@@ -2763,13 +2794,19 @@ fn parse_using(owner: i64) -> i64 {
     chk(first >= 0)
     expect_ch(58)
   }
-  let mut h = acquire_buffer(drop)
+  let joining = count == 2 && token_kind() == TK_IDENT && short_name(token_value()) == 0x6d6f7665
+  let mut h = if joining { move_source() } else { acquire_buffer(drop) }
   let mut other = -1
   if count == 2 {
     expect_ch(44)
     chk(expect_ident() == struct_field_sym(sid, 1 - first))
     expect_ch(58)
-    let second = acquire_buffer(drop)
+    let mut second = if joining { move_source() } else { acquire_buffer(drop) }
+    if joining {
+      join_owners(owner, h, second)
+      h = local_vr(h)
+      second = local_vr(second)
+    }
     if first == 0 { other = second } else { other = h h = second }
   }
   if sid >= 0 { expect_ch(125) }
@@ -2777,7 +2814,7 @@ fn parse_using(owner: i64) -> i64 {
   let id = loc_add_scalar(name, if sid < 0 { TY_HANDLE } else { TY_STRUCT_BASE + sid }, 0, h)
   put(local_entry(id) + 7, if sid < 0 { 1 } else { 2 })
   if count == 2 { loc_add_scalar(0, TY_HANDLE, 0, other) }
-  put(local_entry(id) + 5, get(F_CLEAN_SP))
+  put(local_entry(id) + 5, cleanup_depth() + (owner + 1) * 1024)
   parse_block(id)
   put(F_LOC_CNT, saved)
   return 0
@@ -2866,7 +2903,7 @@ fn emit_rmi_body_lines() -> i64 {
   // ABI sysv-x64
   rmi_ascii(0x7673797320494241) rmi_ascii(0xa3436782d)
   // STRUCT lines
-  let sc = get(G_STRUCT_CNT)
+  let sc = struct_count()
   let mut i = 0
   while i < sc {
     let sb = struct_entry(i)
@@ -3105,7 +3142,7 @@ fn load_rmi_file(path_h: Handle, slot: i64) -> i64 {
       let sname = name
       let nf = count
       if nf <= 2 && r6_get8(hbuf, p - 2) != 32 { headers = 3 }
-      let sid = get(G_STRUCT_CNT)
+      let sid = struct_count()
       chk(sid < 128 && nf >= 0 && nf <= 8)
       put(G_STRUCT_CNT, sid + 1)
       let fstart = get(G_SFIELD_CNT)
@@ -3757,10 +3794,7 @@ fn emit_call_by_fid(fid: i64, has_recv: i64, recv_ty: i64, recv_vr: i64, recv_lo
     chk(acnt < fp_cnt)
     let expected = get(NOMINAL_PARAM + fp_start + acnt)
     if has_recv < 0 && formal_type(fp_start + acnt) == TY_HANDLE {
-      chk(short_name(expect_ident()) == 0x6d6f7665)
-      expect_ch(40)
-      let src = loc_find(expect_ident())
-      expect_ch(41)
+      let src = move_source()
       consume_owner(recv_loc, src)
       let b = local_entry(src)
       if expected == 0 { chk(get(b + 7) == 1) }
@@ -4899,7 +4933,7 @@ fn parse_intrinsic_or_call(sym: i64) -> i64 {
 }
 
 fn parse_expr_block() -> i64 {
-  let cleanup = get(F_CLEAN_SP)
+  let cleanup = cleanup_depth()
   let saved_loc = local_count()
   expect_ch(123)
   let mut has_val = 0
@@ -5742,7 +5776,7 @@ fn parse_local_value() -> i64 {
 // Only a fresh owner or its direct successor may take over this
 // block's release. Branches, expression blocks and loops pass -1.
 fn parse_block(owner: i64) -> i64 {
-  let cleanup = get(F_CLEAN_SP) - owner_count(owner)
+  let cleanup = cleanup_depth() - owner_count(owner)
   let saved_loc = local_count()
   let mut tail = 0
   expect_ch(123)
@@ -5753,7 +5787,10 @@ fn parse_block(owner: i64) -> i64 {
     optional_semicolon()
   }
   expect_ch(125)
-  end_scope(cleanup)
+  // The joined record already popped the parent's registration too.
+  // Later defers in this block start one slot lower. Never resurrect it.
+  let joined = owner >= 0 && get(local_entry(owner) + 6) == 3
+  end_scope(if joined { cleanup - 1 } else { cleanup })
   put(F_LOC_CNT, saved_loc)
   return tail
 }
@@ -5933,7 +5970,7 @@ fn parse_one_stmt(owner: i64) -> i64 {
     chk(lp_id < 256)
     put(F_LOOP_CNT, lp_id + 1)
     let sp = get(F_LOOP_SP)
-    put(CLEAN_LOOP_BASE + sp, get(F_CLEAN_SP))
+    put(CLEAN_LOOP_BASE + sp, cleanup_depth())
     put(LOOP_STACK_BASE + sp, lp_id)
     put(F_LOOP_SP, sp + 1)
     put(BRK_STACK_BASE + sp, l_end)
@@ -6008,7 +6045,7 @@ fn parse_one_stmt(owner: i64) -> i64 {
     ir_emit(IR_CALL, TY_U64, nvr, lnf, 1, 0)
     loc_add_scalar(psym, TY_U64, 0, pvr)
     loc_add_scalar(nsym, TY_U64, 0, nvr)
-    let mark = get(F_CLEAN_SP)
+    let mark = cleanup_depth()
     push_cleanup(get(G_TETH_EXIT_FID), hvr, TY_HANDLE)
     parse_block(-1)
     end_scope(mark)
@@ -6021,7 +6058,7 @@ fn parse_one_stmt(owner: i64) -> i64 {
     let svc_id = find_svc(svc_sym)
     chk(svc_id >= 0)
     expect_ch(123) // '{'
-    let saved_sp = get(F_CLEAN_SP)
+    let saved_sp = cleanup_depth()
     while token_kind() != 125 {
       let msym = expect_ident()
       let mid = find_svcm(svc_id, msym)
@@ -9173,7 +9210,7 @@ fn parse_impl_body(first_sym: i64) -> i64 {
 // Private record return. Reserve one of six argument lanes for either
 // the hidden result address or the explicit argument at invocation.
 fn owned_layout(start: i64, params: i64, flat: i64, count: i64) -> i64 {
-  let sid = get(G_STRUCT_CNT)
+  let sid = struct_count()
   let first = get(G_SFIELD_CNT)
   chk(count >= 1 && count <= 5 && sid < 128 && first + count <= 1024)
   struct_header(sid, -1, first, count, 0)
@@ -9337,7 +9374,7 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
   }
   expect_ch(123)
   chk(find_struct(sname) < 0)
-  let sid = get(G_STRUCT_CNT)
+  let sid = struct_count()
   chk(sid < 128)
   put(G_STRUCT_CNT, sid + 1)
   let fstart = get(G_SFIELD_CNT)
@@ -12724,7 +12761,7 @@ fn ptx_fn(fid: i64) -> i64 {
   chk(target_slot(fb, 3) == 1)
   chk((scalar == TY_I64) | fp)
   let argc = get(F_PARAM_CNT)
-  chk((get(G_STRUCT_CNT) | get(G_ENUM_CNT)) == 0)
+  chk((struct_count() | get(G_ENUM_CNT)) == 0)
   chk(u64(argc - 1) < 16u64)
   chk(target_slot(fb, 7) == argc)
   let vc = vr_count()
@@ -12960,7 +12997,7 @@ fn spirv_fn(fid: i64) -> i64 {
   let t = get(F_RET_TY)
   let fp = ty_is_scalar_float(t)
   chk(target_slot(fn_entry(fid), 3)) chk((t == TY_I64) | fp)
-  chk(get(G_STRUCT_CNT) == 0) chk(get(G_GFN_CNT) == 0)
+  chk(struct_count() == 0) chk(get(G_GFN_CNT) == 0)
   put(F_FRAME_SZ, 50)
   spirv_words(0x07230203, 0x10000, 0) out_32(0) out_32(0)
   // Shader, Int64, optional Float64. Logical addressing and GLSL450.
