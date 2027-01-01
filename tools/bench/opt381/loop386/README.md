@@ -88,3 +88,32 @@ do
     "$work/$new/build/rc6_3" --trials "$trials" > "$work/rounds-$trials.json"
 done
 ```
+
+## Separate sensitivity diagnostic
+
+The primary input distribution is unchanged. An additional six paired
+rounds used the same CPU and toolchain, matching **all** kernel object
+hashes from confirm.json before sampling. The supplemental driver requests
+bit 0 and forbids no bits. It clears, sets or leaves that bit random on
+otherwise pseudorandom bytes. All three cases retain the independent oracle,
+warmup and validations. No stress trial is pooled with the primary comparison.
+
+| Match rate | Baseline | Candidate | GCC | Rust | Wins | Paired time change |
+|---|---:|---:|---:|---:|---:|---:|
+| None | 0.977 | 0.902 | 0.344 | 0.409 | 4/6 | −6.26% |
+| All | 0.984 | 0.991 | 0.426 | 0.387 | 2/6 | +11.12% |
+| About 50% | 6.540 | 1.220 | 0.424 | 0.389 | 6/6 | −81.96% |
+
+The all-match case suggests a possible regression when the old branch is
+predictable. Neither extreme establishes a reliable win. The random-bit
+comparison is consistent with lower sensitivity to unpredictable branches.
+Timing alone cannot quantify misprediction counts.
+
+Replay from the evidence checkout with the same environment and compiler
+paths as above. This diagnostic intentionally refuses a different kernel
+object, including a change from a different GCC or Rust toolchain.
+
+```sh
+taskset -c 2 python3 -B tools/bench/opt381/loop386/selectivity.py \
+  "$work/$base/build/rc6_3" "$work/$new/build/rc6_3" > "$work/selectivity.json"
+```
