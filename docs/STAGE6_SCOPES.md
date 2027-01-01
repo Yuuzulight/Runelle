@@ -32,6 +32,51 @@ before that buffer drops and earlier defers run afterwards. A failed
 Loop exits dispose of owners inside the iteration and keep surrounding
 owners live. Fatal process termination never runs these cleanups.
 
+## Moving and borrowing scoped buffers
+
+[transfer.runelle](../examples/stage6/ergonomics/transfer.runelle) uses
+the same two operations on a one-field buffer record. For an ordinary
+scoped buffer, write
+
+```runelle
+using source = "ab" {
+  using view = borrow(source) {
+    geis view[1] == source[1]
+  }
+  source[1] = 99
+  using sink = move(source) {
+    geis sink[1] == 99
+  }
+  // The buffer has been released. Neither name is available here.
+}
+```
+
+* A shared borrow permits byte reads and length queries through both
+  names. Nested borrows keep all views read-only until their respective
+  scopes end. The last borrow restores the owner's write permission.
+* A move consumes the source permanently. Use it as a direct statement
+  inside the owning block, while the owner's release is still the top
+  cleanup. A pending inner defer, branch, loop or borrow between owner
+  and move is rejected. You can acquire and move a fresh owner inside
+  a loop. Chained moves transfer the same release to the last owner.
+* Both operations take a bare scoped name and preserve its full nominal
+  type. Neither allocates, copies buffer data nor creates an extra drop.
+  Returning, propagating an error with `?`, breaking or continuing still
+  follows the [cleanup rules](#a-single-scoped-buffer-owner). A successor
+  runs its own defers before releasing the buffer. Ordinary Handle
+  values cannot be promoted into either contract.
+* The names `borrow` and `move` are contextual in a `using` initializer.
+  Ordinary calls keep their meaning. A record type with the same name
+  takes precedence in that initializer.
+
+These are compile-time checks. Within the existing eight-cell local
+entry, scoped buffers use slot 5 for the registered cleanup depth and
+slot 6 for exclusive, shared or consumed state. Slot 7 distinguishes
+buffer bindings from ordinary locals and scoped receivers. No new
+arena range, runtime field or public ABI is involved.
+
+Run `node tests/stage6-transfer.js <compiler> <runtime.o>` on Linux x64.
+
 ## Scoped buffer records
 
 A private record declared directly in this source with exactly one
@@ -139,7 +184,7 @@ other string, for example with `defer r6_free(line)`.
 
 On Linux x64 run `node --test tests/stage6c-lang-parity.test.js` from the
 repository root. This builds the compiler from source, compares rc6_2.o
-with rc6_3.o, exercises all ten passes and checks repeated emission on
+with rc6_3.o, exercises all twelve passes and checks repeated emission on
 four targets. The foreign object checks are static. To run just the
 scope cases use `node tests/stage6-cleanup.js <rc6_3> <runtime.o>`.
 
