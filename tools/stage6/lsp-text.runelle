@@ -1,0 +1,90 @@
+module lsp_text
+import s6_json
+
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_str_concat(a: str,b: str) -> String
+extern fn r6_get8(h: Handle,i: u64) -> i64
+extern fn r6_set8(h: Handle,i: u64,c: i64) -> i64
+
+export fn lsp_append(a: Handle,b: Handle) -> Handle {
+  let res = r6_str_concat(a,b)
+  r6_free(a)
+  r6_free(b)
+  return res
+}
+
+export fn lsp_num(n: i64) -> Handle {
+  let mut size = 1u64
+  let mut x = n
+  while x >= 10 { x = x/10 size = size+1u64 }
+  let digits = r6_alloc(size)
+  x = n
+  while size > 0u64 {
+    size = size-1u64
+    r6_set8(digits,size,48+x%10)
+    x = x/10
+  }
+  return digits
+}
+
+export fn lsp_quote(text: Handle) -> Handle { return json_escape_str(text) }
+
+// Inputs have passed utf8_valid. CRLF is one boundary. No byte offset
+// corresponds to a position between surrogate halves.
+fn width(c: i64) -> i64 {
+  if c < 128 { return 1 }
+  if c < 224 { return 2 }
+  if c < 240 { return 3 }
+  return 4
+}
+
+export fn lsp_offset(text: Handle,line: i64,col: i64) -> i64 {
+  let n = i64(r6_len(text))
+  let mut i = 0
+  let mut row = 0
+  let mut units = 0
+  while i <= n {
+    if row == line && units == col { return i }
+    if i == n || row > line || (row == line && units > col) { return -1 }
+    let c = r6_get8(text,u64(i))
+    i = i+width(c)
+    if c == 13 || c == 10 {
+      if c == 13 && i < n && r6_get8(text,u64(i)) == 10 { i = i+1 }
+      row = row+1
+      units = 0
+    } else {
+      units = units+1
+      if c >= 240 { units = units+1 }
+    }
+  }
+  return -1
+}
+
+fn position(text: Handle,end: i64) -> Handle {
+  let mut i = 0
+  let mut line = 0
+  let mut col = 0
+  while i < end {
+    let c = r6_get8(text,u64(i))
+    i = i+width(c)
+    if c == 13 || c == 10 {
+      if c == 13 && i < end && r6_get8(text,u64(i)) == 10 { i = i+1 }
+      line = line+1
+      col = 0
+    } else {
+      col = col+1
+      if c >= 240 { col = col+1 }
+    }
+  }
+  let prefix = lsp_append("{\"line\":",lsp_num(line))
+  let field = lsp_append(",\"character\":",lsp_num(col))
+  return lsp_append(prefix,lsp_append(field,"}"))
+}
+
+export fn lsp_range(text: Handle,start: i64,end: i64) -> Handle {
+  let left = lsp_append("{\"start\":",position(text,start))
+  let right = lsp_append(",\"end\":",position(text,end))
+  return lsp_append(left,lsp_append(right,"}"))
+}

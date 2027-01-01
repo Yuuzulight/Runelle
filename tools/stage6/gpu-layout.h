@@ -48,4 +48,26 @@ static inline int r6_gpu_slice(R6GpuBinding parent, uint64_t first, uint64_t row
     *view = parent;
     return 1;
 }
+
+/* Bounded dense row tensor for one pinned entry. The host owns live
+ * dedicated bindings. Shape describes storage words, including parameters
+ * such as the tensor kernel's checked logical length. One immutable input
+ * row yields one (value, status) pair. No implicit strides or broadcast.
+ * Capacity is the actual launch width. Vulkan derives its active count
+ * from the descriptor, while PTX passes that count as a parameter. */
+enum R6GpuBackend { R6_PTX = 1, R6_VULKAN = 2 };
+typedef struct {
+    uint64_t rows, columns;
+    R6GpuBinding input, output;
+} R6GpuTensor;
+
+static inline int r6_gpu_tensor_ok(R6GpuTensor t, unsigned backend,
+                                    uint64_t entry_columns, uint64_t capacity) {
+    if (t.columns != entry_columns || capacity > UINT32_MAX || t.rows > capacity ||
+        !r6_gpu_layout_ok(t.input, t.output, t.rows, t.columns)) return 0;
+    if (backend == R6_PTX) return 1;
+    return backend == R6_VULKAN && t.rows > 0 &&
+           t.input.binding_bytes == t.rows * t.columns * 8 &&
+           t.input.binding_bytes <= UINT32_MAX && t.output.binding_bytes <= UINT32_MAX;
+}
 #endif

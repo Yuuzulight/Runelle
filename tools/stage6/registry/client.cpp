@@ -200,7 +200,7 @@ void execute(int64_t mode,const string& name,const string& range,const fs::path&
     const auto snapshot=locked ? previous : rn::get(url+"/signed-index",index_limit,test);
     const auto next=rn::resolve(snapshot,pub,name,range);
     const auto now=std::time(nullptr);
-    check(now>0 && next.expires>static_cast<uint64_t>(now),"expired snapshot");
+    check(rn_snapshot_fresh(next.expires,now),"expired snapshot");
     if (!previous.empty()) {
         check(rn_snapshot_allowed(prior.serial,next.serial,snapshot==previous),"snapshot rollback or equivocation");
         const int order=rn::compare_versions(next.version,prior.version);
@@ -213,7 +213,7 @@ void execute(int64_t mode,const string& name,const string& range,const fs::path&
                             : rn::get(url+"/"+next.version+"/archive",next.size,test);
     auto files=rn::authenticate(next,pub,name,bytes);
     const auto fetched=std::time(nullptr);
-    check(fetched>0 && static_cast<uint64_t>(fetched)<next.expires,"expired during fetch");
+    check(rn_snapshot_fresh(next.expires,fetched),"expired during fetch");
     if (locked) verify_tree(object,files);
     else {
         store_object(base,object,files,bytes);

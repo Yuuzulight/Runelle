@@ -44,8 +44,20 @@ test('Stage 6 SSE2 pair loads preserve raw lanes, aliasing and bounds order', { 
     trap(6, 0, 0);  // Low lane fails first.
     trap(6, 16, 0, 3); // Low lane succeeds, then division by zero.
 
+    // Symbol-name selection on some objdump versions includes neighboring functions.
+    const symbols = execFileSync('nm', ['-S', '--defined-only', 'loads.o'], opts);
     for (const name of names) {
-      const asm = execFileSync('objdump', ['-d', '--disassemble=' + name, 'loads.o'], opts);
+      const matches = symbols.split('\n').filter(line => line.endsWith(' T ' + name));
+      assert.equal(matches.length, 1, name);
+      const [, address, size] = matches[0].match(/^([0-9a-f]+) +([0-9a-f]+) T /);
+      const start = parseInt(address, 16);
+      const end = start + parseInt(size, 16);
+      assert.ok(Number.isSafeInteger(end) && end > start && end <= object.length, name);
+      const asm = execFileSync('objdump', ['-d', '-j', '.text', '--start-address=' + start,
+        '--stop-address=' + end, 'loads.o'], opts);
+      assert.deepEqual([...asm.matchAll(/^[0-9a-f]+ <([^>]+)>:$/gm)].map(m => m[1]), [name]);
+      const last = asm.trimEnd().split('\n').pop().match(/^\s*([0-9a-f]+):\s+c3\s+retq?$/);
+      assert.ok(last && parseInt(last[1], 16) + 1 === end, name);
       // Ignore register moves and stack spills. Count actual memory reads.
       const pairs = asm.match(/\bmovupd\s+\(%r\w+,%r\w+,8\),%xmm/g) || [];
       assert.equal(pairs.length, name === 'adjacent' ? 1 : 0, asm);

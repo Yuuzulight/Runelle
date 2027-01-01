@@ -1,4 +1,4 @@
-// Private, host-only graph-core manifest adapter. No tools or arbitrary
+// Private graph-core manifest adapter. No tools or arbitrary
 // arguments may be selected by project data.
 module graph_manifest
 import s6_json
@@ -293,6 +293,7 @@ const CACHE_OPT: i64 = 0
 const ENTRY_OPT: i64 = 1
 const TARGET_OPT: i64 = 2
 const JSON_OPT: i64 = 3
+const ONLY_OPT: i64 = 4
 
 fn project_file(args: Handle, argc: i64, opts: Handle, cwd: Handle) -> Handle {
   let null_h = Handle(0u64)
@@ -306,6 +307,8 @@ fn project_file(args: Handle, argc: i64, opts: Handle, cwd: Handle) -> Handle {
     if r6_len(opt) == 0u64 { return null_h }
     if equals_lit(opt,"--json") != 0 {
       r6_set64(opts,u64(JSON_OPT),1)
+    } else if equals_lit(opt,"--compile-only") != 0 {
+      r6_set64(opts,u64(ONLY_OPT),1)
     } else if r6_get8(opt,0u64) != 45 {
       if u64(file) != 0u64 { return null_h }
       file = opt
@@ -340,15 +343,6 @@ fn project_file(args: Handle, argc: i64, opts: Handle, cwd: Handle) -> Handle {
   return full
 }
 
-fn native_target(target: Handle) -> i64 {
-  if u64(target) == 0u64 { return 1 }
-  let host = r6_graph_host()
-  if host == 1 { return equals_lit(target,"arm64-elf") }
-  if host == 2 { return equals_lit(target,"arm64-macho") }
-  if host == 3 { return equals_lit(target,"win64-coff") }
-  return equals_lit(target,"linux-x64") | equals_lit(target,"x64-elf")
-}
-
 fn append_owned(out: Handle, value: Handle) -> i64 {
   let slot = r6_get64(out,0u64)
   r6_set64(out,u64(slot),i64(u64(value)))
@@ -357,7 +351,7 @@ fn append_owned(out: Handle, value: Handle) -> i64 {
 
 fn schema(tree: Handle, opts: Handle, file: Handle, dir: Handle, cwd: Handle, out: Handle) -> i64 {
   if flag_at(tree,1,"stage4Compat",0) != 0 {
-    return complain("error: manifest requires host Stage-6 with output in the private cache")
+    return complain("error: manifest requires Stage-6")
   }
   let mut target = ref_at(opts,TARGET_OPT)
   if u64(target) == 0u64 {
@@ -365,7 +359,6 @@ fn schema(tree: Handle, opts: Handle, file: Handle, dir: Handle, cwd: Handle, ou
     if idx != 0 && kind(tree,idx) != 34 { return 0 }
     target = value_at(tree,idx)
   }
-  if native_target(target) == 0 { return complain("error: manifest target differs from host") }
 
   let cache_opt = ref_at(opts,CACHE_OPT)
   let mut cache = Handle(0u64)
@@ -409,6 +402,11 @@ fn schema(tree: Handle, opts: Handle, file: Handle, dir: Handle, cwd: Handle, ou
   append_owned(out,"")
   if r6_get64(opts,u64(JSON_OPT)) != 0 { append_owned(out,"--json") }
 
+  if r6_get64(opts,u64(ONLY_OPT)) != 0 { append_owned(out,"--compile-only") }
+  if u64(target) != 0u64 {
+    append_owned(out,"--target")
+    append_owned(out,clone_arg(target))
+  }
   let mut row = list+1
   let mut modules = 0
   let mut edges = 0
@@ -490,10 +488,10 @@ fn expand_project(file: Handle, cwd: Handle, opts: Handle, args: Handle, out: Ha
 // Borrow CLI handles. On success the caller owns slots [1,argc) and the
 // returned table. No input handle or JSON handle escapes the expansion.
 export fn manifest_args(args: Handle, argc: i64) -> Handle {
-  let opts = r6_alloc(32u64)
+  let opts = r6_alloc(40u64)
   let cwd = r6_cwd()
-  // 13 fixed slots, 128 module triples and 1024 dependency pairs.
-  let out = r6_alloc(2445u64*8u64)
+  // 16 fixed slots, 128 module triples and 1024 dependency pairs.
+  let out = r6_alloc(2448u64*8u64)
   r6_set64(out,0u64,1)
   let mut ok = 0
   if u64(cwd) != 0u64 {

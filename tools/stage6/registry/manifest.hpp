@@ -2,12 +2,21 @@
 #include "bundle.hpp"
 #include "semver.hpp"
 #include <openssl/pem.h>
-#include <charconv>
+#include <cstdint>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+extern "C" {
+uint64_t r6_alloc(uint64_t);
+int64_t r6_set8(uint64_t,uint64_t,int64_t);
+int64_t r6_free(uint64_t);
+uint64_t rn_positive_decimal(uint64_t);
+int64_t rn_snapshot_fresh(uint64_t,int64_t);
+int64_t rn_archive_size_allowed(uint64_t);
+}
 
 namespace rn {
 inline void check(bool ok, const char* reason) {
@@ -15,10 +24,15 @@ inline void check(bool ok, const char* reason) {
 }
 
 inline uint64_t decimal(const std::string& text) {
-    uint64_t n = 0;
-    const char* end = text.data()+text.size();
-    auto result = std::from_chars(text.data(),end,n);
-    check(result.ec == std::errc{} && result.ptr == end && n && text.front() != '0', "bad positive decimal");
+    // Bound the copy before allocating. Release the borrowed field even on
+    // invalid input, before translating the native sentinel into an error.
+    check(text.size()<=20, "bad positive decimal");
+    const auto field=r6_alloc(text.size());
+    check(field!=0,"metadata allocation");
+    for (size_t j=0;j<text.size();++j) r6_set8(field,j,static_cast<unsigned char>(text[j]));
+    const auto n=rn_positive_decimal(field);
+    r6_free(field);
+    check(n!=0, "bad positive decimal");
     return n;
 }
 
@@ -95,7 +109,7 @@ inline std::vector<selection> catalog(const std::string& bytes, const publisher&
               (previous.empty() || compare_versions(previous,row[0])<0), "ambiguous or unordered version");
         previous = row[0];
         auto n = decimal(row[1]);
-        check(n<=16*1024*1024,"archive too large");
+        check(rn_archive_size_allowed(n),"archive too large");
         unhex(row[2],32);
         unhex(row[3],64);
         result.push_back({serial,expires,n,row[0],row[2],row[3]});

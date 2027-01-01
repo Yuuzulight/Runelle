@@ -58,7 +58,7 @@ Pins read_graph(const string& text,const string& prefix,const string& range,bool
 
 void fresh(const rn::selection& row) {
     auto now=std::time(nullptr);
-    check(now>0 && row.expires>static_cast<uint64_t>(now),"expired dependency");
+    check(rn_snapshot_fresh(row.expires,now),"expired dependency");
 }
 
 rn::Deps edges(const Files& files) {

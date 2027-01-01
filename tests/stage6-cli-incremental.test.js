@@ -301,11 +301,11 @@ fn main() -> i64 {
         const info = execFileSync('readelf', ['-wi', exe], opts);
         assert.match(info, /DW_TAG_formal_parameter[\s\S]*pair\$left[\s\S]*pair\$right/);
         const frames = execFileSync('readelf', ['-wf', exe], opts).split('Contents of the .debug_frame section:')[1];
-        assert.match(frames, /DW_CFA_def_cfa: r6 .* ofs 16/);
+        assert.match(frames, /DW_CFA_def_cfa_register: r6/);
         // An empty function must never inherit a prior function's PC.
         const ranges = Array.from(frames.matchAll(/FDE cie=.* pc=([a-f0-9]+)\.\.([a-f0-9]+)/g), m =>
           [parseInt(m[1], 16), parseInt(m[2], 16)]);
-        assert.equal(ranges.length, 3);
+        assert.equal(ranges.length, 4);
         for (const [i, [lo, hi]] of ranges.entries()) assert.ok(lo < hi && (!i || ranges[i - 1][1] <= lo));
         for (const [path, lldb] of [[process.env.RUNELLE_TEST_GDB, false], [process.env.RUNELLE_TEST_LLDB_BIN, true]]) {
           if (!path) continue;
@@ -326,7 +326,7 @@ fn main() -> i64 {
       }
     });
 
-    await t.test('Copied cleanup faults use registration lines and loop homes stay unavailable', () => {
+    await t.test('Copied cleanup faults retain origins and loop-local homes stay unavailable', () => {
       const src = path.join(tmp, 'exit.runelle');
       const obj = path.join(tmp, 'exit.o');
       for (const exit of ['break', 'continue', 'return x']) {
@@ -337,7 +337,7 @@ fn main() -> i64 {
   let mut x = 1
   while x > 0 {
     defer bad(0)
-    x = x - 1
+    let mut inner = x - 1 x = inner
     ${exit}
   }
   return x
@@ -352,7 +352,11 @@ fn main() -> i64 {
           const info = execFileSync('readelf', ['-wi', obj], { encoding: 'utf8', env: CLEAN_ENV });
           const variable = info.slice(info.indexOf('DW_TAG_variable'));
           assert.match(variable, /DW_AT_name\s+: x/);
-          assert.doesNotMatch(variable, /DW_AT_location/);
+          const [outer, inner] = variable.split('DW_TAG_variable').slice(1);
+          assert.match(inner, /DW_AT_name\s+: inner/);
+          assert.doesNotMatch(inner, /DW_AT_location/);
+          if (exit === 'return x') assert.doesNotMatch(outer, /DW_AT_location/);
+          else assert.match(outer, /DW_AT_location/);
         }
       }
     });
@@ -383,6 +387,48 @@ fn main() -> i64 {
           assert.match(pdb, /trace\.runelle[\s\S]*\b2 0+[\dA-F]+[\s\S]*\b6 0+[\dA-F]+/);
           assert.match(pdb, /S_GPROC32 .*inc/);
           assert.match(pdb, /S_LOCAL .*value[\s\S]*S_DEFRANGE_REGISTER/);
+          const loop = path.join(__dirname, 'fixtures', 'stage6-debug-loop.runelle');
+          for (const target of ['x64-elf', 'arm64-elf', 'arm64-macho', 'win64-coff']) {
+            const file = 'loop.obj';
+            const built = runCli(['build', loop, '-g', ...mode, '--target', target, '-o', path.join(tmp, file)]);
+            assert.equal(built.status, 0, built.stderr);
+            const bytes = fs.readFileSync(path.join(tmp, file));
+            assert.ok(!bytes.includes(REPO_ROOT));
+            for (const lane of ['p$a', 'p$b', 'q$a', 'q$b']) assert.ok(bytes.includes('state$box$' + lane));
+            if (target === 'win64-coff') {
+              tool('lld-link', '/entry:runelle_stage6_entry', '/nodefaultlib', '/subsystem:console', '/debug:full',
+                '/pdb:l.pdb', '/out:l.exe', '/pdbaltpath:l.pdb', '/pdbsourcepath:C:\\src', file, 'rt.lib');
+              assert.match(tool('llvm-pdbutil', 'dump', '--symbols', 'l.pdb'), /state\$box\$q\$b[\s\S]*S_DEFRANGE_REGISTER/);
+              continue;
+            }
+            tool('llvm-dwarfdump', '--verify', file);
+            if (!target.endsWith('-elf')) continue;
+            const arm = target === 'arm64-elf';
+            const dump = tool('llvm-dwarfdump', '--debug-frame', file);
+            const fdes = Array.from(dump.matchAll(/ FDE .* pc=([\da-f]+)\.+([\da-f]+)/g), m =>
+              [parseInt(m[1], 16), parseInt(m[2], 16)]);
+            assert.equal(fdes.length, 4);
+            const rows = new Map(Array.from(dump.matchAll(/^\s*0x([\da-f]+): CFA=(.+)$/gm), m => [parseInt(m[1], 16), m[2]]));
+            const entry = arm ? /^WSP:.*W29=same, W30=same/ : /^RSP\+8:.*RBP=same.*RIP=\[CFA-8\]/;
+            const body = arm ? /^W29\+16:/ : /^RBP\+16:/;
+            const instructions = tool('llvm-objdump', '-d', file);
+            const returns = Array.from(instructions.matchAll(/^\s*([\da-f]+):.*\bretq?\s*$/gm), m => parseInt(m[1], 16));
+            for (const [lo, hi] of fdes) {
+              assert.match(rows.get(lo), entry);
+              assert.match(rows.get(lo + (arm ? 4 : 1)), arm ? /^WSP\+16:/ : /^RSP\+16:/);
+              assert.match(rows.get(lo + (arm ? 8 : 4)), body);
+              const exits = returns.filter(pc => pc >= lo && pc < hi);
+              assert.ok(exits.length);
+              for (const pc of exits) {
+                const restore = rows.get(pc - (arm ? 4 : 1));
+                assert.match(restore, body);
+                assert.doesNotMatch(restore, /\[CFA-(?:2[4-9]|[3-9]\d)\]/);
+                assert.match(rows.get(pc), entry);
+                const next = pc + (arm ? 4 : 1);
+                if (next < hi) assert.match(rows.get(next), body);
+              }
+            }
+          }
           const scoped = runCli(['build', scopeFile, '-g', ...mode,
             '--target', 'win64-coff', '-o', path.join(tmp, 'scope.obj')]);
           assert.equal(scoped.status, 0, scoped.stderr);
@@ -396,7 +442,7 @@ fn main() -> i64 {
           tool('dsymutil', 'm.dylib', '-o', 'm.dSYM');
           tool('llvm-dwarfdump', '--verify', 'm.dSYM');
           assert.match(tool('llvm-dwarfdump', '--debug-info', 'm.dSYM'), /DW_TAG_subprogram[\s\S]*"inc"[\s\S]*DW_TAG_variable[\s\S]*"value"[\s\S]*DW_AT_location/);
-          for (const file of ['m.dylib', 'm.dSYM/Contents/Resources/DWARF/m.dylib', 't.exe', 't.pdb', 's.exe', 's.pdb']) {
+          for (const file of ['m.dylib', 'm.dSYM/Contents/Resources/DWARF/m.dylib', 't.exe', 't.pdb', 's.exe', 's.pdb', 'l.exe', 'l.pdb']) {
             const bytes = fs.readFileSync(path.join(tmp, file));
             for (const prefix of [tmp, tmp.replaceAll('/', '\\')]) {
               assert.ok(!bytes.includes(prefix) && !bytes.includes(Buffer.from(prefix, 'utf16le')), file);
@@ -603,6 +649,59 @@ fn main() -> i64 { return f(State::A) }
       });
       assert.equal(sibRun.status, 0, `sibling run failed: ${sibRun.stderr}`);
       assert.deepEqual(sibRun.stdout.trim().split('\n'), ['40', '1', 'sib']);
+    });
+
+    await t.test('CPair preserves nominal parameters, refuses ABI drift and requires staged host linking', () => {
+      const dir = fs.mkdtempSync(path.join(tmp,'pair-'));
+      const src = path.join(dir,'pair.runelle');
+      const lib = path.join(dir,'pairdemo.so');
+      const header = path.join(dir,'pairdemo.h');
+      const cmd = ['build', src, '--emit-cdylib', lib];
+      const declaration = 'struct CPair { first:i64, second:i64 }';
+      const host = 'extern fn c_pair(p:CPair) -> i64';
+      const identity = 'export fn first(p:CPair) -> i64 { return p.first }';
+      const write = body => fs.writeFileSync(src, 'module pairs\n'+body+'\n');
+      const reject = (body,stage=true) => {
+        write(body);
+        const result=runCli(stage ? [...cmd,'--stage-link'] : cmd);
+        assert.equal(result.status,1,body+' '+result.stderr);
+        assert.deepEqual(fs.readdirSync(dir),['pair.runelle']);
+      };
+      for (const fields of ['first:i64','second:i64,first:i64','first:i64,other:i64',
+        'first:i64,second:u64','first:i64,second:Handle','first:i64,second:Bool',
+        'first:i64,second:i64,third:i64','first:i64,second:Inner']) {
+        reject('struct Inner { n:i64 } struct CPair { '+fields+' } '+identity);
+      }
+      for (const body of [
+        'export fn bad(p:fn(i64)->i64) -> i64 { return p(1i64) }',
+        'extern fn c_pair(p:fn(i64)->i64) -> i64 '+identity,
+        'export fn bad(p:CPair) -> CPair { return p }',
+        'export fn bad(p:CPair) -> i32 { return 1i32 }',
+        'export fn bad(x:i64,p:CPair) -> i64 { return x }',
+        'export fn bad(p:CPair,x:i64) -> i64 { return x }',
+        'export fn pair(p:CPair) -> i64 { return p.first }',
+        'export fn host_pair(p:CPair) -> i64 { return p.second }',
+        'extern fn arbitrary(p:CPair) -> i64 '+identity,
+        'extern fn c_pair(a:i64,b:i64) -> i64 '+identity,
+        'extern fn c_pair(p:CPair) -> u64 '+identity,
+        host+' '+host+' '+identity,
+        host+' export fn bad() -> i64 { return c_pair(1i64,2i64) }',
+        host+' struct Other { first:i64,second:i64 } fn bad(p:Other) -> i64 { return c_pair(p) } '+identity,
+        host+' export fn bad(p:CPair) -> i64 { return if false { c_pair(p.first,p.second) } else { 1i64 } }',
+      ]) reject(declaration+' '+body);
+      reject(declaration+' '+host+' '+identity,false);
+      write(declaration+' '+identity+' export fn answer() -> i64 { return 42i64 }');
+      const result=runCli(cmd);
+      assert.equal(result.status,0,result.stderr);
+      const api=fs.readFileSync(header,'utf8');
+      assert.match(api,/rn6_first\(rn6_pair a0, int64_t \*out\)/);
+      assert.match(api,/rn6_answer\(int64_t \*out\)/);
+      assert.doesNotMatch(api,/rn6_host_pair/);
+      const caller=path.join(dir,'call.c');
+      const exe=path.join(dir,'call');
+      fs.writeFileSync(caller, '#include "pairdemo.h"\nint main(void) { rn6_pair p={-42,7}; int64_t n=0; return rn6_first(p,&n) || n != -42 || rn6_answer(&n) || n != 42; }\n');
+      execFileSync('cc',['-std=c11','-Wall','-Wextra','-Werror',caller,lib,'-o',exe],{env:CLEAN_ENV});
+      execFileSync(exe,[],{env:CLEAN_ENV});
     });
 
     await t.test('runelle2 build --emit-cdylib: native SysV calls, private symbols, trapped faults and closed exports', () => {

@@ -10,3 +10,5 @@ filter.runelle -text
 filter.ptx -text
 gather.runelle -text
 gather.ptx -text
+tensor.runelle -text
+tensor.ptx -text

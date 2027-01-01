@@ -121,7 +121,7 @@ checks against the installed compiler and planner.
 
 ## Opt-in Runelle builds on the four native hosts
 
-The separate `build` mode selects the native target from the table above.
+The separate `build` mode defaults to the native target from the table above.
 Runelle handles planning, parsing, execution, snapshots and JSON reporting.
 A private C++17 adapter identifies the host, locks the cache, hashes files
 and checks executable status. It needs the #393
@@ -200,7 +200,35 @@ within 1 MiB. Avoid `..` and UNC paths. The default cache is
 manifest or `--cache-dir` relative to the working directory. Omit `out` or
 set it to the exact application path inside that cache. Choose a
 separate private cache for each project. Use the full driver for arbitrary
-output paths, compile-only builds, cross-targets or Stage-4 compatibility.
+output paths or Stage-4 compatibility.
+
+### Compile for another target
+
+Use `--compile-only` for object and RMI output without a link step. The
+flag works with either manifest or explicit module builds. This example
+uses the preceding manifest and the same private cache.
+
+```sh
+"$bin/runelle2-graph-core" build --rc6 "$bin/rc6_3" --rt6 "$bin/runtime-stage6-vheap.o" \
+  --cc /usr/bin/cc --cache-dir "$cache" --project . --json \
+  --compile-only --target arm64-macho
+```
+
+Choose `x64-elf` (alias `linux-x64`), `arm64-elf`, `arm64-macho` or
+`win64-coff`. The command-line target overrides the manifest's `target`.
+A foreign target requires explicit `--compile-only`. Keep the tool prefix
+and entry as for native builds. The runtime and linker paths must be
+absolute and outside the cache, but the files need not exist.
+
+Compile-only builds use separate `compile-TARGET` directories inside the
+locked cache, including for the host. Switching targets preserves each
+graph. No application is produced or replaced. The JSON report sets
+`out` to null, `relinked` to false and `cacheFile` to the entry's stamp.
+Text reports contain only the module actions.
+
+Run `python -I tests/native-graph-cross.py "$bin"` to compare all four
+object formats, RMI bytes and build decisions against the reference driver.
+The test does not execute the generated objects.
 
 Run `python -I tests/native-target.py /path/to/verified-kit --with-cores` to
 check two installations, graph reports and artifacts against the reference

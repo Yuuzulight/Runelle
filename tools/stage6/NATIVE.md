@@ -29,9 +29,11 @@ Keep the system C++ libraries and the host linker toolchain.
 ## Experimental Runelle commands
 
 Use `--with-cores` during target installation with the Stage-6 stream and
-timed process runtime. This adds two Runelle executables. Keep using the
+timed process runtime. This adds three Runelle executables. Keep using the
 C++ commands for custom output locations, directory migrations and other unsupported modes.
 The ordinary CLI dispatch stays unchanged.
+The [Runelle LSP core](native/LSP.md) provides incremental document sync,
+definition lookup and guarded rename previews on a restricted source subset.
 
 Run this Linux x64 example from a fresh private directory. Put the
 installed bin directory on PATH and set `BIN` to its absolute path.

@@ -114,6 +114,7 @@ function check(rc) {
   require('./check-arena')(rc);
   require('./check-input')(rc);
   require('./check-prefix')(rc);
+  require('./check-heap')(rc);
 }
 module.exports = check;
 if (require.main === module) check(process.argv[2]);

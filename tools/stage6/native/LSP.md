@@ -25,3 +25,49 @@ Use this mode only when **all consumers are open and synchronized**. It requires
 Use `textDocument/prepareRename` and `textDocument/rename` on an exported top-level function, its import selector or a direct call. The server refuses detected errors, shadows, collisions, unsupported bindings, indirect uses and reserved identifiers. Resolution uses the editor index. Review the proposed edits and check with the compiler before accepting.
 
 For stale-input protection, include `textDocument.version` and optionally `params.openVersions`, an object mapping **every** open URI to its integer version. Mismatch returns ContentModified (-32801). Without these optional fields the server uses the latest received full buffers. Each returned TextDocumentEdit includes its version. Discard the whole response if the open set or any buffer changed during the request, including close and reopen with a reused version. The server cannot detect client changes still in flight or references outside the open set.
+
+## Opt-in Runelle server
+
+Install a target-linked kit with `python -I tools/stage6/install-native.py --with-cores PREFIX`.
+Configure the editor to spawn one of these commands over binary stdio.
+
+```sh
+runelle2-lsp-core --stdio
+runelle2-lsp-core --stdio --module "/absolute/path/pricing rules.runelle"
+runelle2-lsp-core --stdio --open-module-rename
+```
+
+The installed core handles JSON-RPC framing, initialization, incremental or
+full document synchronization, definition, prepareRename, rename, shutdown
+and exit in compiled Runelle. Its private C++ adapter sets binary stdin on
+Windows and reads only regular, explicit startup files. Use trusted stable
+local paths, without links. No workspace scan, client-driven file loading,
+source execution or edit application occurs. Use the existing
+`runelle2-lsp --stdio` for diagnostics, hover, completion, references, other
+requests or broader grammar support. Neither server delegates requests.
+
+The core accepts up to 16 open buffers and eight startup snapshots. An open
+URI overrides its snapshot until close. The total source analyzed per query
+is bounded at 64 KiB and 4096 tokens. A message must fit 1 MiB, 4096 JSON
+values and 256 fields per object. Use nonnegative 32-bit signed integer
+versions. Requests may have string or nonnegative integer IDs.
+
+Changes apply in order using UTF-16 ranges, including CRLF and non-BMP
+characters. Stale versions are ignored. Invalid edits leave the affected
+document unavailable until a newer full synchronization. A malformed packet
+or untracked open set can require restarting. Include `textDocument.version`
+and the optional complete `openVersions` map described above. Discard any
+reply after a local change or close/reopen, even with a reused version.
+
+Lookup covers a conservative subset of program/module units, a single
+one-hop import per unit, and simple i64 functions with zero or one argument,
+return expressions and direct calls. Edits additionally require no startup
+snapshots, synchronized open consumers, negotiated documentChanges and
+unambiguous bindings across all units. Selective dotted imports can supply
+definitions for editor compatibility. R5 rejects them during compilation,
+so the core refuses their rename. Unsupported programs return no definition
+or a refused rename. This index does not certify compiler acceptance.
+
+For an installed comparison, run
+`python -I tests/native-lsp-core.py PREFIX/bin/runelle2-lsp-core PREFIX/bin/runelle2-lsp`
+with the executable extensions appropriate to the host.

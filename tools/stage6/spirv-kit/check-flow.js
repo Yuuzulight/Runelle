@@ -54,3 +54,14 @@ for (const n of [1,16,17]) {
   compile('export fn at('+args+')->i64 { return ptr_get64(0u64,x0,'+n+') }',n<=16);
 }
 console.log('Validated six row helper loops and row arity limits. Forward calls refused.');
+const norm=readFileSync(join(__dirname,'../ptx-kit/tensor.runelle'));
+assert.deepEqual(compile(norm,true),compile(norm,true));
+for (const op of ['+','-','*','/','%','&','|','^']) {
+  // A branch may bypass a faulting helper. Nested calls must expand at
+  // the call site, not be speculated into the preceding block.
+  const pair='fn pair(a:i64,b:i64)->i64 { return a '+op+' b } ';
+  const h='fn step(a:i64,b:i64,c:i64)->i64 { return pair(a,b)+c } ';
+  const f='export fn k(a:i64,b:i64,c:i64)->i64 { if c<0 { return a } else { return step(a,b,c) } }';
+  compile(pair+h+f,true);
+}
+console.log('Validated the squared norm and eight conditional typed calls.');
