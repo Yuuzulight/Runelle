@@ -582,6 +582,20 @@ function main() {
       args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage5-sandbox-url-sys.test.js'],
       timeoutMs: 180000,
     },
+    {
+      id: 'stage6-prototype',
+      label: 'tests/stage6-prototype.test.js (Stage-6a 64-bit SSA IR, vheap, .rmi incremental, 456B static ELF64)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage6-prototype.test.js'],
+      timeoutMs: 180000,
+    },
+    {
+      id: 'stage6b-full-foundation',
+      label: 'tests/stage6b-full-foundation.test.js (Pure Stage-6b self-host, block-param SSA CFG, SIMD, services, 4 targets)',
+      bin: process.execPath,
+      args: ['--test', '--test-concurrency=1', '--test-reporter=tap', 'tests/stage6b-full-foundation.test.js'],
+      timeoutMs: 180000,
+    },
   ];
 
   if (includeQualify) {

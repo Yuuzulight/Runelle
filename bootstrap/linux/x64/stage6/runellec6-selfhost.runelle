@@ -221,6 +221,7 @@ const G_SVC_GET_FID: i64 = 111
 const G_ARM_RO_F64: i64 = 112
 const G_ARM_RO_F32: i64 = 113
 const G_IN_IF_EXPR: i64 = 114
+const G_ABORT_FID: i64 = 117
 
 // Per-function resettable state cells 40..99
 const F_IR_CNT: i64 = 40
@@ -246,6 +247,7 @@ const F_CALL_AREA_OFF: i64 = 59
 const F_PARAM_SAVE_OFF: i64 = 60
 const F_SVC_SP: i64 = 61
 const F_HAS_VEC: i64 = 62
+const F_XMM_CS_MASK: i64 = 63
 
 // Word table layout inside dynamic generational state root (1,500,000 i64 slots)
 const SCR_BASE: i64 = 512               // 512 bytes scratch
@@ -1716,6 +1718,7 @@ fn fn_arena_reset() -> i64 {
   put(F_IN_RET, 0)
   put(F_SVC_SP, 0)
   put(F_HAS_VEC, 0)
+  put(F_XMM_CS_MASK, 0)
   put(39, 0) // lpatch count
   return 0
 }
@@ -3572,6 +3575,23 @@ fn run_regalloc() -> i64 {
 
   regalloc_class(0, POOL_GPR_BASE, gcnt, call_cnt)
   regalloc_class(1, POOL_XMM_BASE, 14, call_cnt)
+  if get(G_TARGET) == 1 {
+    let mut xmm_cs = 0
+    let mut any_fp = 0
+    i = 0
+    while i < vc {
+      if ty_is_float(get(VR_TY_BASE + i)) != 0 {
+        any_fp = 1
+        let r = get(VR_REG_BASE + i)
+        if r >= 6 && r <= 13 { xmm_cs = xmm_cs | shl(1, r - 6) }
+      }
+      i = i + 1
+    }
+    if any_fp != 0 { xmm_cs = xmm_cs | 256 | 512 }
+    put(F_XMM_CS_MASK, xmm_cs)
+  } else {
+    put(F_XMM_CS_MASK, 0)
+  }
   return 0
 }
 
@@ -3596,8 +3616,12 @@ fn modrm_rbp(r: i64, disp: i64) -> i64 {
 
 fn spill_disp(reg_val: i64) -> i64 {
   // SysV scalar functions: [-8..-40] 5 callee-saved GPRs, [-48] svc scratch, [-56 - slot*8] spills (disp8 for 0..9!)
-  // Win64 or SIMD functions: [-8..-56] up to 7 callee-saved GPRs, [-64] svc scratch, [-80 - slot*16] spills
+  // SysV SIMD functions: [-8..-56] up to 7 callee-saved GPRs, [-64] svc scratch, [-80 - slot*16] spills
+  // Win64 functions: [-80..-239] XMM6..XMM15 non-volatile saves, [-240 - slot*16] spills
   let slot = (-reg_val) - 1
+  if get(G_TARGET) == 1 {
+    return -(240 + slot * 16)
+  }
   if get(G_TARGET) == 0 && get(F_HAS_VEC) == 0 {
     return -(56 + slot * 8)
   }
@@ -3684,13 +3708,16 @@ fn emit_load_xmm_ro(fmt: i64, dst: i64, cid: i64) -> i64 {
   return 0
 }
 fn emit_xor_xmm_ro(is_f32: i64, dst: i64, ro_off: i64) -> i64 {
-  if is_f32 == 0 { eb(0x66) }
-  emit_rex(0, dst, 0, 0)
-  eb2(0x0F, 0x57)
-  eb(0x05 | shl(dst & 7, 3))
+  eb(if is_f32 == 0 { 0xF2 } else { 0xF3 })
+  emit_rex(0, 14, 0, 0)
+  eb2(0x0F, 0x10)
+  eb(0x05 | shl(14 & 7, 3))
   let fix = e32(-4)
   add_reloc(fix, 2, ro_off, ro_off - 4)
-  return 0
+  if is_f32 == 0 { eb(0x66) }
+  emit_rex(0, dst, 0, 14)
+  eb2(0x0F, 0x57)
+  return modrm_rr(dst, 14)
 }
 
 fn load_vr_to_gpr(vr: i64, scratch: i64) -> i64 {
@@ -3824,6 +3851,16 @@ fn emit_epilogue_regs(cs_mask: i64) -> i64 {
   if (cs_mask & 16) != 0 { emit_load_r64_rbp(15, -40) }
   if (cs_mask & 32) != 0 { emit_load_r64_rbp(6, -48) }
   if (cs_mask & 64) != 0 { emit_load_r64_rbp(7, -56) }
+  if get(G_TARGET) == 1 {
+    let xmm_cs = get(F_XMM_CS_MASK)
+    if xmm_cs != 0 {
+      let mut xk = 0
+      while xk < 10 {
+        if (xmm_cs & shl(1, xk)) != 0 { emit_load_xmm_rbp(3, 6 + xk, -(80 + xk * 16)) }
+        xk = xk + 1
+      }
+    }
+  }
   return 0
 }
 fn add_lea_fixup(off: i64, fid: i64) -> i64 {
@@ -3922,18 +3959,19 @@ fn emit_fn_code(fid: i64) -> i64 {
   let win64 = if get(G_TARGET) == 1 { 1 } else { 0 }
   let scalar_sysv = (win64 == 0 && get(F_HAS_VEC) == 0)
   let stride = if scalar_sysv { 8 } else { 16 }
-  let spill_base = if scalar_sysv { 56 } else { 80 }
+  let spill_base = if win64 != 0 { 240 } else if scalar_sysv { 56 } else { 80 }
   let svc_off = if scalar_sysv { -48 } else { -64 }
   let need_frame = (spills > 0 || max_cargs > 0 || pcnt > 0 || get(F_HAS_CALL) != 0 || win64 != 0)
   // Stack layout below rbp:
   //   SysV scalar: [-8..-40] 5 callee-saved GPRs, [-48] svc scratch, [-56..-(56+spills*8)] spills (8B stride)
-  //   Win64/SIMD:  [-8..-56] 7 callee-saved GPRs, [-64] svc scratch, [-80..-(80+spills*16)] spills (16B stride)
+  //   SysV SIMD:   [-8..-56] 7 callee-saved GPRs, [-64] svc scratch, [-80..-(80+spills*16)] spills (16B stride)
+  //   Win64:       [-8..-56] GPRs, [-64] svc, [-80..-239] XMM6..XMM15, [-240..-(240+spills*16)] spills
   let spill_end = spill_base + spills * stride
   let call_tmp_off = spill_end
   let call_tmp_bytes = max_cargs * stride
   let param_save_off = call_tmp_off + call_tmp_bytes
   let param_save_bytes = pcnt * stride
-  let shadow = if win64 != 0 { 32 } else { 0 }
+  let shadow = if win64 != 0 { 32 + (if max_cargs > 4 { (max_cargs - 4) * 8 } else { 0 }) } else { 0 }
   let raw_sub = if need_frame != 0 { param_save_off + param_save_bytes + shadow } else { 0 }
   let frame_sz = align16(raw_sub)
   put(F_FRAME_SZ, frame_sz)
@@ -3958,6 +3996,14 @@ fn emit_fn_code(fid: i64) -> i64 {
   if (cs_mask & 16) != 0 { emit_store_rbp_r64(-40, 15) }
   if (cs_mask & 32) != 0 { emit_store_rbp_r64(-48, 6) }
   if (cs_mask & 64) != 0 { emit_store_rbp_r64(-56, 7) }
+  let xmm_cs = get(F_XMM_CS_MASK)
+  if win64 != 0 && xmm_cs != 0 {
+    let mut xk = 0
+    while xk < 10 {
+      if (xmm_cs & shl(1, xk)) != 0 { emit_store_rbp_xmm(3, -(80 + xk * 16), 6 + xk) }
+      xk = xk + 1
+    }
+  }
 
   // Safe parameter unloading (fast direct move when SysV non-leaf has <=6 integer params)
   let mut fast_params = (win64 == 0 && get(F_HAS_CALL) != 0 && pcnt <= 6)
@@ -4517,7 +4563,8 @@ fn emit_fn_code(fid: i64) -> i64 {
             let disp = -(call_tmp_off + k * stride)
             emit_load_r64_rbp(0, disp)
             let off = 32 + (k - 4) * 8
-            eb4(0x48, 0x89, 0x44, 0x24) eb(off)
+            if off <= 127 { eb4(0x48, 0x89, 0x44, 0x24) eb(off) }
+            else { eb4(0x48, 0x89, 0x84, 0x24) e32(off) }
             k = k + 1
           }
         } else if stki > 0 {
@@ -5004,9 +5051,9 @@ fn a64_fp_cls(ty: i64) -> i64 {
 
 fn a64_spill_disp(reg_val: i64) -> i64 {
   // [-8..-80]: up to 9 callee-saved x19..x27 + svc fn scratch at [-88]
-  // [-112 - slot*16]: 16-byte-aligned spill slots
+  // [-128 - slot*16]: 16-byte-aligned spill slots (clears smulh scratch at [-104..-89])
   let slot = (-reg_val) - 1
-  return -(112 + slot * 16)
+  return -(128 + slot * 16)
 }
 
 fn a64_load_gpr(vr: i64, scratch: i64) -> i64 {
@@ -5210,7 +5257,9 @@ fn run_regalloc_arm64() -> i64 {
     gcnt = 16
   }
   i = 0
-  while i < 16 { put(POOL_XMM_BASE + i, i) i = i + 1 } // v0..v15 (v16/v17 scratch)
+  while i < 8 { put(POOL_XMM_BASE + i, i) i = i + 1 } // v0..v7 caller-saved
+  i = 0
+  while i < 8 { put(POOL_XMM_BASE + 8 + i, 18 + i) i = i + 1 } // v18..v25 caller-saved (v16/v17 scratch)
   regalloc_class(0, POOL_GPR_BASE, gcnt, call_cnt)
   regalloc_class(1, POOL_XMM_BASE, 16, call_cnt)
   // Recompute ARM64 F_CS_MASK cleanly for x19..x27 (bits 0..8)
@@ -5235,7 +5284,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
   let spills = get(F_SPILL_CNT)
   let max_cargs = get(F_MAX_CALL_ARGS)
   let pcnt = get(F_PARAM_CNT)
-  let spill_end = 112 + spills * 16
+  let spill_end = 128 + spills * 16
   let call_tmp_off = spill_end
   let param_save_off = call_tmp_off + max_cargs * 16
   let frame_sz = align16(param_save_off + pcnt * 16)
@@ -5391,7 +5440,7 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
           a64_mov_rr(1, target, 16)
         } else if ty == TY_I32 {
           e32(0x9B207C10 | shl(rb, 16) | shl(ra, 5)) // smull x16, wra, wrb
-          e32(0xEB30C21F) // cmp x16, w16, sxtw
+          e32(0xEB30821F) // cmp x16, w16, sxtw
           a64_emit_trap_cond(1, get(G_TRAP3_OFF)) // b.ne trap3
           a64_mov_rr(0, target, 16)
         } else {
@@ -5406,11 +5455,11 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       let target = if dr >= 0 { dr } else { 16 }
       let ra = a64_load_gpr(a, 16)
       let rb = a64_load_gpr(b, 17)
-      // cbz rb, trap2 (skip 1 trap instr if nonzero -> invert with cbnz +8)
+      // cbz rb, trap3 (skip 1 trap instr if nonzero -> invert with cbnz +8)
       e32(shl(sf, 31) | 0x35000040 | rb) // cbnz rb, +8
-      a64_emit_trap_b(get(G_TRAP2_OFF))
+      a64_emit_trap_b(get(G_TRAP3_OFF))
       let mut q_reg = target
-      if op == IR_MOD { q_reg = 16 }
+      if op == IR_MOD { q_reg = 8 }
       if !is_u {
         // Guard INT_MIN / -1 with dynamic skip offset
         e32(shl(sf, 31) | 0x3100041F | shl(rb, 5)) // cmn rb, #1 (rb == -1?)
@@ -5644,7 +5693,38 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       }
       let mut gi2 = 0
       let mut xi2 = 0
+      let mut a64_stki = 0
       k = 0
+      while k < carg_n {
+        let cls = a64_fp_cls(get(CALL_ARG_TY_BASE + k))
+        if cls != 0 {
+          if xi2 < 8 { xi2 = xi2 + 1 } else { a64_stki = a64_stki + 1 }
+        } else {
+          if gi2 < 8 { gi2 = gi2 + 1 } else { a64_stki = a64_stki + 1 }
+        }
+        k = k + 1
+      }
+      let a64_stk_bytes = align16(a64_stki * 8)
+      if a64_stk_bytes > 0 {
+        if a64_stk_bytes < 4096 { e32(0xD10003FF | shl(a64_stk_bytes, 10)) }
+        else { a64_mov_imm64(17, a64_stk_bytes, 0) e32(0xCB3163FF) }
+        gi2 = 0 xi2 = 0
+        let mut sslot = 0
+        k = 0
+        while k < carg_n {
+          let cls = a64_fp_cls(get(CALL_ARG_TY_BASE + k))
+          let disp = -(call_tmp_off + k * 16)
+          if cls != 0 {
+            if xi2 < 8 { xi2 = xi2 + 1 }
+            else { a64_ld_st_fp(0, 0, 16, disp) e32(0xF90003F0 | shl(sslot, 10)) sslot = sslot + 1 }
+          } else {
+            if gi2 < 8 { gi2 = gi2 + 1 }
+            else { a64_ld_st_fp(0, 0, 16, disp) e32(0xF90003F0 | shl(sslot, 10)) sslot = sslot + 1 }
+          }
+          k = k + 1
+        }
+      }
+      gi2 = 0 xi2 = 0 k = 0
       while k < carg_n {
         let at = get(CALL_ARG_TY_BASE + k)
         let disp = -(call_tmp_off + k * 16)
@@ -5662,6 +5742,10 @@ fn emit_fn_code_arm64(fid: i64) -> i64 {
       } else {
         let cf = e32(0x94000000)
         add_fixup(cf, a)
+      }
+      if a64_stk_bytes > 0 {
+        if a64_stk_bytes < 4096 { e32(0x910003FF | shl(a64_stk_bytes, 10)) }
+        else { a64_mov_imm64(17, a64_stk_bytes, 0) e32(0x8B3163FF) }
       }
       carg_n = 0
       if ty != TY_VOID {
@@ -5964,7 +6048,19 @@ fn build_macho_arm64_obj() -> i64 {
         found = nlocal
         put(COFF_LONG_BASE + found, ro_off)
         let soff = get(G_STRTAB_LEN)
-        st_b(108) st_b(95) st_b(99) st_b(0) // "l_c\0"
+        st_b(108) st_b(95) st_b(99) // "l_c"
+        let mut lnum = found
+        if lnum == 0 { st_b(48) }
+        else {
+          let mut nd = 0
+          while lnum > 0 {
+            put(SCR_BASE + 300 + nd, 48 + (lnum - (lnum / 10) * 10))
+            lnum = lnum / 10
+            nd = nd + 1
+          }
+          while nd > 0 { nd = nd - 1 st_b(get(SCR_BASE + 300 + nd)) }
+        }
+        st_b(0)
         put(COFF_LONG_BASE + 2048 + found, soff)
         nlocal = nlocal + 1
       }
@@ -6427,6 +6523,15 @@ fn intern_svc_helpers() -> i64 {
   let sg_fid = fn_alloc(sg_sym)
   put(FN_BASE + sg_fid * 16 + 2, 1)
   put(G_SVC_GET_FID, sg_fid)
+
+  // "r6_abort" (8) — marked used only on non-Linux-x64 targets
+  put(SCR_BASE + 0, 114) put(SCR_BASE + 1, 54) put(SCR_BASE + 2, 95)
+  put(SCR_BASE + 3, 97) put(SCR_BASE + 4, 98) put(SCR_BASE + 5, 111)
+  put(SCR_BASE + 6, 114) put(SCR_BASE + 7, 116)
+  let ab_sym = intern_scr(8)
+  let ab_fid = fn_alloc(ab_sym)
+  put(FN_BASE + ab_fid * 16 + 2, 1)
+  put(G_ABORT_FID, ab_fid)
   return 0
 }
 
@@ -6544,9 +6649,15 @@ fn main() -> i64 {
       e32(0xA8C17BFD) // ldp x29, x30, [sp], #16
       e32(0xD65F03C0) // ret
     }
+    let ab_fid = get(G_ABORT_FID)
+    put(FN_BASE + ab_fid * 16 + 15, 1)
     put(G_TRAP2_OFF, get(G_TEXT_LEN))
+    e32(0xD2800040) // mov x0, #2
+    add_fixup(e32(0x94000000), ab_fid) // bl r6_abort
     e32(0xD4200040) // brk #2
     put(G_TRAP3_OFF, get(G_TEXT_LEN))
+    e32(0xD2800060) // mov x0, #3
+    add_fixup(e32(0x94000000), ab_fid) // bl r6_abort
     e32(0xD4200060) // brk #3
   } else if tgt == 1 {
     // Win64 MS x64 PE/COFF
@@ -6557,10 +6668,20 @@ fn main() -> i64 {
       eb4(0x48, 0x83, 0xC4, 40) // add rsp, 40
       eb(0xC3)                  // ret
     }
+    let ab_fid = get(G_ABORT_FID)
+    put(FN_BASE + ab_fid * 16 + 15, 1)
     put(G_TRAP2_OFF, get(G_TEXT_LEN))
-    eb2(0x0F, 0x0B) // ud2
+    eb4(0x48, 0x83, 0xE4, 0xF0) // and rsp, -16
+    eb4(0x48, 0x83, 0xEC, 32)   // sub rsp, 32
+    eb(0xB9) e32(2)             // mov ecx, 2
+    eb(0xE8) add_fixup(e32(0), ab_fid)
+    eb2(0x0F, 0x0B)             // ud2
     put(G_TRAP3_OFF, get(G_TEXT_LEN))
-    eb2(0x0F, 0x0B) // ud2
+    eb4(0x48, 0x83, 0xE4, 0xF0) // and rsp, -16
+    eb4(0x48, 0x83, 0xEC, 32)   // sub rsp, 32
+    eb(0xB9) e32(3)             // mov ecx, 3
+    eb(0xE8) add_fixup(e32(0), ab_fid)
+    eb2(0x0F, 0x0B)             // ud2
   } else {
     // Linux x86-64 ELF64
     if emit_entry != 0 {
