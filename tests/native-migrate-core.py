@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 REFERENCE = Path(__file__).resolve().parents[1] / "tools/stage6/migrate-v2.js"
@@ -52,7 +53,8 @@ def exercise(root, core, native, reference, compiler):
         assert p.returncode == status, (args, p.returncode, p.stderr[:400])
         return p
 
-    assert b"Usage:" in run(core, "--help").stdout
+    writes = sys.platform in ("linux", "darwin")
+    assert b"--write" in run(core, "--help").stdout
     assert b"2.0.0-stage6" in run(core, "--version").stdout
     for data in FIXTURES:
         source.write_bytes(data)
@@ -90,11 +92,25 @@ def exercise(root, core, native, reference, compiler):
                 obj = root / "sample.o"
                 run(compiler, migrated, "-o", obj)
                 assert obj.read_bytes().startswith(b"\x7fELF")
-        copy.write_bytes(preview.stdout)
+        copy.write_bytes(data)
+        if writes:
+            copy.chmod(0o751)
+            written = run(core, "--to-stage6", "--write", copy)
+            assert not written.stdout and written.stderr == preview.stderr
+            assert copy.read_bytes() == preview.stdout and copy.stat().st_mode & 0o777 == 0o751
+            committed = copy.stat()
+            assert not run(core, "-w", copy).stdout
+            assert copy.stat().st_ino == committed.st_ino
+            assert copy.stat().st_mtime_ns == committed.st_mtime_ns
+        else:
+            assert not run(core, "--write", copy, status=2).stdout
+            assert copy.read_bytes() == data
+            copy.write_bytes(preview.stdout)
         assert run(core, copy).stdout == preview.stdout
         assert not run(core, "--check", copy).stdout
 
-    for args in ([], [source, source], ["-w", source], ["--write", source],
+    for args in ([], [source, source], ["-w", source, "--check"], ["--check", "--write", source],
+                 ["--write", source, copy], ["--write", root], ["-w"],
                  ["--json", source], [root], [root / "missing.runelle"]):
         p = run(core, *args, status=2)
         assert not p.stdout and p.stderr and source.read_bytes() == MULTILINE
@@ -102,6 +118,8 @@ def exercise(root, core, native, reference, compiler):
         source.write_bytes(b"Int\n//" + malformed)
         p = run(core, source, status=2)
         assert not p.stdout and b"UTF-8" in p.stderr
+        assert not run(core, "--write", source, status=2).stdout
+        assert source.read_bytes() == b"Int\n//" + malformed
     with source.open("wb") as f:
         f.write(b"//")
         f.truncate(16 << 20)
@@ -110,6 +128,74 @@ def exercise(root, core, native, reference, compiler):
         f.write(b"X")
     p = run(core, source, status=2)
     assert not p.stdout and b"16 MiB" in p.stderr
+    assert not run(core, "--write", source, status=2).stdout
+    assert source.stat().st_size == (16 << 20) + 1
+    if writes:
+        # A valid source exactly at the limit must not become uncheckable.
+        with source.open("wb") as f:
+            f.write(b"aspect A {} //")
+            f.truncate(16 << 20)
+        original = source.read_bytes()
+        p = run(core, "--write", source, status=2)
+        assert not p.stdout and b"16 MiB" in p.stderr and source.read_bytes() == original
+
+        link = root / "link"
+        link.symlink_to(source)
+        alias = root / "alias"
+        alias.symlink_to(root, target_is_directory=True)
+        for payload in (SOURCE, b"already_migrated"):
+            source.write_bytes(payload)
+            for unsafe in (link, alias / source.name):
+                assert not run(core, "-w", unsafe, status=2).stdout
+                assert source.read_bytes() == payload and link.is_symlink()
+            hard = root / "hard"
+            os.link(source, hard)
+            assert not run(core, "-w", source, status=2).stdout
+            assert hard.read_bytes() == source.read_bytes() == payload
+            hard.unlink()
+        source.write_bytes(SOURCE)
+        source.chmod(0o4755)
+        assert not run(core, "-w", source, status=2).stdout
+        assert source.read_bytes() == SOURCE
+        source.chmod(0o600)
+        child = root / "inner"
+        child.mkdir()
+        assert not run(core, "--write", child / ".." / source.name, status=2).stdout
+        assert source.read_bytes() == SOURCE
+        if hasattr(os, "setxattr"):
+            try:
+                os.setxattr(source, "user.migration", b"keep")
+            except OSError:
+                pass  # The temporary filesystem may not support user attributes.
+            else:
+                assert not run(core, "--write", source, status=2).stdout
+                assert source.read_bytes() == SOURCE
+                assert os.getxattr(source, "user.migration") == b"keep"
+                os.removexattr(source, "user.migration")
+        fifo = root / "pipe"
+        os.mkfifo(fifo)
+        assert not run(core, "-w", fifo, status=2).stdout
+        # A successful write through a relative filename is directly checkable.
+        assert not run(core, "--write", source.name).stdout
+        assert not run(core, "--check", source.name).stdout
+        if compiler:
+            run(compiler, source, "-o", root / "written.o")
+            assert (root / "written.o").read_bytes().startswith(b"\x7fELF")
+
+        # Review messages occur after the snapshot and before replacement.
+        # Fill the stderr pipe so edits land before transformation completes.
+        noisy = b"r4_get(0)\n" * 16384
+        source.write_bytes(noisy)
+        names = set(root.iterdir())
+        with subprocess.Popen([core, "--write", source], cwd=root, env=empty_env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            assert proc.stderr.readline().startswith(b"REVIEW [r4_get]")
+            source.chmod(0o640)
+            stdout, stderr = proc.communicate(timeout=30)
+            assert proc.returncode == 2 and not stdout and b"replacement failed" in stderr
+        assert source.read_bytes() == noisy and source.stat().st_mode & 0o777 == 0o640
+        assert set(root.iterdir()) == names
+        print("PASS guarded writes, no-op replay, input/output limits, unsafe paths and metadata drift")
     print(f"PASS Runelle migration core: {len(FIXTURES)} previews, {len(RENAMES)} runtime renames, "
           "read-only checks, lexical protection, invalid input and idempotence")
 
