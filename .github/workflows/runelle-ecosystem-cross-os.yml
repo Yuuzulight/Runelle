@@ -1,0 +1,526 @@
+name: Runelle 1.2 Ecosystem Cross-OS Verification (Windows MSVC & macOS ARM64)
+
+on:
+  push:
+    branches:
+      - 'draft/runelle-1.2-synergy'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emit-ecosystem-objects:
+    name: Emit Cross-OS Objects (Ubuntu x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Runelle
+        uses: actions/checkout@v4
+        with:
+          path: Runelle
+          persist-credentials: false
+
+      - name: Checkout Elysia draft
+        uses: actions/checkout@v4
+        with:
+          repository: Yuuzulight/Elysia
+          ref: draft/runelle-1.1-rewrite
+          path: Elysia
+          persist-credentials: false
+
+      - name: Checkout Arcana draft
+        uses: actions/checkout@v4
+        with:
+          repository: Yuuzulight/Arcana
+          ref: draft/runelle-1.1-rewrite
+          path: Arcana
+          persist-credentials: false
+
+      - name: Checkout Sylphira draft
+        uses: actions/checkout@v4
+        with:
+          repository: Yuuzulight/Sylphira
+          ref: draft/runelle-1.1-rewrite
+          path: Sylphira
+          persist-credentials: false
+
+      - name: Checkout Aether draft
+        uses: actions/checkout@v4
+        with:
+          repository: Yuuzulight/Aether
+          ref: draft/runelle-1.1-rewrite
+          path: Aether
+          persist-credentials: false
+
+      - name: Checkout Folio draft
+        uses: actions/checkout@v4
+        with:
+          repository: Yuuzulight/Folio
+          ref: draft/runelle-1.1-rewrite
+          path: Folio
+          persist-credentials: false
+
+      - name: Checkout Mana draft
+        uses: actions/checkout@v4
+        with:
+          repository: Yuuzulight/Mana
+          ref: draft/runelle-1.2-rewrite
+          path: Mana
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install C toolchain & binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc clang binutils
+
+      - name: Bootstrap Runelle 1.2 compilers & emit Win64 COFF + macOS ARM64 Mach-O + Wasm bundle
+        run: |
+          set -euo pipefail
+          WORK="$(pwd)"
+          BUNDLE="$WORK/ecosystem-cross-bundle"
+          mkdir -p "$BUNDLE/win64" "$BUNDLE/macos" "$BUNDLE/wasm" "$BUNDLE/runtime" "$BUNDLE/apps" "$BUNDLE/fixtures"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+
+          # 1. Bootstrap rc4_3 from bootstrap seed (zero Rust, zero LLVM)
+          S4="$WORK/Runelle/bootstrap/linux/x64/stage4"
+          STDLIB="$WORK/Runelle/stdlib/stage4"
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            const work = process.argv[1];
+            const tmp = process.argv[2];
+            const { bootstrapStage4Compilers } = require(path.join(work, "Runelle/tools/ci/stage4-cross-verify.js"));
+            const boot = bootstrapStage4Compilers(tmp, ["linux-x64"]);
+            fs.copyFileSync(boot["linux-x64"], path.join(tmp, "rc4_3"));
+            fs.chmodSync(path.join(tmp, "rc4_3"), 0o755);
+            fs.copyFileSync(boot.rt4Obj, path.join(tmp, "rt4"));
+          ' "$WORK" "$TMP"
+
+          cc -std=c11 -O2 -Wall -Wextra -Werror -c "$S4/runtime-stage4.c" -o "$TMP/runtime-stage4.o"
+          "$TMP/rc4_3" < "$S4/runellec4-opt.runelle" > "$TMP/rc4opt_1.o"
+          cc "$TMP/runtime-stage4.o" "$TMP/rc4opt_1.o" -Wl,-z,noexecstack -o "$TMP/rc4opt_1"
+          "$TMP/rc4opt_1" < "$S4/runellec4-opt.runelle" > "$TMP/rc4opt_2.o"
+          cc "$TMP/runtime-stage4.o" "$TMP/rc4opt_2.o" -Wl,-z,noexecstack -o "$TMP/rc4opt_2"
+          "$TMP/rc4opt_2" < "$S4/runellec4-opt.runelle" > "$TMP/rc4opt_3.o"
+          cc "$TMP/runtime-stage4.o" "$TMP/rc4opt_3.o" -Wl,-z,noexecstack -o "$TMP/rc4opt_3"
+          cmp "$TMP/rc4opt_2.o" "$TMP/rc4opt_3.o"
+          echo "rc4opt fixed point verified"
+
+          for pair in \
+            "rc4-win64:runellec4-win64-opt.runelle" \
+            "rc4-arm64:runellec4-arm64-opt.runelle" \
+            "runellec4-wasm:runellec4-wasm.runelle" \
+            "runellec4-front:runellec4-front.runelle"; do
+            name="${pair%%:*}"
+            src="${pair#*:}"
+            "$TMP/rc4opt_3" < "$S4/$src" > "$TMP/$name.o"
+            cc "$TMP/runtime-stage4.o" "$TMP/$name.o" -Wl,-z,noexecstack -o "$TMP/$name"
+          done
+
+          # 2. Emit r12-verify (16-param ABI, forward module calls, wrapping ops, front u64/f32/f64, ecosys)
+          cat > "$BUNDLE/fixtures/r12_ext.c" <<'EOF'
+          #include <stdint.h>
+          int32_t c_sum16(int32_t a0,int32_t a1,int32_t a2,int32_t a3,int32_t a4,int32_t a5,int32_t a6,int32_t a7,
+                          int32_t a8,int32_t a9,int32_t a10,int32_t a11,int32_t a12,int32_t a13,int32_t a14,int32_t a15) {
+              return a0*1 + a1*2 + a2*3 + a3*4 + a4*5 + a5*6 + a6*7 + a7*8 +
+                     a8*9 + a9*10 + a10*11 + a11*12 + a12*13 + a13*14 + a14*15 + a15*16;
+          }
+          EOF
+
+          cat > "$TMP/r12_verify.runelle" <<'EOF'
+          module app
+          extern fn c_sum16(a0: Int, a1: Int, a2: Int, a3: Int, a4: Int, a5: Int, a6: Int, a7: Int,
+                            a8: Int, a9: Int, a10: Int, a11: Int, a12: Int, a13: Int, a14: Int, a15: Int) -> Int
+          extern fn r4_alloc(bytes: Int) -> Int
+          extern fn r4_free(h: Int) -> Int
+          extern fn r4_len(h: Int) -> Int
+          extern fn r4_get8(h: Int, idx: Int) -> Int
+          extern fn r4_set8(h: Int, idx: Int, v: Int) -> Int
+          extern fn r4_get32(h: Int, idx: Int) -> Int
+          extern fn r4_set32(h: Int, idx: Int, v: Int) -> Int
+          extern fn r4_f32_from_i32_bits(v: Int) -> Int
+          extern fn r4_f32_to_i32_bits(bits: Int) -> Int
+          extern fn r4_f64_format(h: Int) -> String
+          extern fn r4_print_h(h: Int) -> Int
+          extern fn r4_write(b: Int) -> Int
+          extern fn r4_tp_cpu_count() -> Int
+          extern fn r4_tp_new(n_threads: Int) -> Int
+          extern fn r4_tp_parallel_gemm_f32(tp: Int, out_h: Int, w_h: Int, x_h: Int, rows: Int, cols: Int) -> Int
+          extern fn r4_tp_free(tp: Int) -> Int
+          extern fn r4_img_encode_png(rgba_h: Int, w: Int, h: Int) -> Int
+          extern fn r4_img_decode(bytes_h: Int) -> Int
+          extern fn r4_img_width(img_h: Int) -> Int
+          extern fn r4_img_height(img_h: Int) -> Int
+          extern fn r4_img_frame_rgba(img_h: Int, frame_idx: Int) -> Int
+          extern fn r4_img_free(img_h: Int) -> Int
+          extern fn r4_http_srv_listen(port: Int) -> Int
+          extern fn r4_http_srv_port(srv_h: Int) -> Int
+          extern fn r4_http_srv_close(h: Int) -> Int
+
+          fn call_fwd(x: Int) -> Int {
+            return later_mod.weighted12(x, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+          }
+
+          fn sum16(a0: Int, a1: Int, a2: Int, a3: Int, a4: Int, a5: Int, a6: Int, a7: Int,
+                   a8: Int, a9: Int, a10: Int, a11: Int, a12: Int, a13: Int, a14: Int, a15: Int) -> Int {
+            return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15
+          }
+
+          fn main() -> Int {
+            geis sum16(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16) == 136
+            geis c_sum16(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16) == 1496
+            geis call_fwd(1) == 78
+
+            let w1 = 2147483647 +% 1
+            geis w1 == -2147483648
+            geis (w1 -% 1) == 2147483647
+            geis (65536 *% 65536) == 0
+
+            let p: f64 = 1.5 + 2.25
+            let z: f64 = 0.0 / 0.0
+            geis p == 3.75
+            geis z != z
+            geis !(z <= 1.0)
+
+            let a32: f32 = 1.5f32
+            let b32: f32 = 2.25
+            geis (a32 + b32) == 3.75f32
+
+            let umax: u64 = 18446744073709551615u64
+            geis (umax +% 1u64) == 0u64
+            geis (0u64 -% 1u64) == umax
+            geis umax > 1u64
+
+            geis r4_tp_cpu_count() >= 1
+            let tp = r4_tp_new(2)
+            geis tp > 0
+            let one_f32 = r4_f32_from_i32_bits(1)
+            let two_f32 = r4_f32_from_i32_bits(2)
+            let w_big = r4_alloc(40 * 4 * 4)
+            let x_f32 = r4_alloc(4 * 4)
+            let out_big = r4_alloc(40 * 4)
+            let mut r = 0
+            while r < 40 {
+              r4_set32(w_big, r * 4, two_f32)
+              r4_set32(w_big, r * 4 + 1, one_f32)
+              r4_set32(w_big, r * 4 + 2, two_f32)
+              r4_set32(w_big, r * 4 + 3, one_f32)
+              r = r + 1
+            }
+            r4_set32(x_f32, 0, one_f32)
+            r4_set32(x_f32, 1, one_f32)
+            r4_set32(x_f32, 2, one_f32)
+            r4_set32(x_f32, 3, one_f32)
+            geis r4_tp_parallel_gemm_f32(tp, out_big, w_big, x_f32, 40, 4) == 40
+            geis r4_f32_to_i32_bits(r4_get32(out_big, 0)) == 6
+            geis r4_f32_to_i32_bits(r4_get32(out_big, 39)) == 6
+            r4_tp_free(tp)
+
+            let rgba = r4_alloc(16)
+            r4_set8(rgba, 0, 255)
+            r4_set8(rgba, 3, 255)
+            r4_set8(rgba, 5, 255)
+            r4_set8(rgba, 7, 255)
+            let png = r4_img_encode_png(rgba, 2, 2)
+            geis png > 0
+            let img = r4_img_decode(png)
+            geis img > 0 && r4_img_width(img) == 2 && r4_img_height(img) == 2
+            let dec = r4_img_frame_rgba(img, 0)
+            geis r4_get8(dec, 0) == 255 && r4_get8(dec, 5) == 255
+            r4_img_free(img)
+
+            let hs = r4_http_srv_listen(0)
+            geis hs > 0 && r4_http_srv_port(hs) > 0
+            r4_http_srv_close(hs)
+
+            r4_print_h("R12_VERIFY_OK ")
+            r4_print_h(r4_f64_format(p))
+            r4_write(10)
+            return 0
+          }
+
+          module later_mod
+          export fn weighted12(a0: Int, a1: Int, a2: Int, a3: Int, a4: Int, a5: Int,
+                               a6: Int, a7: Int, a8: Int, a9: Int, a10: Int, a11: Int) -> Int {
+            return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11
+          }
+          EOF
+          "$TMP/runellec4-front" "$TMP/r12_verify.runelle" > "$TMP/r12_verify.s4"
+          "$TMP/rc4-win64" < "$TMP/r12_verify.s4" > "$BUNDLE/win64/r12_verify.obj"
+          "$TMP/rc4-arm64" --format macho < "$TMP/r12_verify.s4" > "$BUNDLE/macos/r12_verify.o"
+
+          # 3. Emit all 6 apps (main + unit_test) using exact STDLIB_MODS + APP_LIBS from each build.sh
+          emit_app() {
+            local app="$1"
+            local std_list="$2"
+            local lib_list="$3"
+            local root="$WORK/$app/runelle"
+            local comb_main="$TMP/${app}_main.runelle"
+            local comb_test="$TMP/${app}_test.runelle"
+            : > "$comb_main"
+            for m in $std_list; do cat "$STDLIB/$m.runelle" >> "$comb_main"; printf '\n' >> "$comb_main"; done
+            for l in $lib_list; do cat "$root/src/$l.runelle" >> "$comb_main"; printf '\n' >> "$comb_main"; done
+            cp "$comb_main" "$comb_test"
+            cat "$root/src/main.runelle" >> "$comb_main"; printf '\n' >> "$comb_main"
+            cat "$root/tests/unit_test.runelle" >> "$comb_test"; printf '\n' >> "$comb_test"
+
+            local key="${app,,}"
+            "$TMP/rc4-win64" < "$comb_main" > "$BUNDLE/win64/${key}.obj"
+            "$TMP/rc4-arm64" --format macho < "$comb_main" > "$BUNDLE/macos/${key}.o"
+            "$TMP/rc4-win64" < "$comb_test" > "$BUNDLE/win64/${key}_unit_test.obj"
+            "$TMP/rc4-arm64" --format macho < "$comb_test" > "$BUNDLE/macos/${key}_unit_test.o"
+            echo "emitted $key (main + unit_test)"
+          }
+
+          emit_app Elysia \
+            "mem buf vec str io blake3 crypto" \
+            "util storage sync peer raft sim"
+          emit_app Arcana \
+            "mem buf vec str hashmap path io durable event_loop crypto url_policy sandbox shm_ring" \
+            "util json_raw policy http_ws broker panel server"
+          emit_app Sylphira \
+            "mem buf vec str hashmap path io audio_dsp shm_ring gui gpu" \
+            "util json_raw lipsync avatar springbone mtoon vrm live2d tracking embed host"
+          emit_app Aether \
+            "mem buf vec str hashmap path io sys64 gpu png" \
+            "util json_raw gguf safetensors quant memory_tiers schedulers tokenizer cuda_runner lora vision transformer sampler server"
+          emit_app Folio \
+            "mem buf vec str hashmap path io durable crypto url_policy http canvas2d png shm_ring gui" \
+            "util json_raw dom css layout diagrams paint net_policy js_vm broker"
+          emit_app Mana \
+            "mem buf vec str hashmap path io durable crypto blake3 json_raw shm_ring proc_ipc gui audio_dsp" \
+            "util config approval memory retriever inference browser avatar audio_voice plugins migrate doctor mcp webui server"
+
+          # 4. Emit Elysia Wasm module
+          "$TMP/runellec4-wasm" "$WORK/Elysia/runelle/src/studio_wasm.runelle" -o "$BUNDLE/wasm/elysia_wasm.wasm"
+          test -s "$BUNDLE/wasm/elysia_wasm.wasm"
+
+          # 5. Copy C11 runtimes, app host bridges, headers & FFI/Cubism tests
+          for rt in portable sys64 scalar synergy ecosys cli agent-portable durable eventloop sandbox gui cuda; do
+            cp "$S4/runtime-stage4-${rt}.c" "$BUNDLE/runtime/"
+          done
+          mkdir -p "$BUNDLE/apps/elysia/include" "$BUNDLE/apps/elysia/tests" "$BUNDLE/apps/sylphira/tests"
+          cp "$WORK/Elysia/runelle/runtime/elysia_host_bridge.c" "$BUNDLE/apps/elysia/"
+          cp "$WORK/Elysia/include/elysia.h" "$BUNDLE/apps/elysia/include/"
+          cp "$WORK/Elysia/runelle/tests/ffi_smoke.c" "$BUNDLE/apps/elysia/tests/"
+          cp "$WORK/Arcana/runelle/runtime/arcana_proc_bridge.c" "$BUNDLE/apps/"
+          cp "$WORK/Sylphira/runelle/runtime/sylphira_host_bridge.c" "$BUNDLE/apps/sylphira/"
+          cp "$WORK/Sylphira/runelle/tests/ffi_smoke.c" "$BUNDLE/apps/sylphira/tests/"
+          cp "$WORK/Sylphira/runelle/tests/cubism_core_stub.c" "$BUNDLE/apps/sylphira/tests/"
+          cp "$WORK/Aether/runelle/runtime/aether_host_bridge.c" "$BUNDLE/apps/"
+          cp "$WORK/Folio/runelle/runtime/folio_host_bridge.c" "$BUNDLE/apps/"
+          cp "$WORK/Mana/runelle/runtime/mana_http_bridge.c" "$BUNDLE/apps/"
+
+          # Synthetic 64-byte MOC3 fixture (magic "MOC3", version 5)
+          node -e '
+            const fs = require("node:fs");
+            const moc = Buffer.alloc(64);
+            moc.write("MOC3", 0, "ascii");
+            moc[4] = 5;
+            fs.writeFileSync(process.argv[1], moc);
+          ' "$BUNDLE/fixtures/hero.moc3"
+
+          ls -lh "$BUNDLE/win64" "$BUNDLE/macos" "$BUNDLE/wasm"
+
+      - name: Upload ecosystem cross-OS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecosystem-cross-bundle
+          path: ecosystem-cross-bundle
+          retention-days: 1
+          if-no-files-found: error
+
+  windows-x64-msvc-ecosystem:
+    name: Windows x64 Ecosystem (MSVC Link & Run)
+    needs: [emit-ecosystem-objects]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup MSVC x64 Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Download ecosystem cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: ecosystem-cross-bundle
+          path: bundle
+
+      - name: Compile C11 runtimes, host bridges, Cubism Core DLL & link/run all 7 binaries
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $B = (Resolve-Path 'bundle').Path
+          $OUT = Join-Path $PWD 'out-win64'
+          New-Item -ItemType Directory -Force -Path $OUT | Out-Null
+          $LIBS = @('ws2_32.lib','advapi32.lib','user32.lib','gdi32.lib','winmm.lib','crypt32.lib','secur32.lib','bcrypt.lib','ole32.lib','shell32.lib','kernel32.lib')
+
+          $rts = @('portable','sys64','scalar','synergy','ecosys','cli','agent-portable','durable','eventloop','sandbox','gui','cuda')
+          foreach ($rt in $rts) {
+            cl.exe /nologo /std:c11 /O2 /W3 /c "$B\runtime\runtime-stage4-$rt.c" "/Fo$OUT\rt_$rt.obj"
+          }
+          cl.exe /nologo /std:c11 /O2 /W3 /DR4_SYNERGY_SHM_ONLY /c "$B\runtime\runtime-stage4-synergy.c" "/Fo$OUT\rt_synergy_shm.obj"
+          cl.exe /nologo /std:c11 /O2 /W3 /c "$B\fixtures\r12_ext.c" "/Fo$OUT\r12_ext.obj"
+
+          # Host bridges
+          cl.exe /nologo /std:c11 /O2 /W3 "/I$B\apps\elysia\include" /c "$B\apps\elysia\elysia_host_bridge.c" "/Fo$OUT\br_elysia.obj"
+          cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\arcana_proc_bridge.c" "/Fo$OUT\br_arcana.obj"
+          cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\sylphira\sylphira_host_bridge.c" "/Fo$OUT\br_sylphira.obj"
+          cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\aether_host_bridge.c" "/Fo$OUT\br_aether.obj"
+          cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\folio_host_bridge.c" "/Fo$OUT\br_folio.obj"
+          cl.exe /nologo /std:c11 /O2 /W3 /c "$B\apps\mana_http_bridge.c" "/Fo$OUT\br_mana.obj"
+
+          # Cubism Core stub DLL & standalone FFI smoke tests
+          cl.exe /nologo /std:c11 /O2 /W3 /LD "$B\apps\sylphira\tests\cubism_core_stub.c" "/Fe:$OUT\Live2DCubismCore.dll" "/Fo$OUT\cubism_core_stub.obj"
+          cl.exe /nologo /std:c11 /O2 /W3 /DELYSIA_FFI_STANDALONE "/I$B\apps\elysia\include" "$B\apps\elysia\elysia_host_bridge.c" "$B\apps\elysia\tests\ffi_smoke.c" "/Fe:$OUT\elysia_ffi_smoke.exe" "/Fo$OUT\" /link @LIBS
+          & "$OUT\elysia_ffi_smoke.exe"
+          cl.exe /nologo /std:c11 /O2 /W3 /DSYLPHIRA_FFI_STANDALONE "$B\apps\sylphira\sylphira_host_bridge.c" "$B\apps\sylphira\tests\ffi_smoke.c" "/Fe:$OUT\sylphira_ffi_smoke.exe" "/Fo$OUT\" /link @LIBS
+          & "$OUT\sylphira_ffi_smoke.exe"
+
+          function Link-And-Run($name, $objPath, $rtObjs, $runArgs, $extraEnv) {
+            $exe = Join-Path $OUT "$name.exe"
+            Write-Host "=== Linking $name.exe ==="
+            link.exe /nologo "/OUT:$exe" $objPath @rtObjs @LIBS
+            if ($extraEnv) {
+              foreach ($k in $extraEnv.Keys) { Set-Item "Env:$k" $extraEnv[$k] }
+            }
+            Write-Host "=== Running $name.exe $($runArgs -join ' ') ==="
+            & $exe @runArgs
+            if ($extraEnv) {
+              foreach ($k in $extraEnv.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+            }
+          }
+
+          $p = "$OUT\rt_portable.obj"
+          Link-And-Run 'r12_verify' "$B\win64\r12_verify.obj" @($p, "$OUT\rt_sys64.obj", "$OUT\rt_scalar.obj", "$OUT\rt_ecosys.obj", "$OUT\r12_ext.obj") @() $null
+
+          Link-And-Run 'elysia_unit_test' "$B\win64\elysia_unit_test.obj" @($p, "$OUT\br_elysia.obj") @() $null
+          Link-And-Run 'elysia' "$B\win64\elysia.obj" @($p, "$OUT\br_elysia.obj") @('--version') $null
+
+          Link-And-Run 'arcana_unit_test' "$B\win64\arcana_unit_test.obj" @($p, "$OUT\rt_durable.obj", "$OUT\rt_eventloop.obj", "$OUT\rt_sandbox.obj", "$OUT\rt_synergy.obj", "$OUT\br_arcana.obj") @() $null
+          Link-And-Run 'arcana' "$B\win64\arcana.obj" @($p, "$OUT\rt_durable.obj", "$OUT\rt_eventloop.obj", "$OUT\rt_sandbox.obj", "$OUT\rt_synergy.obj", "$OUT\br_arcana.obj") @('--help') $null
+
+          $sylEnv = @{ SYLPHIRA_CUBISM_CORE_PATH = "$OUT\Live2DCubismCore.dll"; SYLPHIRA_TEST_MOC_PATH = "$B\fixtures\hero.moc3" }
+          Link-And-Run 'sylphira_unit_test' "$B\win64\sylphira_unit_test.obj" @($p, "$OUT\rt_synergy.obj", "$OUT\rt_gui.obj", "$OUT\rt_cuda.obj", "$OUT\br_sylphira.obj") @() $sylEnv
+          Link-And-Run 'sylphira' "$B\win64\sylphira.obj" @($p, "$OUT\rt_synergy.obj", "$OUT\rt_gui.obj", "$OUT\rt_cuda.obj", "$OUT\br_sylphira.obj") @('--version') $null
+
+          Link-And-Run 'aether_unit_test' "$B\win64\aether_unit_test.obj" @($p, "$OUT\rt_sys64.obj", "$OUT\rt_cuda.obj", "$OUT\br_aether.obj") @() $null
+          Link-And-Run 'aether' "$B\win64\aether.obj" @($p, "$OUT\rt_sys64.obj", "$OUT\rt_cuda.obj", "$OUT\br_aether.obj") @('--version') $null
+
+          Link-And-Run 'folio_unit_test' "$B\win64\folio_unit_test.obj" @($p, "$OUT\rt_durable.obj", "$OUT\rt_agent-portable.obj", "$OUT\rt_synergy_shm.obj", "$OUT\rt_gui.obj", "$OUT\br_folio.obj") @() $null
+          Link-And-Run 'folio' "$B\win64\folio.obj" @($p, "$OUT\rt_durable.obj", "$OUT\rt_agent-portable.obj", "$OUT\rt_synergy_shm.obj", "$OUT\rt_gui.obj", "$OUT\br_folio.obj") @('--version') $null
+
+          Link-And-Run 'mana_unit_test' "$B\win64\mana_unit_test.obj" @($p, "$OUT\rt_durable.obj", "$OUT\rt_synergy.obj", "$OUT\rt_gui.obj", "$OUT\br_mana.obj") @() $null
+          Link-And-Run 'mana' "$B\win64\mana.obj" @($p, "$OUT\rt_durable.obj", "$OUT\rt_synergy.obj", "$OUT\rt_gui.obj", "$OUT\br_mana.obj") @('--version') $null
+
+          node -e "const fs=require('fs');const b=fs.readFileSync('$($B -replace '\\','/')/wasm/elysia_wasm.wasm');WebAssembly.instantiate(b,{}).then(r=>{const k=Object.keys(r.instance.exports);if(k.length===0)process.exit(1);console.log('WIN64_WASM_OK',k.join(','));});"
+
+  macos-arm64-clang-ecosystem:
+    name: macOS ARM64 Ecosystem (Apple Clang Link & Run)
+    needs: [emit-ecosystem-objects]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download ecosystem cross-OS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: ecosystem-cross-bundle
+          path: bundle
+
+      - name: Compile C11 runtimes, host bridges, Cubism Core dylib & link/run all 7 binaries
+        run: |
+          set -euo pipefail
+          B="$(pwd)/bundle"
+          OUT="$(pwd)/out-macos"
+          mkdir -p "$OUT"
+          CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror"
+          LIBS="-pthread -lm -ldl"
+
+          for rt in portable sys64 scalar synergy ecosys cli agent-portable durable eventloop sandbox gui cuda; do
+            clang $CFLAGS -c "$B/runtime/runtime-stage4-${rt}.c" -o "$OUT/rt_${rt}.o"
+          done
+          clang $CFLAGS -DR4_SYNERGY_SHM_ONLY -c "$B/runtime/runtime-stage4-synergy.c" -o "$OUT/rt_synergy_shm.o"
+          clang $CFLAGS -c "$B/fixtures/r12_ext.c" -o "$OUT/r12_ext.o"
+
+          clang $CFLAGS -I"$B/apps/elysia/include" -c "$B/apps/elysia/elysia_host_bridge.c" -o "$OUT/br_elysia.o"
+          clang $CFLAGS -c "$B/apps/arcana_proc_bridge.c" -o "$OUT/br_arcana.o"
+          clang $CFLAGS -c "$B/apps/sylphira/sylphira_host_bridge.c" -o "$OUT/br_sylphira.o"
+          clang $CFLAGS -c "$B/apps/aether_host_bridge.c" -o "$OUT/br_aether.o"
+          clang $CFLAGS -c "$B/apps/folio_host_bridge.c" -o "$OUT/br_folio.o"
+          clang $CFLAGS -c "$B/apps/mana_http_bridge.c" -o "$OUT/br_mana.o"
+
+          # Cubism Core stub dylib & standalone FFI smoke tests
+          clang $CFLAGS -dynamiclib "$B/apps/sylphira/tests/cubism_core_stub.c" -lm -o "$OUT/liblive2dcubismcore.dylib"
+          clang $CFLAGS -DELYSIA_FFI_STANDALONE -I"$B/apps/elysia/include" "$B/apps/elysia/elysia_host_bridge.c" "$B/apps/elysia/tests/ffi_smoke.c" -o "$OUT/elysia_ffi_smoke"
+          "$OUT/elysia_ffi_smoke"
+          clang $CFLAGS -DSYLPHIRA_FFI_STANDALONE "$B/apps/sylphira/sylphira_host_bridge.c" "$B/apps/sylphira/tests/ffi_smoke.c" -o "$OUT/sylphira_ffi_smoke"
+          "$OUT/sylphira_ffi_smoke"
+
+          P="$OUT/rt_portable.o"
+          echo "=== r12_verify ==="
+          clang -O2 "$P" "$OUT/rt_sys64.o" "$OUT/rt_scalar.o" "$OUT/rt_ecosys.o" "$OUT/r12_ext.o" "$B/macos/r12_verify.o" $LIBS -o "$OUT/r12_verify"
+          "$OUT/r12_verify"
+
+          echo "=== elysia ==="
+          clang -O2 "$P" "$OUT/br_elysia.o" "$B/macos/elysia_unit_test.o" $LIBS -o "$OUT/elysia_unit_test"
+          "$OUT/elysia_unit_test"
+          clang -O2 "$P" "$OUT/br_elysia.o" "$B/macos/elysia.o" $LIBS -o "$OUT/elysia"
+          "$OUT/elysia" --version
+
+          echo "=== arcana ==="
+          clang -O2 "$P" "$OUT/rt_durable.o" "$OUT/rt_eventloop.o" "$OUT/rt_sandbox.o" "$OUT/rt_synergy.o" "$OUT/br_arcana.o" "$B/macos/arcana_unit_test.o" $LIBS -o "$OUT/arcana_unit_test"
+          "$OUT/arcana_unit_test"
+          clang -O2 "$P" "$OUT/rt_durable.o" "$OUT/rt_eventloop.o" "$OUT/rt_sandbox.o" "$OUT/rt_synergy.o" "$OUT/br_arcana.o" "$B/macos/arcana.o" $LIBS -o "$OUT/arcana"
+          "$OUT/arcana" --help
+
+          echo "=== sylphira ==="
+          clang -O2 "$P" "$OUT/rt_synergy.o" "$OUT/rt_gui.o" "$OUT/rt_cuda.o" "$OUT/br_sylphira.o" "$B/macos/sylphira_unit_test.o" $LIBS -o "$OUT/sylphira_unit_test"
+          SYLPHIRA_CUBISM_CORE_PATH="$OUT/liblive2dcubismcore.dylib" SYLPHIRA_TEST_MOC_PATH="$B/fixtures/hero.moc3" "$OUT/sylphira_unit_test"
+          clang -O2 "$P" "$OUT/rt_synergy.o" "$OUT/rt_gui.o" "$OUT/rt_cuda.o" "$OUT/br_sylphira.o" "$B/macos/sylphira.o" $LIBS -o "$OUT/sylphira"
+          "$OUT/sylphira" --version
+
+          echo "=== aether ==="
+          clang -O2 "$P" "$OUT/rt_sys64.o" "$OUT/rt_cuda.o" "$OUT/br_aether.o" "$B/macos/aether_unit_test.o" $LIBS -o "$OUT/aether_unit_test"
+          "$OUT/aether_unit_test"
+          clang -O2 "$P" "$OUT/rt_sys64.o" "$OUT/rt_cuda.o" "$OUT/br_aether.o" "$B/macos/aether.o" $LIBS -o "$OUT/aether"
+          "$OUT/aether" --version
+
+          echo "=== folio ==="
+          clang -O2 "$P" "$OUT/rt_durable.o" "$OUT/rt_agent-portable.o" "$OUT/rt_synergy_shm.o" "$OUT/rt_gui.o" "$OUT/br_folio.o" "$B/macos/folio_unit_test.o" $LIBS -o "$OUT/folio_unit_test"
+          "$OUT/folio_unit_test"
+          clang -O2 "$P" "$OUT/rt_durable.o" "$OUT/rt_agent-portable.o" "$OUT/rt_synergy_shm.o" "$OUT/rt_gui.o" "$OUT/br_folio.o" "$B/macos/folio.o" $LIBS -o "$OUT/folio"
+          "$OUT/folio" --version
+
+          echo "=== mana ==="
+          clang -O2 "$P" "$OUT/rt_durable.o" "$OUT/rt_synergy.o" "$OUT/rt_gui.o" "$OUT/br_mana.o" "$B/macos/mana_unit_test.o" $LIBS -o "$OUT/mana_unit_test"
+          "$OUT/mana_unit_test"
+          clang -O2 "$P" "$OUT/rt_durable.o" "$OUT/rt_synergy.o" "$OUT/rt_gui.o" "$OUT/br_mana.o" "$B/macos/mana.o" $LIBS -o "$OUT/mana"
+          "$OUT/mana" --version
+
+          node -e "const fs=require('fs');const b=fs.readFileSync('$B/wasm/elysia_wasm.wasm');WebAssembly.instantiate(b,{}).then(r=>{const k=Object.keys(r.instance.exports);if(k.length===0)process.exit(1);console.log('MACOS_WASM_OK',k.join(','));});"
