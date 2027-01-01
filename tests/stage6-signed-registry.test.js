@@ -18,7 +18,7 @@ test('Stage-6 signed registry client on loopback', {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'registry-native-'));
   try {
     const rc6 = process.env.RUNELLE_RC6 || bootstrapHostRc6(tmp,env,{...env,PATH:'/nonexistent'});
-    for (const name of ['semver','bundle']) {
+    for (const name of ['semver','bundle','solver']) {
       const bin = path.join(tmp,name);
       execFileSync('c++',['-std=c++17','-Wall','-Wextra','-Werror',name+'-test.cpp','-lcrypto','-o',bin],{cwd,env});
       execFileSync(bin,[],{env});

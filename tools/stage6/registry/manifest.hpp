@@ -76,8 +76,8 @@ struct selection {
 
 // First line signs the exact remaining bytes, including all final LFs.
 // Authenticate the snapshot before using any row for resolution or requests.
-inline selection resolve(const std::string& bytes, const publisher& pub,
-                         const std::string& name, const std::string& range) {
+inline std::vector<selection> catalog(const std::string& bytes, const publisher& pub,
+                                      const std::string& name) {
     check(bytes.size()>129 && bytes[128]=='\n' && bytes.back()=='\n',"manifest envelope");
     pub.verify(bytes.substr(129),bytes.substr(0,128));
     std::istringstream input(bytes.substr(129));
@@ -85,7 +85,8 @@ inline selection resolve(const std::string& bytes, const publisher& pub,
     std::getline(input,line);
     auto h = fields(line,4);
     check(h[0]=="runelle-index/v1" && h[1]==name, "manifest identity");
-    selection selected{decimal(h[2]),decimal(h[3]),0,{},{},{}};
+    const auto serial=decimal(h[2]), expires=decimal(h[3]);
+    std::vector<selection> result;
     std::string previous;
     size_t rows = 0;
     while (std::getline(input,line)) {
@@ -97,15 +98,18 @@ inline selection resolve(const std::string& bytes, const publisher& pub,
         check(n<=16*1024*1024,"archive too large");
         unhex(row[2],32);
         unhex(row[3],64);
-        if (matches(row[0],range)) {
-            selected.version = row[0];
-            selected.size = n;
-            selected.digest = row[2];
-            selected.signature = row[3];
-        }
+        result.push_back({serial,expires,n,row[0],row[2],row[3]});
     }
-    check(selected.size!=0,"no matching version");
-    return selected;
+    check(!result.empty(),"empty catalog");
+    return result;
+}
+
+inline selection resolve(const std::string& bytes, const publisher& pub,
+                         const std::string& name, const std::string& range) {
+    auto rows=catalog(bytes,pub,name);
+    for (auto it=rows.rbegin();it!=rows.rend();++it)
+        if (matches(it->version,range)) return *it;
+    throw std::runtime_error("no matching version");
 }
 
 inline auto authenticate(const selection& selected, const publisher& pub,
