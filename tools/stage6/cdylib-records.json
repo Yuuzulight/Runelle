@@ -1,0 +1,7 @@
+[
+  ["reading", [["value", "i64"], ["enabled", "bool"]],
+    [["accepted", "bool", "accepted"], ["score", "i64", "measure"]]],
+  ["scale", [["count", "i32"], ["factor", "f32"], ["size", "u64"], ["bias", "f64"]],
+    [["total", "f64", "mixed"]]],
+  ["flag", [["value", "i32"], ["divisor", "i32"]], [["value", "bool", "quotient"]]]
+]
