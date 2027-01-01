@@ -83,3 +83,44 @@ ABI in #385 follows host symlinks and lacks exclusive no-follow creation and
 directory locking. Keep the Linux private-store adapter until those guarantees
 are available. Runtime CI, other targets and production deployment remain
 separate qualification steps.
+
+## Signed dependency graphs
+
+The separate graph commands read one `registry_dep NAME RANGE` line per
+dependency in each authenticated runelle.pkg. Existing single-package commands
+and their stores keep their old behavior. No dependency path is executed or
+resolved from the project. Provision a private trust directory with an
+independently authenticated NAME.pem for every permitted package. The local
+test service in #396 provides ephemeral fixtures for this protocol.
+
+```sh
+"$OUT/runelle2-registry" graph-update app '*' "$STORE" "$TRUST_DIR" "$ORIGIN"
+"$OUT/runelle2-registry" graph-locked app '*' "$STORE" "$TRUST_DIR" "$ORIGIN"
+```
+
+Use only private, owner-controlled directories. The native Runelle entry
+checks unsigned serial progression and version identity policy. The C++ adapter
+authenticates snapshots and archives, parses SemVer, solves and installs.
+One version per name must satisfy all incoming ranges. Choose the name with
+fewest viable versions, break ties by ASCII name and try descending versions.
+Conflicts and cycles allow backtracking. Authentication failures, missing
+trust, malformed manifests and work-budget exhaustion stop the operation.
+
+Limits are 64 trusted names per operation including prior pins and explored
+alternatives, 63 direct dependencies, 32 edges per path, 64 KiB per manifest,
+512 versions per snapshot, 4,096 selection attempts, 2,097,152 candidate
+inspections and 128 candidate archives totaling at most 64 MiB.
+
+Each root owns STORE/.graph-NAME/registry.lock. It records the origin, root
+constraint and sorted active pins with fingerprints, exact signed snapshots,
+selected versions and digests. Removed names retain inactive floors, so their
+keys remain required and reintroducing a dependency cannot silently lower it.
+Floors apply per root and depend on a trusted local store and clock. A complete
+local restore can roll them back. No cross-root freshness guarantee is made.
+
+Success prints the generation directory, named by SHA-256 of the lock bytes.
+Each package lives under NAME/src. Update stages the whole tree before atomic
+lock replacement. Old generations remain available. A nonempty graph store
+without a lock requires trusted recovery. Locked mode makes no network calls.
+It rechecks signatures, active expiry, digests, installed bytes, reachability,
+acyclicity and all ranges against the exact selected versions.

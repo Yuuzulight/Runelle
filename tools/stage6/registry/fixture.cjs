@@ -196,6 +196,7 @@ async function main() {
     await cli(/requires (RUNELLE_TEST_CA|SSL_CERT_FILE)/,{root:tlsStore,base});
     assert.equal(await cli(null,{root:tlsStore,base,ca}),path.join(tlsStore,'math_lib',sha256Hex(original),'src'));
   } finally { tls.close(); }
+  await require('./graph-fixture.cjs')(binary,home,store,origin,runtime?ca:undefined,artifacts,requests);
   console.log('Passed '+checks+' native registry checks');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{

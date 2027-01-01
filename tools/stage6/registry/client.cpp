@@ -1,4 +1,5 @@
 #include "manifest.hpp"
+#include "solver.hpp"
 #ifdef RN_RUNTIME_TLS
 #include "runtime-transport.hpp"
 #else
@@ -15,6 +16,9 @@
 
 extern "C" uint64_t r6_len(uint64_t);
 extern "C" int64_t r6_get8(uint64_t,uint64_t);
+
+extern "C" int64_t rn_snapshot_allowed(uint64_t,uint64_t,int64_t);
+extern "C" int64_t rn_version_allowed(int64_t,int64_t);
 
 namespace {
 namespace fs = std::filesystem;
@@ -109,8 +113,8 @@ void verify_tree(const fs::path& object,const Files& files) {
         check(read_file(tree/path,bytes.size())==bytes,"installed file differs");
 }
 
-void install(const fs::path& base,const fs::path& object,const Files& files,
-             const string& bytes,const string& lock) {
+void store_object(const fs::path& base,const fs::path& object,const Files& files,
+             const string& bytes) {
     staging scratch(base);
     if (fs::symlink_status(object).type()==fs::file_type::not_found) {
         const auto next=scratch.path/"object", tree=next/"src";
@@ -131,6 +135,10 @@ void install(const fs::path& base,const fs::path& object,const Files& files,
         check(read_file(object/"archive",bytes.size())==bytes,"stored archive differs");
         verify_tree(object,files);
     }
+}
+
+void publish(const fs::path& base,const string& lock) {
+    staging scratch(base);
     // Only the final rename advances the selected version and rollback floor.
     save(scratch.path/"next",lock);
     fs::rename(scratch.path/"next",base/"registry.lock");
@@ -154,13 +162,16 @@ void validate_origin(const string& origin,bool test) {
     check(rn::decimal(rest)<=65535,"bad port");
 }
 
+#include "graph.inc"
+
 void execute(int64_t mode,const string& name,const string& range,const fs::path& root,
              const fs::path& key,const string& origin) {
-    check(mode>=1 && mode<=4 && rn::bundle_v1::valid_name(name),"invalid request");
-    const bool test=mode>2, locked=(mode%2)==0;
+    check(mode>=1 && mode<=8 && rn::bundle_v1::valid_name(name),"invalid request");
+    const bool test=(mode-1)%4>=2, locked=(mode%2)==0;
     validate_origin(origin,test);
     check(range=="*" || rn::valid_version(range.substr(range.find_first_of("^~=")==0 ? 1 : 0)),
           "invalid version constraint");
+    if (mode>4) return graph(name,range,root,key,origin,test,locked);
     rn::publisher pub(read_file(key,4096));
     private_dir(root);
     const auto base=root/name;
@@ -190,9 +201,9 @@ void execute(int64_t mode,const string& name,const string& range,const fs::path&
     const auto now=std::time(nullptr);
     check(now>0 && next.expires>static_cast<uint64_t>(now),"expired snapshot");
     if (!previous.empty()) {
-        check(next.serial>prior.serial || snapshot==previous,"snapshot rollback or equivocation");
+        check(rn_snapshot_allowed(prior.serial,next.serial,snapshot==previous),"snapshot rollback or equivocation");
         const int order=rn::compare_versions(next.version,prior.version);
-        check(order>0 || (order==0 && next.version==prior.version && next.digest==prior.digest),
+        check(rn_version_allowed(order,next.version==prior.version && next.digest==prior.digest),
               "version rollback or replacement");
     }
     const auto object=base/next.digest;
@@ -203,7 +214,10 @@ void execute(int64_t mode,const string& name,const string& range,const fs::path&
     const auto fetched=std::time(nullptr);
     check(fetched>0 && static_cast<uint64_t>(fetched)<next.expires,"expired during fetch");
     if (locked) verify_tree(object,files);
-    else install(base,object,files,bytes,pin+range+" "+next.version+" "+next.digest+"\n"+snapshot);
+    else {
+        store_object(base,object,files,bytes);
+        publish(base,pin+range+" "+next.version+" "+next.digest+"\n"+snapshot);
+    }
     std::cout << (object/"src").string() << '\n';
 }
 } // namespace
