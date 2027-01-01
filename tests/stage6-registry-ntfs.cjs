@@ -22,7 +22,9 @@ async function protect(dir,rights='FullControl',extra=false) {
   await ps(`
     $id=[Security.Principal.WindowsIdentity]::GetCurrent().User
     $acl=[Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetOwner($id)
+    # Changing the test DACL back after denying creation requires WRITE_DAC
+    # only. Never request WRITE_OWNER on the restricted store directory.
+    if ($env:INITIAL -eq 'yes') { $acl.SetOwner($id) }
     $acl.SetAccessRuleProtection($true,$false)
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
       $id,$env:RIGHTS,'ContainerInherit,ObjectInherit','None','Allow'))
@@ -31,7 +33,7 @@ async function protect(dir,rights='FullControl',extra=false) {
       $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($system,'Read','Allow'))
     }
     [IO.Directory]::SetAccessControl($env:DEST,$acl)
-  `,{DEST:dir,RIGHTS:rights,EXTRA:extra?'yes':'no'});
+  `,{DEST:dir,RIGHTS:rights,INITIAL:dir===base?'no':'yes',EXTRA:extra?'yes':'no'});
 }
 
 async function main() {
@@ -132,9 +134,10 @@ async function main() {
     assert.equal(contender.status,1);
     assert.match(contender.stderr.toString(),/store open failed/);
     await unchanged();
-    await protect(base,'ReadAndExecute');
-    await refuse(update(),/cannot create store directory|cannot create graph/);
-    await protect(base);
+    await protect(base,'ReadAndExecute, ChangePermissions');
+    try { await refuse(update(),/cannot create store directory|cannot create graph/); }
+    finally { await protect(base); }
+    console.log('PASS exclusive guard, cancellation, denied store write');
     await unchanged();
     // An open reader withholding FILE_SHARE_DELETE must block commit.
     const result=await ps(`
