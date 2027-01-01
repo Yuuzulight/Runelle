@@ -78,15 +78,26 @@ def exercise(kit, work, cores, output):
     cmd = [sys.executable, '-I', script] + (['--with-cores'] if cores else [])
     first = work / 'initial install'
     second = work / 'second'
-    run(*cmd, first, timeout=480)
+    print(run(*cmd, first, timeout=480).decode(errors='replace'), flush=True)
     run(*cmd, first, status=2)
     run(*cmd, second, timeout=480)
+    # Require exact bytes for the object shipped to downstream linkers too.
+    runtime = 'bin/runtime-stage6-vheap.o'
+    a, b = (first / runtime).read_bytes(), (second / runtime).read_bytes()
+    if a != b:
+        offsets = [i for i, pair in enumerate(zip(a, b)) if pair[0] != pair[1]]
+        raise AssertionError((runtime, len(a), len(b), len(offsets), offsets[:16]))
+    if WIN:
+        assert a[:2] == b'\x64\x86'
+    print('identical runtime objects', len(a), hashlib.sha256(a).hexdigest(), flush=True)
     files = inventory(first)
     other = inventory(second)
     assert files == other, sorted(k for k in files if files[k] != other.get(k))
     archive = work / 'tools.tar.gz'
     checksum = package(first, archive)
     assert checksum == package(second, work / 'again.tar.gz')
+    assert archive.read_bytes() == (work / 'again.tar.gz').read_bytes()
+    print('identical installed archives', len(files), checksum, flush=True)
     shutil.rmtree(first)
     shutil.rmtree(second)
     stage = work / 'relocated tools'
