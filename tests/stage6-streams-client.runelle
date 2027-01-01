@@ -1,0 +1,56 @@
+program
+import s6_streams
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_argc() -> i64
+
+fn main() -> i64 {
+  let path = "settings"
+  let old = "red"
+  let fresh = "indigo"
+  if settings_patch(path,99u64,old,fresh) != -1 { return 10 }
+  if settings_patch(path,6u64,fresh,old) != -1 { return 11 }
+  let status = settings_patch(path,6u64,old,fresh)
+  r6_free(old)
+  if r6_argc() > 1 {
+    r6_free(path)
+    r6_free(fresh)
+    if status != -1 || r6_vheap_live_handles() != 0u64 { return 12 }
+    return 0
+  }
+  if status != 0 { return 13 }
+  let reader = stream_open(path,0)
+  if stream_seek(reader,6,0) != 6 { return 14 }
+  let color = stream_read(reader,6u64)
+  if u64(color) == 0u64 || r6_str_eq(color,fresh) != 1 { return 15 }
+  if stream_write_all(reader,color) != -1 || stream_close(reader) != 0 { return 16 }
+  if u64(stream_read(reader,1u64)) != 0u64 { return 17 }
+  let out = "copy"
+  let writer = stream_open(out,5)
+  if stream_write_all(writer,color) != 0 || stream_sync(writer) != 0 { return 18 }
+  if stream_close(writer) != 0 || stream_close(writer) != -1 { return 19 }
+  let dot = "."
+  let names = dir_snapshot(dot)
+  if u64(names) == 0u64 || u64(dir_entry(names,1u64)) != 0u64 { return 20 }
+  let mut pos = 0u64
+  let mut mask = 0
+  while pos < r6_len(names) {
+    let name = dir_entry(names,pos)
+    if u64(name) == 0u64 { return 21 }
+    if r6_str_eq(name,path) == 1 { mask = mask + 1 }
+    if r6_str_eq(name,out) == 1 { mask = mask + 2 }
+    pos = pos + r6_len(name) + 1u64
+    r6_free(name)
+  }
+  if mask != 3 || u64(dir_entry(names,pos)) != 0u64 { return 22 }
+  r6_free(dot)
+  r6_free(names)
+  r6_free(out)
+  r6_free(color)
+  r6_free(fresh)
+  r6_free(path)
+  if r6_vheap_live_handles() != 0u64 { return 23 }
+  return 0
+}

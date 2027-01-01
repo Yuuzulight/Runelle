@@ -1,0 +1,38 @@
+module meter_io
+import s6_session
+export struct MeterEvent { kind: i64, x: i64, y: i64 }
+
+extern fn replay_post(kind: i64, x: i64, y: i64) -> i64
+extern fn replay_observe(seed: u64) -> u64
+
+export fn open_meter() -> i64 {
+  let s: Session = open_dummy(0,96,64)
+  return s.id
+}
+
+export fn submit_meter(id: i64, canvas: Handle, pcm: Handle, seed: u64) -> u64 {
+  let s: Session = Session { id: id }
+  if present(s,canvas) != 0 || enqueue_pcm(s,pcm) != 0 { return 0u64 }
+  return replay_observe(seed)
+}
+
+export fn meter_event(id: i64, kind: i64, x: i64, y: i64) -> MeterEvent {
+  let s: Session = Session { id: id }
+  let bad: MeterEvent = MeterEvent { kind: -1, x: 0, y: 0 }
+  if kind == 1 {
+    if resize(s,x,y) != 0 { return bad }
+  } else {
+    if kind == 4 {
+      if queued_bytes(s) != 1536 || start_audio(s) != 0 { return bad }
+      if drain_audio(s,500) != 0 || queued_bytes(s) != 0 { return bad }
+    }
+    if replay_post(kind,x,y) != 0 { return bad }
+  }
+  let e: AppEvent = poll_event(s)
+  return MeterEvent { kind: e.kind, x: e.x, y: e.y }
+}
+
+export fn close_meter(id: i64) -> i64 {
+  let s: Session = Session { id: id }
+  return close_session(s)
+}

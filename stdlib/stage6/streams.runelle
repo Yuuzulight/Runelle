@@ -1,0 +1,117 @@
+// Borrow inputs and free returned byte handles.
+module s6_streams
+extern fn r6_file_open(x0: str, x1: i64) -> Handle
+extern fn r6_file_close(x0: Handle) -> i64
+extern fn r6_seek(x0: Handle, x1: i64, x2: i64) -> i64
+extern fn r6_stream_read(x0: Handle, x1: u64) -> Handle
+extern fn r6_stream_write(x0: Handle, x1: Handle) -> i64
+extern fn r6_fsync(x0: Handle) -> i64
+extern fn r6_mmap(x0: Handle, x1: u64, x2: u64) -> Handle
+extern fn r6_dir_list(x0: str) -> Handle
+extern fn r6_rename(x0: str, x1: str) -> i64
+extern fn r6_remove(x0: str) -> i64
+extern fn r6_alloc(x0: u64) -> Handle
+extern fn r6_free(x0: Handle) -> i64
+extern fn r6_len(x0: Handle) -> u64
+extern fn r6_get8(x0: Handle, x1: u64) -> i64
+extern fn r6_copy(x0: Handle, x1: u64, x2: Handle, x3: u64, x4: u64) -> i64
+extern fn r6_str_eq(x0: str, x1: str) -> i64
+extern fn r6_str_concat(x0: str, x1: str) -> Handle
+
+export fn stream_open(path: str, mode: i64) -> Handle { return r6_file_open(path,mode) }
+export fn stream_close(h: Handle) -> i64 { return r6_file_close(h) }
+export fn stream_seek(h: Handle, offset: i64, origin: i64) -> i64 {
+  return r6_seek(h,offset,origin)
+}
+export fn stream_read(h: Handle, size: u64) -> Handle { return r6_stream_read(h,size) }
+export fn stream_sync(h: Handle) -> i64 { return r6_fsync(h) }
+
+// A failure may leave a prefix written. Retry only the unwritten tail.
+export fn stream_write_all(h: Handle, data: Handle) -> i64 {
+  if u64(data) == 0u64 || r6_len(data) > 16777216u64 { return -1 }
+  let size = r6_len(data)
+  let mut n = r6_stream_write(h,data)
+  if n < 0 || (n == 0 && size != 0u64) { return -1 }
+  while u64(n) < size {
+    let mut take = size - u64(n)
+    if take > 65536u64 { take = 65536u64 }
+    let tail = r6_alloc(take)
+    r6_copy(tail,0u64,data,u64(n),take)
+    let wrote = r6_stream_write(h,tail)
+    r6_free(tail)
+    if wrote <= 0 { return -1 }
+    n = n + wrote
+  }
+  return 0
+}
+
+export fn dir_snapshot(path: str) -> Handle { return r6_dir_list(path) }
+
+// Advance by the returned name's byte length plus its delimiter.
+export fn dir_entry(names: Handle, offset: u64) -> Handle {
+  if u64(names) == 0u64 || offset >= r6_len(names) { return Handle(0u64) }
+  if offset > 0u64 && r6_get8(names,offset - 1u64) != 0 { return Handle(0u64) }
+  let mut end = offset
+  let size = r6_len(names)
+  while end < size && r6_get8(names,end) != 0 { end = end + 1u64 }
+  if end == offset || end == size { return Handle(0u64) }
+  let name = r6_alloc(end - offset)
+  r6_copy(name,0u64,names,offset,end - offset)
+  return name
+}
+
+// Existing regular settings file in a private directory with serialized writers.
+fn stream_publish(path: str, data: Handle) -> i64 {
+  let suffix = ".new"
+  let stage = r6_str_concat(path,suffix)
+  r6_free(suffix)
+  let writer = r6_file_open(stage,5)
+  if u64(writer) == 0u64 {
+    r6_free(stage)
+    return -1
+  }
+  let written = stream_write_all(writer,data) == 0 && r6_fsync(writer) == 0
+  let closed = r6_file_close(writer)
+  let ok = written && closed == 0 && r6_rename(stage,path) == 0
+  if !ok { r6_remove(stage) }
+  r6_free(stage)
+  if ok { return 0 }
+  return -1
+}
+
+export fn settings_patch(path: str, offset: u64, expected: Handle, replacement: Handle) -> i64 {
+  if u64(expected) == 0u64 || u64(replacement) == 0u64 { return -1 }
+  let reader = r6_file_open(path,0)
+  if u64(reader) == 0u64 { return -1 }
+  let size = r6_seek(reader,0,2)
+  if size < 0 || size > 1048576 {
+    r6_file_close(reader)
+    return -1
+  }
+  let n = u64(size)
+  let old = r6_len(expected)
+  let fresh = r6_len(replacement)
+  if offset > n || old > n - offset || fresh > 1048576u64 - (n - old) {
+    r6_file_close(reader)
+    return -1
+  }
+  let snapshot = r6_mmap(reader,0u64,n)
+  let closed = r6_file_close(reader)
+  if u64(snapshot) == 0u64 { return -1 }
+  let part = r6_alloc(old)
+  r6_copy(part,0u64,snapshot,offset,old)
+  let matches = r6_str_eq(part,expected)
+  r6_free(part)
+  if closed != 0 || matches != 1 {
+    r6_free(snapshot)
+    return -1
+  }
+  let next = r6_alloc(n - old + fresh)
+  r6_copy(next,0u64,snapshot,0u64,offset)
+  r6_copy(next,offset,replacement,0u64,fresh)
+  r6_copy(next,offset + fresh,snapshot,offset + old,n - offset - old)
+  r6_free(snapshot)
+  let status = stream_publish(path,next)
+  r6_free(next)
+  return status
+}
