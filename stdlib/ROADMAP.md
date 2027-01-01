@@ -26,14 +26,12 @@ new runtime, package registry, or production app migration.
 
 ## External comparison and priorities
 
-Anomaly's Blood is an early pre-alpha general-purpose language, with
-a broad first-party library catalog and explicit service/dependency
-capabilities. Its own [repository README](https://github.com/anomalyco/blood/blob/dev/README.md),
-[package catalog](https://github.com/anomalyco/blood/blob/dev/pkg/README.md)
-and [package guide](https://github.com/anomalyco/blood/blob/dev/docs/guide/packages.md)
-illustrate categories worth supporting; they are not code inputs to this
-draft. Its crypto/TLS warnings are a reminder that breadth does not imply
-production readiness. No external implementation was copied or executed.
+External pre-alpha general-purpose language ecosystems with broad first-party
+library catalogs and explicit service/dependency capabilities illustrate
+categories worth supporting; they are not code inputs to this draft.
+Early crypto/TLS warnings across such ecosystems are a reminder that breadth
+does not imply production readiness. No external implementation was copied or
+executed.
 
 | Priority | Category | Runelle today | Ecosystem value and required foundation |
 |---|---|---|---|

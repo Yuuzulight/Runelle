@@ -1,8 +1,8 @@
 # Runelle Stage-6 / 2.0 Architecture Specification
 
-> **Status:** Design Specification + Vertical-Slice Prototype (`bootstrap/linux/x64/stage6/`)  
+> **Status:** Stage-6b Full Foundation Implemented (`bootstrap/linux/x64/stage6/`: pure Stage-6b 3-stage self-hosted `rc6_3`, block-param SSA CFG, native 128-bit SIMD, lexical services, 4 cross-OS direct object backends)  
 > **Scope:** Strictly additive alongside frozen Stage-4/5 contracts (`v1.2` / `v1.3`).  
-> **Guiding Principle:** Zero LLVM, zero Node.js, zero Rust in compiled binaries; `< 200 KiB` self-hosted compiler binaries; `< 4 ms` startup; 100% deterministic memory and arithmetic safety traps (`exit 2` / `exit 3`).
+> **Guiding Principle:** Zero LLVM, zero Node.js, zero Rust in compiled binaries; `< 200 KiB` Stage-6a compiler (`179.7 KiB`) and `< 256 KiB` checked-`i64` 4-target pure Stage-6b self-hosted compiler (`239.0 KiB`); `< 4 ms` startup; 100% deterministic memory and arithmetic safety traps (`exit 2` / `exit 3`).
 
 ---
 
@@ -14,11 +14,12 @@ Stage-6 (the Runelle 2.0 architectural basis) replaces five foundational bottlen
 
 | Dimension | Stage-4 / v1.3 Basis | Stage-6 / Runelle 2.0 Basis |
 | --- | --- | --- |
-| **Core value model** | Single `Int` (`i32`) scalar core; `i64`/`f64` via handle slots | Native 64-bit typed core (`i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, `Handle`, flat value structs via SROA) |
-| **Compiler memory & IR** | Whole-program AST inside `64 MiB` `g_cells` | Per-function flat typed SSA IR + linear-scan regalloc; arena resets after each function (`O(largest_fn + symbols)`) |
-| **Compilation unit** | Single translation unit | True separate compilation: `.o` / `.obj` + content-hashed `RMI1` module interfaces (`.rmi`) |
+| **Core value model** | Single `Int` (`i32`) scalar core; `i64`/`f64` via handle slots | Native 64-bit typed core (`i32`, `i64`, `u64`, `f32`, `f64`, `Bool`, `Handle`, flat value structs via SROA, native 128-bit SIMD `v2f64`/`v4f32`) |
+| **Compiler memory & IR** | Whole-program AST inside `64 MiB` `g_cells` | Per-function flat typed block-parameter SSA CFG + linear-scan regalloc with spill-slot reuse; arena resets after each function (`O(largest_fn + symbols)`) |
+| **Compilation unit** | Single translation unit | True separate compilation: `.o` / `.obj` + content-hashed `RMI1` module interfaces (`.rmi`, including `SERVICE` contracts) |
 | **Managed memory** | 31-bit handle (`131,071` live, `128 MiB` cap) | 64-bit generational handle (`67,108,864` demand-paged slots, `16,777,215` gens, OS virtual memory, no `128 MiB` cap) + escape/SROA + scope tethering + region frames |
-| **Linking & delivery** | Always emits `.o`, requires system `cc`/`ld` | Standard `.o`/`.obj` for C-FFI/cross-OS interop **plus** optional zero-linker static Linux ELF64 emitter (`--emit-exe`) |
+| **Linking & delivery** | Always emits `.o`, requires system `cc`/`ld` | Direct cross-OS relocatable objects (`x64-elf`, `win64-coff`, `arm64-elf`, `arm64-macho`) **plus** optional zero-linker static Linux ELF64 emitter (`--emit-exe`, `456 B` minimal image) |
+| **Self-hosting & effects** | Stage-4 `r4_*` runtime & global `g_cells` | Pure Stage-6b `runellec6-selfhost.runelle` (`rc6_2.o === rc6_3.o`, `0` `r4_*`, `0` `g_cells`, dynamic generational state root) + lexical `service`/`provide` (`foundation`/`channel`) |
 
 ---
 
@@ -27,46 +28,49 @@ Stage-6 (the Runelle 2.0 architectural basis) replaces five foundational bottlen
 ```mermaid
 flowchart LR
     Src["Source (.runelle)"] --> Lex["Lexer (1:1 Standard / Spell)"]
-    DepRmi["Imported .rmi Interfaces"] --> Sym["Module Symbol & Layout Table"]
-    Lex --> Decl["Top-Level Decl / Struct / Export Pass"]
+    DepRmi["Imported .rmi Interfaces"] --> Sym["Module Symbol, Const, Service & Layout Table"]
+    Lex --> Decl["Top-Level Decl / Struct / Const / Service Pass"]
     Decl --> Sym
     Sym --> FnLoop["Per-Function Loop"]
     subgraph FnLoop ["Per-Function Streaming Pipeline (Arena Reset Each Fn)"]
         direction LR
-        Parse["Parse Body + SROA"] --> IR["Flat Typed SSA IR"]
-        IR --> Opt["Fold / CopyProp / Local CSE / DCE"]
-        Opt --> Reg["Loop-Interval Linear-Scan Regalloc"]
-        Reg --> Emit["x86-64 Machine Code Emission"]
+        Parse["Parse Body + SROA + If-Expr"] --> IR["Block-Param SSA CFG IR"]
+        IR --> Opt["VerifyCFG / LowerBB / Fold / CopyProp / CSE / DCE / Coalesce"]
+        Opt --> Reg["Loop-Interval Linear-Scan Regalloc + Spill Reuse"]
+        Reg --> Emit["x86-64 (SSE2) or AArch64 (NEON) Emission"]
     end
     FnLoop --> RmiOut["Optional .rmi (RMI1 Content Hash)"]
-    FnLoop --> ObjOut["ELF64 .o (System Linker / C FFI)"]
+    FnLoop --> ObjOut["x64-elf / win64-coff / arm64-elf / arm64-macho"]
     FnLoop --> ExeOut["Optional Static ELF64 --emit-exe (Zero Linker)"]
 ```
 
 ---
 
-## Basis 1 — Native 64-Bit Typed Core & Unboxed Value Structs (SROA)
+## Basis 1 — Native 64-Bit Typed Core, SIMD & Unboxed Value Structs (SROA)
 
-### Scalar & Aggregate Types
+### Scalar, Vector & Aggregate Types
 
 | Type | IR Tag | Width | Storage Class | Semantics |
 | --- | --- | --- | --- | --- |
 | `i32` | `TY_I32` | 32-bit | GPR | Checked signed 32-bit (`jo -> trap3`, div-by-zero / `INT32_MIN / -1 -> trap3`) |
 | `i64` | `TY_I64` | 64-bit | GPR (`REX.W`) | Checked signed 64-bit (`jo -> trap3`, div-by-zero / `INT64_MIN / -1 -> trap3`) |
 | `u64` | `TY_U64` | 64-bit | GPR (`REX.W`) | Wrapping unsigned 64-bit (`add`/`sub`/`imul`/`and`/`or`/`xor`/`shl`/`shr`; div-by-zero -> `trap3`) |
-| `f32` | `TY_F32` | 32-bit | XMM (`ss`) | Unboxed IEEE-754 binary32 |
-| `f64` | `TY_F64` | 64-bit | XMM (`sd`) | Unboxed IEEE-754 binary64 |
+| `f32` | `TY_F32` | 32-bit | XMM (`ss`) / `s` | Unboxed IEEE-754 binary32 |
+| `f64` | `TY_F64` | 64-bit | XMM (`sd`) / `d` | Unboxed IEEE-754 binary64 |
+| `v2f64` | `TY_V2F64` | 128-bit | XMM (`pd`) / `v.2d` | Packed 2-lane IEEE-754 binary64 SIMD vector (`+`, `-`, `*`, `/`, `v2f64_splat/make/lo/hi/sqrt/hsum`) |
+| `v4f32` | `TY_V4F32` | 128-bit | XMM (`ps`) / `v.4s` | Packed 4-lane IEEE-754 binary32 SIMD vector (`+`, `-`, `*`, `/`, `v4f32_splat/make/sqrt/hsum`) |
 | `Bool` | `TY_BOOL` | 1-bit logical / 64-bit slot | GPR | Normalized `0` / `1` |
 | `Handle` | `TY_HANDLE` | 64-bit | GPR (`REX.W`) | `(gen24 << 40) | slot40` generational managed heap handle |
 | `struct` / `form` | `TY_STRUCT_BASE + id` | Up to 8 scalar fields | **SROA** | Decomposed into scalar vregs/locals; zero heap allocation |
 
 ### Native Calling Conventions & Value-Struct ABI
 
-- **Linux x86-64 (SysV AMD64):** Integer/handle arguments in `rdi, rsi, rdx, rcx, r8, r9`; floating-point arguments in `xmm0..xmm7`; excess arguments spilled on stack in 8-byte slots; 16-byte stack alignment before every `call`.
-- **SROA parameter & return flattening:** Small value structs (up to 2 scalar fields in Stage-6a, matching SysV AMD64's 16-byte register aggregate rule) flatten transparently into consecutive scalar registers and `.rmi` ABI signatures:
+- **Linux x86-64 (SysV AMD64):** Integer/handle arguments in `rdi, rsi, rdx, rcx, r8, r9`; floating-point/SIMD arguments in `xmm0..xmm7`; excess integer arguments pushed onto the stack in reverse order (16-byte aligned before every `call`, verified with `8`-arg calls).
+- **Windows x86-64 (MS x64 PE/COFF):** Positional arguments in `rcx/xmm0, rdx/xmm1, r8/xmm2, r9/xmm3`; stack arguments at `[rsp + 32 + (k - 4) * 8]` with 32-byte shadow space and 7 non-volatile GPRs (`rbx, rsi, rdi, r12..r15`).
+- **ARM64 (AAPCS64 ELF64 & Mach-O):** Integer/handle arguments in `x0..x7`; floating-point/NEON arguments in `v0..v7`; callee-saved GPRs `x19..x27` (`x18` never touched for Apple Silicon safety).
+- **SROA parameter & return flattening:** Small value structs (up to 2 scalar fields, matching SysV AMD64's 16-byte register aggregate rule) flatten transparently into consecutive scalar registers and `.rmi` ABI signatures:
   - Example: `struct Vec2 { x: f64, y: f64 }`, `fn vec_dot(a: Vec2, b: Vec2) -> f64` lowers to `(f64, f64, f64, f64) -> f64` (`xmm0, xmm1, xmm2, xmm3 -> xmm0`) with zero stack boxing and zero heap allocations even across separate compilation units.
   - Returning a 2-field value struct uses `(rax, rdx)` for integer/handle classes or `(xmm0, xmm1)` for floating-point classes (and mixed integer+float pairs map directly to their class registers).
-- **Target roadmap:** Stage-6b applies the same scalarized ABI rules to Win64 (`rcx, rdx, r8, r9` / `xmm0..xmm3` + 32-byte shadow space) and AAPCS64 (`x0..x7` / `v0..v7`).
 
 ### Exact 1:1 Standard ↔ Spell Equivalence
 
@@ -74,14 +78,17 @@ Both surface notations lex to identical token/keyword IDs before parsing, guaran
 
 | Standard Keyword | Spell Keyword | Role |
 | --- | --- | --- |
-| `program` | `spell` | Program unit header |
+| `program` | `spell` / `system` | Program unit header |
 | `module` | `domain` | Module namespace declaration |
 | `import` | `access` | Module import |
-| `export` / `pub` | `manifest` | Exported symbol (`STB_GLOBAL` + `.rmi` entry) |
+| `export` / `pub` | `grant` / `manifest` | Exported symbol (`STB_GLOBAL` + `.rmi` entry) |
+| `const` | `rune` | Top-level typed constant declaration (int, float, bool) |
 | `fn` | `art` | Function declaration |
 | `struct` | `form` | Flat value aggregate declaration |
 | `let` | `bind` | Immutable/mutable (`mut`) local binding |
-| `geis` | `geis` | Runtime safety contract (`exit 2` on violation) |
+| `geis` | `ward` | Runtime safety contract (`exit 2` on violation) |
+| `service` | `foundation` | Lexical handler interface contract |
+| `provide` | `channel` | Lexical scope binding handler implementations (LIFO restore) |
 
 ---
 
@@ -112,31 +119,39 @@ Rather than holding the AST of an entire program inside a fixed global array, St
 
 ### Optimization Passes (Per Function, Before Emission)
 
-1. **Constant folding & algebraic identities:** Overflow-safe 64-bit folding (using 4×16-bit limb arithmetic in the Stage-4 host compiler so compile-time `i64` overflow preserves runtime trap semantics); `x + 0 -> x`, `x - 0 -> x`, `x * 1 -> x`, `x ^ 0 -> x`, `u64 * 2^k -> shl`.
-2. **Copy propagation:** Collapses single-assignment `MOV` chains directly to their defining vreg.
-3. **Local CSE / GVN & dead code elimination:** Within basic blocks, reuses identical pure `(op, ty, a, b)` expressions and sweeps unused pure instructions while preserving side effects, branches, calls, traps, `geis`, divisions, and checked integer ops whose overflow could trap.
-4. **Structured-loop live intervals & linear-scan regalloc:**
-   - Dedicated scratch registers stay out of the allocatable pool (`rax`, `rdx`, `rcx` for GPR return/div/shift/scratch; `xmm15` for XMM scratch), preventing fixed-register clobber bugs.
-   - **Leaf functions (no `CALL`):** 11 allocatable 64-bit GPRs (`r8, r9, r10, r11, rsi, rdi, rbx, r12, r13, r14, r15`) and 15 allocatable XMM registers (`xmm0..xmm14`).
-   - **Non-leaf functions:** 5 callee-saved 64-bit GPRs (`rbx, r12, r13, r14, r15`) for call-surviving values; XMM registers (`xmm0..xmm14`) allocated only to intervals that do **not** span a `CALL`, spilling call-crossing XMMs safely to `[rbp - slot*8]`.
-   - Every variable defined before a `LOOP_BEGIN` and used inside or after `LOOP_END` (or mutated inside the loop) extends its live interval through `LOOP_END`, ensuring register-resident loop induction variables and accumulators across the full loop body.
+1. **Block-parameter SSA CFG verification & lowering:** `if`-expressions emit explicit `IR_BB_BEGIN`, `IR_BB_PARAM`, and `IR_EDGE_ARG` instructions (handling both scalars and SROA structs). `verify_cfg_ssa()` validates every edge argument matches a declared block parameter of identical type before `opt_lower_block_params()` lowers merges into register-friendly moves.
+2. **Constant folding & algebraic identities:** Overflow-safe 64-bit folding (using native 64-bit `u64` math in `runellec6-selfhost.runelle` and 8-bit limbs in the Stage-4 host compiler); `x + 0 -> x`, `x - 0 -> x`, `x * 1 -> x`, `x ^ 0 -> x`, `u64 * 2^k -> shl`.
+3. **Copy propagation & destination coalescing:** Collapses single-assignment `MOV` chains directly to their defining vreg and fuses `(ALU tmp, a, b); (MOV mut_dst, tmp) -> (ALU mut_dst, a, b)`.
+4. **Local CSE / GVN & fixpoint DCE:** Reuses identical pure `(op, ty, a, b)` expressions within basic blocks and sweeps dead pure definitions with fixpoint backwards liveness marking while preserving side effects, branches, calls, service push/pop/call, traps, `geis`/`ward`, divisions, and checked integer ops whose overflow could trap.
+5. **Structured-loop live intervals, spill-slot reuse & linear-scan regalloc:**
+   - Dedicated scratch registers stay out of the allocatable pool (`rax`, `rdx`, `rcx` + dual XMM scratch `xmm14`, `xmm15` on x86-64; `x16`, `x17`, `v16`, `v17` on AArch64).
+   - **x86-64 leaf functions (no `CALL`):** 11 allocatable 64-bit GPRs (`r8..r11, rsi, rdi, rbx, r12..r15`) and 14 allocatable XMM registers (`xmm0..xmm13`).
+   - **x86-64 non-leaf functions:** Non-call-crossing intervals can use caller-saved `r10, r11` directly; call-spanning intervals use callee-saved GPRs (`rbx, r12..r15` on SysV; `rbx, rsi, rdi, r12..r15` on Win64). Call-crossing XMM intervals spill safely with 8-byte stride on SysV scalar functions and 16-byte stride on Win64/SIMD functions, reusing expired spill slots via a free list.
+   - **AArch64:** 16 GPRs (`x9..x15, x19..x27`) in leaf functions, 9 callee-saved GPRs (`x19..x27`) across calls, and `v0..v15` FP/NEON registers.
+   - **Codegen density:** Direct SysV non-leaf integer param/call-arg transfers (bypassing stack-temp bounces), 7-byte sign-extended `mov r64, imm32` for negative `s32`, `IR_CALL; IR_RET` return fusion, and unreachable fallback epilogue elimination shrink `rc6_3` by `-36.3%` (`375.0 KiB -> 239.0 KiB`).
 
-### Why Avoid Retrofitting Classic `phi` Nodes?
+### Native 128-Bit SIMD Vector IR (`v2f64` & `v4f32`)
 
-Stage-6a uses structured IR with explicit loop brackets and scalarized mutable slots; Stage-6b expands multi-block CFG IR using **basic-block parameters** (as in Cranelift's CLIF). Block parameters unify dataflow merges and call-site argument passing without edge-splitting pitfalls or lost-copy bugs during out-of-SSA destruction.
+- **Opcodes:** `IR_VSPLAT`, `IR_VMAKE2`, `IR_VEXT0`, `IR_VEXT1`, `IR_VHSUM`, `IR_VPACK2_F32`, `IR_VMOVLH`, plus lane-wise `IR_FADD`, `IR_FSUB`, `IR_FMUL`, `IR_FDIV`, `IR_FSQRT`.
+- **x86-64 lowering:** Unaligned-safe `movupd`/`movups`, `addpd`/`subpd`/`mulpd`/`divpd`/`sqrtpd`, `addps`/`subps`/`mulps`/`divps`/`sqrtps`, `unpcklpd`/`unpckhpd`/`pshufd`/`unpcklps`/`movlhps`/`shufps`.
+- **AArch64 NEON lowering:** `fadd`/`fsub`/`fmul`/`fdiv`/`fsqrt` on `.2d`/`.4s`, `dup`, `ins`, `faddp`.
+- **Measured speedups (median of 5 runs, `rc6_3`):**
+  - `v4f32` (`20M x 4`): scalar `204.69 ms` → packed `v4f32` **`67.64 ms`** (**`3.03x`** speedup, bit-identical output).
+  - `v2f64` (`20M x 2`): scalar `103.04 ms` → packed `v2f64` **`68.06 ms`** (**`1.51x`** speedup, bit-identical output).
 
 ---
 
 ## Basis 3 — True Separate Compilation (`.o` + Content-Hashed `.rmi`)
 
-Inspired by Zig's per-declaration compilation and Unison's content-addressed definitions, every compiled module can emit a compact canonical interface file (`.rmi`) alongside its relocatable object (`.o`):
+Inspired by Zig's per-declaration compilation and Unison's content-addressed definitions, every compiled module can emit a compact canonical interface file (`.rmi`) alongside its relocatable object (`.o` / `.obj`):
 
 ```text
 RMI1
+HASH 0123456789abcdef
 MODULE math_mod
 ABI sysv-x64
-HASH 0123456789abcdef
 STRUCT Vec2 2 x:f64 y:f64
+SERVICE Calc 1 apply:42:1:i64->i64
 FN vec_dot 4 f64 f64 f64 f64 -> f64
 FN mix64 1 u64 -> u64
 END
@@ -144,8 +159,8 @@ END
 
 ### Incremental Rebuild Guarantee
 
-- `HASH` is a **64-bit FNV-1a digest** computed strictly over `MODULE`, `ABI`, `STRUCT`, and `FN` lines — **never over function bodies**.
-- Downstream modules pass `--import-rmi <dep.rmi>` to resolve cross-module types, SROA field layouts, and call ABI signatures without reparsing or recompiling imported source files.
+- `HASH` is a **64-bit FNV-1a digest** computed strictly over `MODULE`, `ABI`, `STRUCT`, `SERVICE`, and `FN` lines — **never over function bodies**.
+- Downstream modules pass `--import-rmi <dep.rmi>` to resolve cross-module types, SROA field layouts, lexical `service` slots, and call ABI signatures without reparsing or recompiling imported source files.
 - **Body-only edits** in `math_mod.runelle` produce a byte-identical `.rmi` and identical `HASH`: the build only recompiles `math_mod.o` and relinks against already-compiled downstream `.o` files.
 
 ```mermaid
@@ -154,16 +169,18 @@ flowchart TD
     Recomp --> HashChk{"RMI1 HASH unchanged?"}
     HashChk -->|"Yes"| Skip["Skip downstream recompilation (reuse app.o)"]
     Skip --> Relink["Relink math_mod.o + app.o + runtime-stage6-vheap.o"]
-    HashChk -->|"No (ABI/struct changed)"| Rebuild["Recompile dependent modules importing math_mod.rmi"]
+    HashChk -->|"No (ABI/struct/service changed)"| Rebuild["Recompile dependent modules importing math_mod.rmi"]
     Rebuild --> Relink
 ```
 
-### Roadmap Synergy: Effects & Refinements
+### Lexical Services (`service`/`provide` & Spell `foundation`/`channel`)
 
-Stage-6 builds directly on Runelle's existing `//@needs` / `//@fails` effect annotations, `geis` runtime contracts, property-based testing, and finite-state model checker:
+Stage-6b ships zero-allocation lexical handler substitution backed by `runtime-stage6-vheap.c` (`r6_svc_push`, `r6_svc_pop`, `r6_svc_get` over 256 deterministic FNV-1a slots with a dynamic undo stack):
 
-1. **Lexical service substitution (`provide { ... }`):** Bind deterministic clock, in-memory filesystem, or deterministic task scheduler handlers lexically over a scope without global mutable hooks.
-2. **Static refinement types:** Allow bounded domain types (e.g., `type Percent = u64 where self <= 100`) that discharge redundant `geis` checks statically at compile time while retaining deterministic `exit 2` traps where unproved.
+- **Zero heap overhead:** `r6_vheap_alloc_count() == 0` across nested `provide` scopes and dispatches.
+- **Guaranteed LIFO restore:** Normal block exit **and** early `return` paths emit reverse-order `IR_SVC_POP` unwinding for all active handlers pushed inside the function.
+- **Deterministic unhandled trap:** Calling an unprovided `Service::method(...)` deterministically traps with `exit 2`.
+- **Separate-compilation parity:** Exported services serialize into `RMI1` `SERVICE` records with identical slot IDs, and Standard (`service`/`provide`) vs Spell (`foundation`/`channel`) produce bit-identical `.o` and `.rmi` outputs.
 
 ---
 
@@ -181,8 +198,9 @@ Pure compile-time lifetime-inference borrow checkers offer zero runtime overhead
 +----------------------+----------------------------------------+
 ```
 
-- **Max live handles in Stage-6a:** `1024 × 65,536 = 67,108,864` handles (up from `131,071` in Stage-4), extendable without changing the 64-bit handle ABI.
+- **Max live handles:** `1024 × 65,536 = 67,108,864` handles (up from `131,071` in Stage-4), extendable without changing the 64-bit handle ABI.
 - **Initial table footprint:** Only `8 KiB` (`1024` null segment pointers); each 65,536-slot segment allocates lazily on first use.
+- **Dynamic state root & runtime helpers (Stage-6b):** `r6_root_set`/`r6_root_get`/`r6_sget`/`r6_sput` allow pure Stage-6 programs (including `runellec6-selfhost.runelle`) to store all compiler tables inside the 64-bit generational virtual heap with zero fixed global arrays; `r6_argc`/`r6_argv`/`r6_file_read`/`r6_file_write`/`r6_read_byte`/`r6_write_handle`/`r6_get32`/`r6_set32`/`r6_abort`/`r6_clock_ns` complete standalone hosting.
 - **Backing allocation strategy:**
   - Large allocations (`>= 65,536` bytes): direct OS virtual memory (`mmap` `MAP_PRIVATE | MAP_ANONYMOUS` on POSIX, `VirtualAlloc` on Windows) — **zero `128 MiB` ceiling**.
   - Small allocations (`< 65,536` bytes): heap-backed (`calloc`) so creating `200,000+` simultaneously live handles stays fast and never collides with OS VMA limits (such as Linux `vm.max_map_count = 65,530`).
@@ -196,16 +214,27 @@ Pure compile-time lifetime-inference borrow checkers offer zero runtime overhead
 
 ---
 
-## Basis 5 — Universal `.o` / `.obj` Interop + Optional Zero-Linker Static ELF64 (`--emit-exe`)
+## Basis 5 — Cross-OS Relocatable Emitters + Zero-Linker Static ELF64 (`--emit-exe`)
 
-General-purpose cross-platform linkers (PE/COFF + PDB on Windows, Mach-O + `dyld` + code signing on macOS) are multi-year maintenance investments with rapidly shifting OS rules. Runelle Stage-6 adopts a pragmatic split:
+General-purpose cross-platform linkers (PE/COFF + PDB on Windows, Mach-O + `dyld` + code signing on macOS) are multi-year maintenance investments with rapidly shifting OS rules. Runelle Stage-6b emits clean native objects directly for all four primary targets:
 
-1. **Default mode (`-o out.o`):** Emits clean standard relocatable objects (`ELF64` on Linux, `COFF` on Windows, `Mach-O` on macOS in Stage-6b) for seamless C FFI, debuggers (`DWARF`), shared libraries, and platform system linkers.
-2. **Zero-linker mode (`--emit-exe out_bin`):** For standalone Linux x86-64 binaries, `runellec6-ssa` directly emits an executable `ET_EXEC` ELF64 image:
-   - Single `PT_LOAD` (`PF_R | PF_X`) + `PT_GNU_STACK` (`PF_R | PF_W`) — no `PT_INTERP`, no `PT_DYNAMIC`, no `libc`, no `cc`, no `ld`.
-   - Entry stub at `0x400100` calls `main` and exits via raw `sys_exit_group` (`syscall 231`).
-   - Built-in `write_byte` emits raw `sys_write(1, &b, 1)` (`syscall 1`).
-   - `.rodata` constants are patched directly with RIP-relative offsets (zero relocations); typical output size is **`< 8 KiB`**.
+| Flag | Format | Architecture / ABI | Key Details |
+| --- | --- | --- | --- |
+| `--target x64-elf` (default) | ELF64 `ET_REL` | Linux x86-64 / SysV AMD64 | `EM_X86_64 (62)`, `.note.GNU-stack RW`, `R_X86_64_PLT32`/`PC32` |
+| `--target win64-coff` | PE/COFF `.obj` | Windows x64 / MS x64 | `IMAGE_FILE_MACHINE_AMD64 (0x8664)`, `.text` + `.rdata`, `IMAGE_REL_AMD64_REL32 (4)`, implicit `.rdata` addends, `sub rsp, 40` shadow space, `ud2` traps |
+| `--target arm64-elf` | ELF64 `ET_REL` | Linux ARM64 / AAPCS64 | `EM_AARCH64 (183)`, `.note.GNU-stack RW`, relocs `275`/`277`/`283`, `brk #2`/`brk #3` traps |
+| `--target arm64-macho` | Mach-O 64 `.o` | macOS Apple Silicon / AAPCS64 | `0xfeedfacf`, `0x0100000c`, `LC_SEGMENT_64`, `LC_BUILD_VERSION`, `LC_SYMTAB`, `LC_DYSYMTAB`, `_`-prefixed C symbols, local `__const` symbols keeping `.text` words **100% bit-identical** to `arm64-elf` |
+| `--emit-exe <bin>` | ELF64 `ET_EXEC` | Linux x86-64 (zero linker) | Single `PT_LOAD` (`RX`) + `PT_GNU_STACK` (`RW`), no `libc`/`cc`/`ld`, raw `syscall 1` / `syscall 231`, **`456 B`** minimal image |
+
+---
+
+## Pure Stage-6b Self-Hosting (`rc6_stage0 -> rc6_1 -> rc6_2 === rc6_3`)
+
+`bootstrap/linux/x64/stage6/runellec6-selfhost.runelle` is written **100% in pure Stage-6b Runelle** and links **only** with `runtime-stage6-vheap.o` and `libc.so.6`:
+
+- **Zero Stage-4 dependencies:** `0` `r4_*` symbols, `0` fixed `g_cells` global array; state tables live in a dynamically allocated 64-bit generational handle (`r6_root_set(r6_alloc(12000000u64))`).
+- **3-stage bit-identical fixed point:** `rc6_stage0` (`runellec6-ssa`, `184,008 B` / `179.7 KiB`) compiles `runellec6-selfhost.runelle` to `rc6_1`, which compiles `rc6_2`, which compiles `rc6_3`. `rc6_2.o` and `rc6_3.o` are byte-for-byte identical (SHA-256 `936656a4934c36a274d3475120eeabfc3145f85b45c5ca4c04fb3f1e446a54ca`).
+- **Binary size & hygiene:** `rc6_3` = **`244,720 B` (`239.0 KiB < 256 KiB`)** including checked `i64` traps on compiler arithmetic and all 4 target backends; `NEEDED: [libc.so.6]` only; `GNU_STACK RW`.
 
 ---
 
@@ -214,6 +243,6 @@ General-purpose cross-platform linkers (PE/COFF + PDB on Windows, Mach-O + `dyld
 | Milestone | Scope | Status |
 | --- | --- | --- |
 | **v1.3 (`rc4opt_3` / `rc5opt_3`)** | Dynamic buffers, 32-param ABI, `i64_fast.runelle`, Wasm 64K/256MiB, 4-OS prebuilt releases | Merged (`main`) |
-| **Stage-6a (This Prototype)** | `docs/STAGE6_ARCHITECTURE.md`, `runtime-stage6-vheap.c` (64-bit gen handles, `>200 MiB`, `200K+` handles, tethering, regions), pure-Runelle `runellec6-ssa.runelle` (native `i32`/`i64`/`u64`/`f32`/`f64`, SROA structs, per-function SSA + linear-scan regalloc, `.o` + `RMI1` `.rmi`, zero-linker `--emit-exe`), `tests/stage6-prototype.test.js` | Prototype on `feat/stage6-architecture-prototype` |
-| **Stage-6b** | Block-parameter multi-block SSA CFG, full self-hosting (`runellec6-ssa` compiles itself), Win64 COFF + ARM64 ELF64/Mach-O backends, native SIMD vector IR (`v4f32`/`v2f64`/`v4i32`), lexical `provide` effects | Planned |
+| **Stage-6a Prototype** | `docs/STAGE6_ARCHITECTURE.md`, `runtime-stage6-vheap.c` (64-bit gen handles, `>200 MiB`, `200K+` handles, tethering, regions), `runellec6-ssa.runelle`, `.o` + `RMI1` `.rmi`, zero-linker `--emit-exe`, `tests/stage6-prototype.test.js` | Merged (`main`, PR `#376`) |
+| **Stage-6b Full Foundation** | Block-param multi-block SSA CFG + nested `if`-expressions, `const`/`rune`, `>6`-arg SysV calls, native 128-bit SIMD (`v2f64`/`v4f32`), lexical `service`/`provide` (`foundation`/`channel`), 4 cross-OS emitters (`x64-elf`, `win64-coff`, `arm64-elf`, `arm64-macho`), pure Stage-6b 3-stage self-hosting (`rc6_2.o === rc6_3.o`), `tests/stage6b-full-foundation.test.js` | Implemented on `feat/stage6b-full-foundation` |
 | **Runelle 2.0** | Full Stage-4/5 stdlib ported onto native 64-bit typed core & segmented vheap, static refinement checking, optional unified CLI defaulting to Stage-6 backend with `--stage4-compat` | Planned |
