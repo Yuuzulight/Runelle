@@ -102,29 +102,49 @@ export fn parse_and_double(x: i64) -> ParseResult {
 
 ---
 
-## 4. Automated Codemod (`migrate-v2.js`)
+## 4. Migrate source with `runelle2-migrate`
 
-Run the deterministic v1 -> v2 codemod before finishing manual refactors:
+The native Stage-6 installer includes this tool. To build just the migrator
+on Linux with a C++17 compiler, run the following from the checkout root.
+Neither the build nor the migration requires Node.
 
-```bash
-# Preview changes without modifying files
-node tools/stage6/migrate-v2.js --to-stage6 --dry-run path/to/module.runelle
-
-# Check whether any file still needs v1 -> v2 migration (CI gate, non-zero if changes needed)
-node tools/stage6/migrate-v2.js --to-stage6 --check src/
-
-# Apply migration in place (preserves comments and emits manual-review TODO markers)
-node tools/stage6/migrate-v2.js --to-stage6 path/to/module.runelle
+```sh
+c++ -std=c++17 -O2 tools/stage6/native/migrate.cpp -o runelle2-migrate
+./runelle2-migrate --dry-run src/
+./runelle2-migrate --check --json src/
+./runelle2-migrate --write src/
+./runelle2-migrate --check src/
 ```
 
-What `migrate-v2.js` automates:
-1. Rewrites Stage-4 `Int` annotations to `i64`.
-2. Rewrites 1-to-1 Stage-4 runtime calls (`r4_alloc`, `r4_realloc`, `r4_free`, `r4_len`, `r4_get8`/`set8`, `r4_get32`/`set32`, `r4_copy`, `r4_print_h`, `r4_file_read`/`write`, `r4_clock_ms`, `r4_env`, `r4_mkdir`, `r4_file_exists`) to their `r6_*` counterparts.
-3. Preserves all existing comments and string literals intact.
-4. Flags manual-review items that require semantic migration:
-   - Fixed global cell arrays (`r4_get`/`r4_put` -> migrate to explicit `Handle` structs or `r6_root_set`/`r6_sget`/`r6_sput`).
-   - 32-bit packed struct handles (`r4_get32` slot tables -> upgrade to native SROA/sret `struct`/`form` or 64-bit `r6_get64` layouts).
-   - Stage-4-only host externs (e.g., custom C bridges) -> update C signatures from `int32_t` handles to `uint64_t` Stage-6 handles.
+The default is a read-only preview. `--check` exits 1 when edits are needed,
+0 when none are needed and 2 on usage or file errors. The `--to-stage6` flag
+is optional. The JavaScript reference `node tools/stage6/migrate-v2.js`
+uses the same flags, including the required `--write` or `-w` for edits.
+
+The migrator rewrites bare `Int` tokens to `i64`, changes `aspect` declarations
+to `element`, removes the assignment prefix in `set x = expr`, and maps
+known `r4_*` bindings to Stage-6 names. It preserves field projections,
+comments, pragmas, quoted literals and original line endings. Review changes
+before applying them. This is a token rewrite and does not type-check
+signatures, convert packed layouts or validate new host bindings.
+
+Review notes cover state roots, clock units, printing, process arguments
+and unresolved runtime symbols. Unresolved symbols stay in the source and
+can still produce notes after `--check` succeeds. `--no-review-comments`
+suppresses insertion but keeps all reported notes. The native tool avoids
+duplicating adjacent review comments and skips insertion inside multiline
+comments or continued literals. JSON uses one-based UTF-16 columns.
+
+Use a trusted, idle source directory. Directory traversal visits
+`.runelle` files in deterministic path order, skips symlinks and ignores
+`.git`, `.runelle`, `.runelle-cache`, `node_modules` and `target`. Explicit
+file arguments can have any extension. The native tool rejects invalid UTF-8
+and explicit symlink paths. POSIX writes require owned, single-link regular
+files without special mode bits. On Linux and macOS the tool also refuses
+files with extended attributes. It preserves permission bits and checks the
+source again before an atomic rename per file. There is still a race between
+that check and rename. A later failure does not roll back earlier files.
+Native Windows writes are unavailable.
 
 ---
 
