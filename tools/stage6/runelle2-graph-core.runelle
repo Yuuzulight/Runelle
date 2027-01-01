@@ -259,16 +259,32 @@ fn suffix(path: Handle, lit: str) -> Handle {
   return out
 }
 
-fn target_name() -> Handle {
-  let host = r6_graph_host()
+// Two build-wide fields follow the bounded module table.
+fn selected_target(rows: Handle) -> i64 {
+  return get(rows,MODULE_LIMIT,0)
+}
+
+fn compile_only(rows: Handle) -> i64 {
+  return get(rows,MODULE_LIMIT,1)
+}
+
+fn target_id(name: Handle) -> i64 {
+  if same(name,"x64-elf") != 0 || same(name,"linux-x64") != 0 { return 0 }
+  if same(name,"arm64-elf") != 0 { return 1 }
+  if same(name,"arm64-macho") != 0 { return 2 }
+  if same(name,"win64-coff") != 0 { return 3 }
+  return -1
+}
+
+fn target_name(host: i64) -> Handle {
   if host == 1 { return "arm64-elf" }
   if host == 2 { return "arm64-macho" }
   if host == 3 { return "win64-coff" }
   return "x64-elf"
 }
 
-fn object_path(base: Handle) -> Handle {
-  if r6_graph_host() == 3 { return suffix(base,".obj") }
+fn object_path(base: Handle, arch: i64) -> Handle {
+  if arch == 3 { return suffix(base,".obj") }
   return suffix(base,".o")
 }
 
@@ -337,9 +353,9 @@ fn publish(stamp: Handle, key: Handle) -> i64 {
 
 // Compare input snapshots plus the current output bytes. An object edit
 // or a broken RMI must never be reused. No-op runs perform no cache writes.
-fn build_step(cmd: Handle, key: Handle, stem: Handle, is_link: i64) -> i64 {
+fn build_step(cmd: Handle, key: Handle, stem: Handle, is_link: i64, arch: i64) -> i64 {
   if u64(key) == 0u64 { r6_free(cmd) return -1 }
-  let obj = if is_link != 0 { app_path(stem) } else { object_path(stem) }
+  let obj = if is_link != 0 { app_path(stem) } else { object_path(stem,arch) }
   let stamp = if is_link != 0 { suffix(stem, "/app.link") } else { suffix(stem, ".stamp") }
   let rmi = suffix(stem, ".rmi")
   let obj_tmp = suffix(obj, ".tmp")
@@ -401,7 +417,7 @@ fn compile_node(args: Handle, rows: Handle, order: Handle, index: i64, entry: i6
   cmd = push_arg(cmd, src)
   if node != entry { cmd = push_literal(cmd, "--lib") }
   cmd = push_literal(cmd, "--target")
-  cmd = push_literal(cmd, target_name())
+  cmd = push_literal(cmd, target_name(selected_target(rows)))
   let mut key = add_file(r6_alloc(0u64), arg(args, RC), 0)
   key = add_file(key, src, 0)
   let mut i = 0
@@ -421,7 +437,7 @@ fn compile_node(args: Handle, rows: Handle, order: Handle, index: i64, entry: i6
   let path = node_path(args, rows, node)
   let rmi_path = suffix(path,".rmi")
   let old = snapshot(rmi_path)
-  let action = build_step(cmd, key, path, 0)
+  let action = build_step(cmd, key, path, 0, selected_target(rows))
   let fresh = snapshot(rmi_path)
   let mut changed = 1
   if u64(old) != 0u64 && u64(fresh) != 0u64 { changed = 1 - r6_str_eq(old,fresh) }
@@ -457,7 +473,7 @@ fn link_app(args: Handle, rows: Handle, order: Handle, count: i64, entry: i64) -
     let node = if i == count { entry } else { r6_get64(order, u64(i)) }
     if i == count || node != entry {
       let base = node_path(args, rows, node)
-      let obj = object_path(base)
+      let obj = object_path(base,selected_target(rows))
       cmd = push_arg(cmd, obj)
       key = add_file(key, obj, 0)
       r6_free(obj)
@@ -473,7 +489,7 @@ fn link_app(args: Handle, rows: Handle, order: Handle, count: i64, entry: i64) -
   } else {
     cmd = push_literal(cmd, "-Wl,-z,noexecstack")
   }
-  return build_step(cmd, key, arg(args, CACHE), 1)
+  return build_step(cmd, key, arg(args, CACHE), 1, host)
 }
 
 // Cache trust boundary: use normalized names in an exclusive directory.
@@ -713,11 +729,18 @@ fn hash_map(args: Handle, rows: Handle, order: Handle, hashes: Handle, index: i6
 
 fn summary_json(args: Handle, rows: Handle, edges: Handle, order: Handle, count: i64, linked: i64) -> i64 {
   let mut out = "{\"mode\":\"stage6\",\"target\":"
-  out = append_owned(out,quoted_path(target_name()))
+  out = append_owned(out,quoted_path(target_name(selected_target(rows))))
   out = append_owned(out,",\"cacheFile\":")
-  out = append_owned(out,quoted_path(suffix(arg(args,CACHE),"/app.link")))
-  out = append_owned(out,",\"out\":")
-  out = append_owned(out,quoted_path(app_path(arg(args,CACHE))))
+  if compile_only(rows) != 0 {
+    let base = node_path(args,rows,find(args,rows,count,arg(args,ENTRY)))
+    out = append_owned(out,quoted_path(suffix(base,".stamp")))
+    r6_free(base)
+    out = append_owned(out,",\"out\":null")
+  } else {
+    out = append_owned(out,quoted_path(suffix(arg(args,CACHE),"/app.link")))
+    out = append_owned(out,",\"out\":")
+    out = append_owned(out,quoted_path(app_path(arg(args,CACHE))))
+  }
   out = append_owned(out,",\"order\":")
   out = append_owned(out,names_json(args,rows,order,count,-1))
   out = append_owned(out,",\"compiled\":")
@@ -749,7 +772,7 @@ fn summary_json(args: Handle, rows: Handle, edges: Handle, order: Handle, count:
       break
     }
     r6_set64(hashes,u64(node),i64(u64(hash)))
-    let obj = object_path(base)
+    let obj = object_path(base,selected_target(rows))
     r6_free(base)
     if i > 0 {
       objects = append_owned(objects,",")
@@ -825,6 +848,7 @@ fn execute(args: Handle, rows: Handle, edges: Handle, order: Handle, count: i64)
     put(rows, node, REBUILD, result)
     i = i + 1
   }
+  if compile_only(rows) != 0 { return 0 }
   let linked = link_app(args, rows, order, count, entry)
   if linked < 0 { return -error("error: link step failed or input exceeds limits") }
   return linked
@@ -835,6 +859,8 @@ fn plan(args: Handle, argc: i64, rows: Handle, edges: Handle, order: Handle) -> 
   let mut total = 0
   let mut i = 1
   let mut building = 0
+  let mut arch = r6_graph_host()
+  let mut only = 0
   let mut linked = 0
   let mut json = 0
   if argc > 1 && same(arg(args, 1), "build") != 0 {
@@ -869,6 +895,13 @@ fn plan(args: Handle, argc: i64, rows: Handle, edges: Handle, order: Handle) -> 
       put(rows, count, COLOR, 0)
       count = count + 1
       i = i + 4 - building
+    } else if building != 0 && same(opt, "--compile-only") != 0 {
+      only = 1
+      i = i+1
+    } else if building != 0 && same(opt, "--target") != 0 && i+1 < argc {
+      arch = target_id(arg(args,i+1))
+      if arch < 0 { return error("error: unsupported target") }
+      i = i+2
     } else if building != 0 && same(opt, "--json") != 0 {
       json = 1
       i = i+1
@@ -903,6 +936,18 @@ fn plan(args: Handle, argc: i64, rows: Handle, edges: Handle, order: Handle) -> 
   }
 
   if building != 0 {
+    if arch != r6_graph_host() && only == 0 { return error("error: cross-target builds require --compile-only") }
+    put(rows,MODULE_LIMIT,0,arch)
+    put(rows,MODULE_LIMIT,1,only)
+    if only != 0 {
+      // Keep the parent lock until process exit. The target subdirectory
+      // gets its own marker and lock in execute. Main owns the new path.
+      if prepare(args,rows,count) == 0 { return error("error: compile-only requires a dedicated graph-core cache") }
+      let root = arg(args,CACHE)
+      let directory = append_owned(suffix(root,"/compile-"),target_name(arch))
+      r6_set64(args,u64(CACHE),i64(u64(directory)))
+      r6_free(root)
+    }
     linked = execute(args, rows, edges, order, count)
     if linked < 0 { return 1 }
     if json != 0 { return summary_json(args,rows,edges,order,count,linked) }
@@ -947,7 +992,7 @@ fn plan(args: Handle, argc: i64, rows: Handle, edges: Handle, order: Handle) -> 
     if rc != 0 { return error("error: cannot write plan") }
     i = i + 1
   }
-  if building != 0 {
+  if building != 0 && only == 0 {
     let summary = if linked != 0 { "link app" } else { "skip link" }
     let status = r6_print_str(summary)
     r6_free(summary)
@@ -966,7 +1011,7 @@ fn main() -> i64 {
     i = i + 1
   }
   r6_set64(args,0u64,argc)
-  let rows = r6_alloc(u64(WIDTH*MODULE_LIMIT)*8u64)
+  let rows = r6_alloc(u64(WIDTH*MODULE_LIMIT+2)*8u64)
   let edges = r6_alloc(u64(EDGE_LIMIT)*8u64)
   let order = r6_alloc(u64(MODULE_LIMIT)*8u64)
   let mut rc = 0
@@ -974,10 +1019,10 @@ fn main() -> i64 {
     let msg = "runelle2-graph-core --module NAME OLD.rmi NEW.rmi [--sources OLD.src NEW.src] [--dep NAME] ... (OLD.rmi - for cold)"
     r6_print_str(msg)
     r6_free(msg)
-    let usage = "Native host: build --rc6 ABS --rt6 ABS --cc ABS --cache-dir ABS --entry NAME [--json] --module NAME SRC [--dep NAME] ..."
+    let usage = "Native host: build --rc6 ABS --rt6 ABS --cc ABS --cache-dir ABS --entry NAME [--json] [--compile-only] [--target TARGET] --module NAME SRC [--dep NAME] ..."
     r6_print_str(usage)
     r6_free(usage)
-    let options = "Manifest mode: build --rc6 ABS --rt6 ABS --cc ABS [--cache-dir ABS] [--entry NAME] [--json] [--manifest FILE | --project DIR]"
+    let options = "Manifest mode: build --rc6 ABS --rt6 ABS --cc ABS [--cache-dir ABS] [--entry NAME] [--json] [--compile-only] [--target TARGET] [--manifest FILE | --project DIR]"
     r6_print_str(options)
     r6_free(options)
   } else if argc == 2 && same(arg(args, 1), "--version") != 0 {
