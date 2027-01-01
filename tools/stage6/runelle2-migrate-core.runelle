@@ -381,7 +381,7 @@ fn run_cli() -> i64 {
     let arg = r6_argv(i)
     if same(arg, "--help") != 0i64 || same(arg, "-h") != 0i64 {
       r6_free(arg)
-      let usage: Handle = "Usage: runelle2-migrate-core [--to-stage6] [--no-review-comments] [--check | --write | -w] FILE\nPreview one UTF-8 source file (up to 16 MiB) on stdout. Review notes go to stderr. --check exits 1 for changes. --write replaces one eligible file on Linux or macOS."
+      let usage: Handle = "Usage: runelle2-migrate-core [--to-stage6] [--no-review-comments] [--check | --write | -w] FILE\nPreview one UTF-8 source file (up to 16 MiB) on stdout. Review notes go to stderr. --check exits 1 for changes. --write replaces one eligible file on Linux, macOS or local Windows NTFS."
       r6_print_str(usage)
       r6_free(usage)
       return 0i64
