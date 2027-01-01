@@ -80,10 +80,18 @@ formats `f"{{queue}} items={count} ready={ready}"`. The `f` must touch the
 opening quote. Ordinary literals retain their bytes, including braces.
 Use doubled braces for literal braces in a formatted string.
 
-The template accepts up to eight substitutions of local names, including parameters, in
-left-to-right order. Values render in decimal for `i32`, `i64`, `u64`
-or as `true` and `false` for `Bool`. Bind computed expressions to locals
-first. Invalid names, unpaired braces, unsupported types and templates
+The template evaluates up to eight substitutions from left to right.
+A hole accepts a local name (including a parameter) or a single arithmetic
+operation between two names, as in `f"cost={units * price} left={total-used}"`.
+Both operands must have exactly the same integer type. The operators
+`+`, `-`, `*`, `/` and `%` allow ASCII spaces immediately around the operator.
+Signed overflow, zero divisors and signed minimum divided or reduced modulo
+negative one trap with exit 3. Unsigned arithmetic wraps. All arithmetic
+runs before the hidden template handle is allocated.
+
+Values render in decimal for `i32`, `i64`, `u64`
+or as `true` and `false` for `Bool`. Bind literals, calls, field accesses and
+longer expressions to local names first. Invalid names, unpaired braces, unsupported types and templates
 over 4,096 decoded bytes fail at compile time. The closure capture scanner
 uses the same decoded hole parser as the emitter. For example,
 `let show = || -> str { f"count={count} {{units}}" }` captures the
@@ -107,3 +115,5 @@ four targets. The foreign object checks are static. To run just the
 scope cases use `node tests/stage6-cleanup.js <rc6_3> <runtime.o>`.
 
 Run `node tests/stage6-format.js <rc6_3> <runtime.o>` to check the eight-slot limits, captured values and malformed templates.
+
+Run `node tests/stage6-format-expr.js <rc6_3> <runtime.o>` on Linux x64 for arithmetic, capture, rejection and pre-allocation trap checks.

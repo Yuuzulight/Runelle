@@ -3862,6 +3862,8 @@ fn sym_eq_1(sym: i64) -> i64 {
 
 const FMT_ARGS: i64 = 157 // eight symbols, then eight scalar vregs in the same slots
 const G_FMT8_FID: i64 = 165
+const FMT_RHS: i64 = 170 // eight optional right operand symbols
+const FMT_OP: i64 = 178  // eight arithmetic opcodes, zero for simple names
 
 fn add_capture(cb: i64, n: i64, sym: i64, save_ty: i64, pc: i64) -> i64 {
   let lid = loc_find(sym)
@@ -3973,6 +3975,7 @@ fn parse_closure_literal(scoped: i64) -> i64 {
         let mut i = 0
         while i < holes {
           ncaps = add_capture(cb, ncaps, get(FMT_ARGS + i), save_ty, pc)
+          if get(FMT_OP + i) != 0 { ncaps = add_capture(cb, ncaps, get(FMT_RHS + i), save_ty, pc) }
           i = i + 1
         }
       } else {
@@ -4580,24 +4583,55 @@ fn format_symbols(off: i64, len: i64) -> i64 {
     if c == 123 || c == 125 {
       chk(pos < end)
       if r6_get8(ro, pos) == c { pos = pos + 1 continue }
-      chk(c == 123 && count < 8 && is_alpha(r6_get8(ro, pos)) != 0)
-      let mut n = 0
-      while pos < end && is_alnum(r6_get8(ro, pos)) != 0 {
-        chk(n < 512)
-        put(SCR_BASE + n, r6_get8(ro, pos))
-        n = n + 1
+      chk(c == 123 && count < 8)
+      let mut op = 0
+      while 1 {
+        chk(pos < end && is_alpha(r6_get8(ro, pos)) != 0)
+        let start = pos
+        while pos < end && is_alnum(r6_get8(ro, pos)) != 0 { pos = pos + 1 }
+        chk(pos - start <= 512)
+        let sym = intern_bytes(ro, start, pos - start)
+        if op != 0 {
+          put(FMT_RHS + count, sym)
+          break
+        }
+        put(FMT_ARGS + count, sym)
+        chk(pos < end)
+        let ch = r6_get8(ro, pos)
+        if ch == 125 { break }
+        while pos < end && r6_get8(ro, pos) == 32 { pos = pos + 1 }
+        chk(pos < end)
+        let token = r6_get8(ro, pos)
+        op = if token == 43 { IR_ADD } else if token == 45 { IR_SUB } else if token == 42 { IR_MUL } else if token == 47 { IR_DIV } else { IR_MOD }
+        chk(op != IR_MOD || token == 37)
         pos = pos + 1
+        while pos < end && r6_get8(ro, pos) == 32 { pos = pos + 1 }
       }
       chk(pos < end && r6_get8(ro, pos) == 125)
       pos = pos + 1
-      put(FMT_ARGS + count, intern_scr(n))
+      put(FMT_OP + count, op)
       count = count + 1
     }
   }
   return count
 }
 
-fn emit_format(template: i64, off: i64, len: i64) -> i64 {
+fn literal_handle(ro_off: i64, slen: i64) -> i64 {
+  let pvr = vr_new(TY_U64, 0)
+  ir_emit(IR_RO_ADDR, TY_U64, pvr, ro_off, 0, 0)
+  emit_int_const(slen, 0, TY_U64)
+  let lvr = get(E_VR0)
+  let sfid = get(G_STR_RO_FID)
+  mark_ext_used(sfid)
+  if get(F_MAX_CALL_ARGS) < 2 { put(F_MAX_CALL_ARGS, 2) }
+  ir_argument(TY_U64, pvr, 0)
+  ir_argument(TY_U64, lvr, 1)
+  let dst = vr_new(TY_HANDLE, 0)
+  ir_emit(IR_CALL, TY_HANDLE, dst, sfid, 2, 0)
+  return dst
+}
+
+fn emit_format(off: i64, len: i64) -> i64 {
   let count = format_symbols(off, len)
   let mut kinds = 0
   let mut slot = 0
@@ -4608,9 +4642,21 @@ fn emit_format(template: i64, off: i64, len: i64) -> i64 {
     let ty = get(b + 1)
     chk(ty == TY_I32 || ty == TY_I64 || ty == TY_U64 || ty == TY_BOOL)
     kinds = kinds | shl(ty, slot * 4)
-    put(FMT_ARGS + slot, get(b + 3))
+    let mut value = get(b + 3)
+    let op = get(FMT_OP + slot)
+    if op != 0 {
+      let rhs = loc_find(get(FMT_RHS + slot))
+      chk(ty != TY_BOOL && rhs >= 0 && get(LOC_BASE + rhs * 8 + 1) == ty)
+      put(F_GUARD_ARITH, 1)
+      let result = vr_new(ty, 0)
+      ir_emit(op, ty, result, value, get(LOC_BASE + rhs * 8 + 3), 0)
+      value = result
+    }
+    put(FMT_ARGS + slot, value)
     slot = slot + 1
   }
+  // Finish every potentially trapping computation before acquiring the literal.
+  let template = literal_handle(off, len)
   let width = if count > 4 { 8 } else { 4 }
   let helper = if count > 4 { G_FMT8_FID } else { G_FMT_FID }
   // Lazy registration avoids shifting function IDs in plain sources.
@@ -4691,20 +4737,8 @@ fn parse_primary() -> i64 {
     let ro_off = get(G_TOK_LO)
     let slen = get(G_TOK_HI)
     next_tok()
-    let pvr = vr_new(TY_U64, 0)
-    ir_emit(IR_RO_ADDR, TY_U64, pvr, ro_off, 0, 0)
-    emit_int_const(slen, 0, TY_U64)
-    let lvr = get(E_VR0)
-    let sfid = get(G_STR_RO_FID)
-    mark_ext_used(sfid)
-    if get(F_MAX_CALL_ARGS) < 2 { put(F_MAX_CALL_ARGS, 2) }
-    ir_argument(TY_U64, pvr, 0)
-    ir_argument(TY_U64, lvr, 1)
-    let dst = vr_new(TY_HANDLE, 0)
-    ir_emit(IR_CALL, TY_HANDLE, dst, sfid, 2, 0)
-    if fmt != 0 { return emit_format(dst, ro_off, slen) }
-    scalar_result(TY_HANDLE, dst)
-    return 0
+    if fmt != 0 { return emit_format(ro_off, slen) }
+    return scalar_result(TY_HANDLE, literal_handle(ro_off, slen))
   }
   if is_kw(KW_TRUE) != 0 { next_tok() emit_int_const(1, 0, TY_BOOL) return 0 }
   if is_kw(KW_FALSE) != 0 { next_tok() emit_int_const(0, 0, TY_BOOL) return 0 }
