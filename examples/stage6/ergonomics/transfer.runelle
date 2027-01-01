@@ -1,0 +1,25 @@
+program
+extern fn r6_free(h:Handle)->i64
+extern fn r6_len(h:Handle)->u64
+extern fn r6_print_i64(n:i64)->i64
+extern fn r6_vheap_live_handles()->u64
+struct Packet { bytes:Handle }
+
+fn main()->i64 {
+  using source = Packet { bytes:"AB" } {
+    using view = borrow(source) {
+      using second = borrow(view) {
+        geis second.bytes.len()==2u64
+        geis view.bytes[1]==source.bytes[1]
+      }
+    }
+    source.bytes[1] = 67i64
+    using sink = move(source) {
+      sink.bytes[0] = 66i64
+      r6_print_i64(sink.bytes[0]+sink.bytes[1])
+    }
+    // The moved buffer was released on leaving sink.
+    geis r6_vheap_live_handles()==0u64
+  }
+  return 0i64
+}

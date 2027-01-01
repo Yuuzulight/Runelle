@@ -2518,7 +2518,41 @@ fn owner_runtime(fid: i64, param: i64, result: i64) -> i64 {
   return fid
 }
 
-fn parse_using() -> i64 {
+// For scoped buffers (+7 = 1 or 2), +5 is the cleanup depth and
+// +6 is the compile-time state: exclusive 0, shared 1, consumed 2.
+// Aliases retain the exact nominal type and vreg. No handle expression
+// or extra allocation is introduced.
+fn transfer_buffer(name: i64, owner: i64, moving: i64) -> i64 {
+  next_tok() expect_ch(40)
+  let src = loc_find(expect_ident())
+  expect_ch(41)
+  chk(src >= 0)
+  let b = LOC_BASE + src * 8
+  let kind = get(b + 7)
+  let prev = get(b + 6)
+  chk((kind == 1 || kind == 2) && prev < 2)
+  let id = loc_add_scalar(name, get(b + 1), 0, get(b + 3))
+  let dest = LOC_BASE + id * 8
+  put(dest + 7, kind)
+  if moving != 0 {
+    // Require the current owner's release on top. The successor pops
+    // that registration on fallthrough. Both scopes share the same
+    // outer watermark, so later defers still unwind normally.
+    chk(owner == src && prev == 0 && get(b + 5) == get(F_CLEAN_SP))
+    put(b + 6, 2)
+    put(dest + 5, get(F_CLEAN_SP))
+    parse_block(id)
+  } else {
+    put(b + 6, 1)
+    put(dest + 6, 1)
+    parse_block(-1)
+    put(b + 6, prev)
+  }
+  put(F_LOC_CNT, id)
+  return 0
+}
+
+fn parse_using(owner: i64) -> i64 {
   next_tok()
   let name = expect_ident()
   chk(loc_find(name) < 0)
@@ -2526,12 +2560,20 @@ fn parse_using() -> i64 {
   if token_kind() == 124 || token_kind() == OP_OROR {
     let saved = get(F_LOC_CNT)
     parse_closure_literal(name)
-    parse_block()
+    parse_block(-1)
     put(F_LOC_CNT, saved)
     return 0
   }
   let mut sid = -1
-  if token_kind() == TK_IDENT { sid = find_struct(get(G_TOK_VAL)) }
+  if token_kind() == TK_IDENT {
+    sid = find_struct(get(G_TOK_VAL))
+    if sid < 0 {
+      let key = short_name(get(G_TOK_VAL))
+      if key == 0x626f72726f77 || key == 0x6d6f7665 { // borrow, move
+        return transfer_buffer(name, owner, key == 0x6d6f7665)
+      }
+    }
+  }
   if sid >= 0 {
     chk(struct_field_cnt(sid) == 1 && private_depth(sid) == 1 && struct_field_ty(sid, 0) == TY_HANDLE)
     next_tok() expect_ch(123)
@@ -2568,10 +2610,9 @@ fn parse_using() -> i64 {
   if sid >= 0 { expect_ch(125) }
   let id = loc_add_scalar(name, if sid < 0 { TY_HANDLE } else { TY_STRUCT_BASE + sid }, 0, h)
   put(LOC_BASE + id * 8 + 7, if sid < 0 { 1 } else { 2 })
-  let mark = get(F_CLEAN_SP)
   push_cleanup(drop, h, TY_HANDLE)
-  parse_block()
-  end_scope(mark)
+  put(LOC_BASE + id * 8 + 5, get(F_CLEAN_SP))
+  parse_block(id)
   put(F_LOC_CNT, saved)
   return 0
 }
@@ -4094,7 +4135,7 @@ fn parse_closure_literal(scoped: i64) -> i64 {
   put(cb + 2, ncaps)
   let mut env_kind = 0
   if scoped != 0 {
-    chk(get(G_TARGET) == 0 && ncaps == 1 && rty == TY_I64 && pc <= 1)
+    chk(get(G_TARGET) < 4 && ncaps == 1 && rty == TY_I64 && pc <= 1)
     if pc == 1 { chk(get(TY_ARG_STK_BASE + save_ty) == TY_I64) }
     env_kind = 3
   } else if ncaps == 1 && ty_is_float(get(cb + 12)) == 0 { env_kind = 1 }
@@ -4602,7 +4643,7 @@ fn parse_expr_block() -> i64 {
   while token_kind() != 125 {
     chk(token_kind() != TK_EOF)
     if cleanup_kind() != 0 || is_kw(KW_LET) != 0 || is_kw(KW_WHILE) != 0 || is_kw(KW_FOR) != 0 || is_kw(KW_GEIS) != 0 || is_kw(KW_RETURN) != 0 || is_kw(KW_BREAK) != 0 || is_kw(KW_CONTINUE) != 0 || is_kw(KW_PROVIDE) != 0 || is_kw(KW_TETHER) != 0 {
-      parse_stmt()
+      parse_stmt(-1)
       has_val = 0
     } else {
       parse_local_value()
@@ -5003,6 +5044,7 @@ fn parse_primary() -> i64 {
     chk(get(LOC_BASE + lid * 8 + 7) < 3)
     if get(LOC_BASE + lid * 8 + 7) != 0 {
       let owner = LOC_BASE + lid * 8
+      chk(get(owner + 6) < 2)
       if get(owner + 7) == 2 {
         expect_ch(46)
         chk(expect_ident() == struct_field_sym(get(owner + 1) - TY_STRUCT_BASE, 0))
@@ -5406,15 +5448,17 @@ fn parse_local_value() -> i64 {
   return 0
 }
 
-fn parse_block() -> i64 {
-  let cleanup = get(F_CLEAN_SP)
+// Only a fresh owner or its direct successor may take over this
+// block's release. Branches, expression blocks and loops pass -1.
+fn parse_block(owner: i64) -> i64 {
+  let cleanup = get(F_CLEAN_SP) - (if owner >= 0 { 1 } else { 0 })
   let saved_loc = get(F_LOC_CNT)
   let mut tail = 0
   expect_ch(123)
   while token_kind() != 125 {
     chk(token_kind() != TK_EOF)
     tail = is_kw(KW_RETURN)
-    parse_stmt()
+    parse_stmt(owner)
     if token_kind() == 59 { next_tok() }
   }
   expect_ch(125)
@@ -5443,10 +5487,10 @@ fn parse_compound(ty: i64, dst: i64) -> i64 {
   return 0
 }
 
-fn parse_stmt() -> i64 {
+fn parse_stmt(owner: i64) -> i64 {
   let prev = get(D_STMT)
   put(D_STMT, get(D_POS))
-  parse_one_stmt()
+  parse_one_stmt(owner)
   put(D_STMT, prev)
   return 0
 }
@@ -5491,10 +5535,10 @@ fn return_record(rty: i64, unwind: i64) -> i64 {
   return 0
 }
 
-fn parse_one_stmt() -> i64 {
+fn parse_one_stmt(owner: i64) -> i64 {
   let cleanup = cleanup_kind()
   if cleanup == 1 { return parse_defer() }
-  if cleanup == 2 { return parse_using() }
+  if cleanup == 2 { return parse_using(owner) }
   if is_kw(KW_LET) != 0 {
     next_tok()
     let mut is_mut = 0
@@ -5550,12 +5594,12 @@ fn parse_one_stmt() -> i64 {
     let l_else = lbl_new()
     let l_end = lbl_new()
     ir_emit(IR_BR_IF_NOT, expr_type(), -1, expr_vr(), l_else, 0)
-    parse_block()
+    parse_block(-1)
     if is_kw(KW_ELSE) != 0 {
       ir_jump(l_end)
       emit_label_ir(l_else)
       next_tok()
-      if is_kw(KW_IF) != 0 { parse_stmt() } else { parse_block() }
+      if is_kw(KW_IF) != 0 { parse_stmt(-1) } else { parse_block(-1) }
       emit_label_ir(l_end)
     } else {
       emit_label_ir(l_else)
@@ -5613,7 +5657,7 @@ fn parse_one_stmt() -> i64 {
       parse_expr()
       ir_emit(IR_BR_IF_NOT, expr_type(), -1, expr_vr(), l_end, 0)
     }
-    parse_block()
+    parse_block(-1)
     if ranged != 0 {
       emit_label_ir(l_step)
       if inclusive != 0 {
@@ -5673,7 +5717,7 @@ fn parse_one_stmt() -> i64 {
     loc_add_scalar(nsym, TY_U64, 0, nvr)
     let mark = get(F_CLEAN_SP)
     push_cleanup(get(G_TETH_EXIT_FID), hvr, TY_HANDLE)
-    parse_block()
+    parse_block(-1)
     end_scope(mark)
     put(F_LOC_CNT, saved_loc)
     return 0
@@ -5703,7 +5747,7 @@ fn parse_one_stmt() -> i64 {
       if token_kind() == 44 || token_kind() == 59 { next_tok() }
     }
     expect_ch(125)
-    parse_block()
+    parse_block(-1)
     end_scope(saved_sp)
     return 0
   }
@@ -5760,6 +5804,7 @@ fn parse_one_stmt() -> i64 {
     if token_kind() == 91 {
       let lid = loc_find(sym)
       chk(lid >= 0 && get(LOC_BASE + lid * 8 + 1) == TY_HANDLE)
+      chk(get(LOC_BASE + lid * 8 + 6) == 0)
       return parse_byte_index(local_vr(lid), 1)
     }
     if token_kind() == 46 {
@@ -5769,7 +5814,7 @@ fn parse_one_stmt() -> i64 {
         let lid = loc_find(sym)
         let b = LOC_BASE + lid * 8
         if lid >= 0 && get(b + 7) == 2 {
-          chk(fsym == struct_field_sym(get(b + 1) - TY_STRUCT_BASE, 0))
+          chk(get(b + 6) == 0 && fsym == struct_field_sym(get(b + 1) - TY_STRUCT_BASE, 0))
           return parse_byte_index(get(b + 3), 1)
         }
       }
@@ -8846,7 +8891,7 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
   if c_export != 0 { chk(rty >= TY_VOID && rty <= TY_F64) }
   if is_exp != 0 { chk(nested_type(rty) == 0) }
   if get(OBJ_FN + fid) != 0 {
-    chk(fid == fresh && (get(G_TARGET) | c_abi | is_exp) == 0 && short_name(fsym) != 0x6d61696e && fp_cnt <= 6)
+    chk(fid == fresh && get(G_TARGET) < 4 && (c_abi | is_exp) == 0 && short_name(fsym) != 0x6d61696e && fp_cnt <= 6)
     let mut j = 0
     while j <= sp_cnt {
       let t = if j == sp_cnt { rty } else { get(FN_SPARAM_BASE + sp_start + j) }
@@ -9269,7 +9314,7 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
       next_tok()
       signature_type(-1)
     }
-    let tail = parse_block()
+    let tail = parse_block(-1)
     if get(OBJ_FN + fid) != 0 { chk(tail != 0) }
   }
   put(G_SELF_TY, saved_self)

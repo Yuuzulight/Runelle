@@ -108,7 +108,7 @@ try {
     assert.ok(body.includes(before));
     check(name, body.replace(before,after));
   }
-  check('windows',program,undefined,['--target','win64-coff']);
+  for (const target of ['wasm32','ptx','spirv']) check(target,program,undefined,['--target',target]);
   console.log({accepted,rejected});
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});
