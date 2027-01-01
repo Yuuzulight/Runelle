@@ -51,8 +51,10 @@ def verify(cores):
     if (ROOT / 'SHA256SUMS').read_text().splitlines() != sums or (
             compiler['sha256'] != files[compiler['path']]['sha256']):
         raise ValueError('inconsistent checksums')
-    if cores and b'r6_file_open(' not in (ROOT / 'runtime/runtime-stage6-vheap.c').read_bytes():
-        raise ValueError('core tools require the Stage-6 stream runtime (#385)')
+    if cores:
+        runtime = (ROOT / 'runtime/runtime-stage6-vheap.c').read_bytes()
+        if any(api not in runtime for api in (b'r6_file_open(', b'r6_spawn_capture_timed(', b'r6_rename(')):
+            raise ValueError('core tools require the Stage-6 stream and process APIs')
     return 'x64-elf' if target == 'linux-x64' else target
 
 
@@ -97,6 +99,15 @@ def build(work, target, cores):
         exe = ('runelle2' if tool == 'cli' else 'runelle2-' + tool) + EXE
         extra = ['--import-rmi', 'lex.rmi', '--import-rmi', 'expr.rmi'] if tool == 'eval' else []
         deps = ['lex' + OBJ, 'expr' + OBJ] if extra else []
+        if tool == 'migrate-core':
+            # Private replacement checks never become part of the application runtime.
+            shutil.copyfile(TOOLS / 'native/migrate-replace.c', work / 'replace.c')
+            obj = 'replace' + OBJ
+            if WIN:
+                run('cl.exe', '/nologo', '/std:c11', '/O2', '/Brepro', '/c', 'replace.c', '/Fo' + obj)
+            else:
+                run('cc', '-std=c11', '-O2', '-c', 'replace.c', '-o', obj)
+            deps.append(obj)
         run(compiler, src, '--target', target, *extra, '-o', tool + OBJ)
         if WIN:
             run('link.exe', '/nologo', '/Brepro', '/INCREMENTAL:NO', '/OUT:' + exe,
@@ -124,7 +135,7 @@ def build(work, target, cores):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('prefix', type=Path)
-    parser.add_argument('--with-cores', action='store_true', help='include read-only Runelle prototypes')
+    parser.add_argument('--with-cores', action='store_true', help='include experimental Runelle graph and migration commands')
     args = parser.parse_args()
     prefix = args.prefix.absolute()
     if os.path.lexists(prefix):
