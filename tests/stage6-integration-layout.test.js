@@ -13,6 +13,10 @@ test('Stage 6 shared compiler arena separates debugger, optimizer, Wasm and reco
     return Number(match[1]);
   }
   const functions = cell('MAX_FN'), ir = cell('MAX_IR');
+  // Trace rows now use the high MiB of a separate 32-bit debug buffer.
+  assert.equal(cell("D_TRACE"), 65536 * 8);
+  assert.match(src, /puth\(D_VARS, r6_alloc\(3145728u64\)\)/);
+  assert.equal((cell("D_TRACE") + 65536 * 4) * 4, 3145728);
   // Sizes are counts of arena cells, with an exclusive upper bound.
   const ranges = [
     ['G_SAVED_SUF', 1], ['G_WASM_MEMORY', 1], ['G_FMT_FID', 1], ['FMT_ARGS', 8],
@@ -22,7 +26,7 @@ test('Stage 6 shared compiler arena separates debugger, optimizer, Wasm and reco
     ['ESC_H_BASE', 256 * 8], ['TY_ARG_STK_BASE', 512], ['D_CV', 4 * functions],
     ['FN_LEAF_BASE', functions], ['IR_TMP_BASE', 6 * ir], ['D_POS', 11], ['D_MACH', 6], ['D_VARS', 3],
     ['ESC_USE_BASE', ir], ['D_IR', ir], ['D_TMP', ir], ['D_LINE', 200000],
-    ['D_ROW', 131072 * 4], ['D_DIE', functions], ['D_TRACE', 65536 * 4],
+    ['D_ROW', 131072 * 4], ['D_DIE', functions],
     ['NOMINAL_PARAM', 65536], ['CLEAN_BASE', 768 * 3], ['OBJ_TRAIT', 128], ['OBJ_TYPE', 128],
   ].map(([name, count]) => ({name, start: cell(name), end: cell(name) + count}))
     .sort((a, b) => a.start - b.start);

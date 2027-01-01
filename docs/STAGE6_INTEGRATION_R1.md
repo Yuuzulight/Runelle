@@ -18,7 +18,7 @@ inputs to that commit. A child includes its named ancestor exactly once.
 | 397 | spills on 394 | 4e6a2e53d38ad443fe74e6bc28d626f8388ae52e |
 | 388 | direct targets | a27634007ba18a4dd8e72ccb212885121d589b19 |
 | 391 | ownership and records | e9a9434e792cd20879628db8fcd55dfd652a64c6 |
-| 395 | debug | 5d11e3cce45eda387bd7d3dc3e4c0290cd9f9933 |
+| 395 | debug | d5a0a6d3039511e183c2daceeda14814b4b2a53b |
 | 389 | tools | 6c85a7a31deb6aadf7be37e01a9f43ac2cc9d325 |
 | 399 | registry dispatch delta from 2207153 | 817099a1e9f67c780fc4140eba4f56d949df7c15 |
 | 390 | C exports | 90c0959767a00705c46d60d1ac00a267a01a40e8 |
@@ -31,7 +31,7 @@ inputs to that commit. A child includes its named ancestor exactly once.
 ## Review decisions
 
 * The #395 debug map supersedes the earlier debug layout. CodeView starts
-  at 1906000. Trace slots end at 2996444 exclusive. Nominal parameters,
+  at 1906000. Trace data occupies the final MiB of the separate debug buffer. Nominal parameters,
   cleanup and object metadata now occupy disjoint ranges between 1830000
   and 1899256. Leaf data starts at 1680000. See the arena test.
 * Validate scalar export types before erasure, reject unsupported host

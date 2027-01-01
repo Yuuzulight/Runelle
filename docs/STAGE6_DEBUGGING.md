@@ -89,7 +89,7 @@ The debugger can display it as optimized out even with `-O0`. Conditional
 and loop bodies, mutable homes, aggregates, parameters and platform unwind
 tables remain outside this local-variable support. Debug mode allows 200,000 source lines, 131,072 location
 rows and 65,536 x64 trace sites per object, within the existing buffer and
-function limits. The optional local table adds 2 MiB for up to 65,536
+function limits. The optional local and trace tables add 3 MiB for up to 65,536
 bindings. CodeView uses a bounded pool of relocation pairs and omits a
 location if its range or relocation count cannot be encoded.
 
