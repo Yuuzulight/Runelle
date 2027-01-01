@@ -17,6 +17,9 @@ opaque, generation checked and require the matching close, never r6_free.
 Streams, TLS and libraries share 1024 slots and refuse concurrent operations
 on the same resource. Sockets use a separate pool. Check failure before use.
 
+- [Timed capture and cancellation](stage6-process.md)
+- [Trusted scalar library ABI](stage6-pair.md)
+- [Local HTTP, HTTPS and WebSocket client](stage6-loopback.md)
 - [Directories, file streams and mapped snapshots](stage6-files.md)
 - [TCP, UDP, DNS and polling](stage6-net.md)
 - [TLS client and verification policy](stage6-tls.md)
@@ -33,8 +36,8 @@ Capture returns two little-endian 64-bit words (low eight bits of exit status,
 stdout length), then stdout followed by stderr. Both pipes drain concurrently.
 Each stream is capped at 1 MiB. Excess output terminates the direct child
 and discards the entire result. Spawn, pipe and abnormal POSIX termination
-errors return zero. This blocking call has no deadline or process-tree control.
-Use finite children that close both pipes. Windows uses the existing ANSI
+errors return zero. The default deadline is 60 seconds.
+Use r6_spawn_capture_timed for shorter deadlines and cancellation. Windows uses the existing ANSI
 command-line encoding and quoting.
 
 ## Verification

@@ -3222,6 +3222,7 @@ int64_t r6_net_poll(uint64_t token, int64_t events, int64_t timeout_ms) {
 int64_t r6_tcp_send(uint64_t token, uint64_t data) {
     R6Net *s = net_pin(token, NET_STREAM);
     if (!s) return -1;
+    if (r6_len(data)>1048576) { net_unpin(s); return -1; }
     size_t n;
     uint8_t *bytes = r6_handle_copy_raw(data, &n);
     int flags = 0;
@@ -3229,7 +3230,7 @@ int64_t r6_tcp_send(uint64_t token, uint64_t data) {
     flags = MSG_NOSIGNAL;
 #endif
     int64_t rc = -1;
-    if (n <= INT_MAX) rc = send(s->fd, (const char *)bytes, (int)n, flags);
+    if (n <= 1048576) rc = send(s->fd, (const char *)bytes, (int)n, flags);
     free(bytes);
     net_unpin(s);
     return rc;
@@ -3243,6 +3244,7 @@ int64_t r6_udp_send(uint64_t token, uint64_t host, int64_t port, uint64_t data) 
     struct addrinfo *a = net_resolve(name, port, SOCK_DGRAM, s->family);
     free(name);
     int64_t rc = -1;
+    if (a && r6_len(data)>65507) { freeaddrinfo(a); a=NULL; }
     if (a) {
         size_t n;
         uint8_t *bytes = r6_handle_copy_raw(data, &n);
@@ -3462,6 +3464,29 @@ int64_t r6_tls_write(uint64_t h, uint64_t data) { (void)h; (void)data; return -1
 int64_t r6_tls_close(uint64_t h) { (void)h; return -1; }
 #endif
 
+/* RFC 6455 section 4.2.2. SHA-1 is used only for the protocol challenge. */
+uint64_t r6_ws_accept_key(uint64_t key_h) {
+#ifdef R6_OPENSSL
+    if (r6_len(key_h) != 24) return 0;
+    size_t n;
+    uint8_t *key = r6_handle_copy_raw(key_h,&n);
+    unsigned char decoded[18], canonical[25], digest[EVP_MAX_MD_SIZE], result[29];
+    unsigned char input[] = "........................258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    unsigned int length = 0;
+    int valid = n == 24 && key[22]=='=' && key[23]=='=' &&
+        EVP_DecodeBlock(decoded,key,24)==18 &&
+        EVP_EncodeBlock(canonical,decoded,16)==24 && !memcmp(key,canonical,24);
+    if (valid) memcpy(input,key,24);
+    free(key);
+    if (!valid || EVP_Digest(input,sizeof(input)-1,digest,&length,EVP_sha1(),NULL)!=1 ||
+        length!=20 || EVP_EncodeBlock(result,digest,20)!=28) return 0;
+    return io_bytes(result,28);
+#else
+    (void)key_h;
+    return 0;
+#endif
+}
+
 /* Entropy has no software fallback. */
 #ifdef _WIN32
 #include <bcrypt.h>
@@ -3513,7 +3538,7 @@ typedef void *IOLib;
 static int io_unload(IOLib p) { return dlclose(p) == 0 ? 0 : -1; }
 #endif
 
-uint64_t r6_dlopen(uint64_t path) {
+static IOLib io_load_library(uint64_t path) {
     R6Path *s = r6_native_path(path);
     if (!s) return 0;
     IOLib lib = NULL;
@@ -3524,6 +3549,11 @@ uint64_t r6_dlopen(uint64_t path) {
     if (s[0] == '/') lib = dlopen(s,RTLD_NOW | RTLD_LOCAL);
 #endif
     free(s);
+    return lib;
+}
+
+uint64_t r6_dlopen(uint64_t path) {
+    IOLib lib = io_load_library(path);
     if (!lib) return 0;
     uint64_t h = io_register(5,lib);
     if (!h) io_unload(lib);
@@ -3552,6 +3582,68 @@ int64_t r6_dlclose(uint64_t h) {
     return lib ? io_unload(lib) : -1;
 }
 
+/* A trusted embedder selects one immutable library path at build time.
+ * The program cannot choose a symbol, supply a code address or promote a
+ * discovery handle to a callable one. Native constructors still require
+ * out-of-band trust in the library and all its dependencies. */
+typedef int32_t (*R6PairFn)(int64_t, int64_t, int64_t *);
+typedef struct { IOLib lib; R6PairFn call; } R6Pair;
+
+uint64_t r6_pair_open(void) {
+#ifndef R6_TRUSTED_PAIR
+    return 0;
+#else
+    /* Build with a quoted, absolute UTF-8 path. */
+    static const char path[] = R6_TRUSTED_PAIR;
+    uint64_t name = io_bytes(path,sizeof(path)-1);
+    IOLib lib = io_load_library(name);
+    r6_free(name);
+    if (!lib) return 0;
+    R6Pair *pair = NULL;
+    uint64_t h = 0;
+#ifdef _WIN32
+    FARPROC tag = GetProcAddress(lib,"runelle_pair_signature_v2");
+    FARPROC symbol = GetProcAddress(lib,"runelle_pair_call_v2");
+#else
+    void *tag = dlsym(lib,"runelle_pair_signature_v2");
+    void *symbol = dlsym(lib,"runelle_pair_call_v2");
+#endif
+    const uint64_t *signature = NULL;
+    _Static_assert(sizeof(signature)==sizeof(tag) && sizeof(symbol)==sizeof(R6PairFn),
+                   "unsupported dynamic symbol representation");
+    memcpy(&signature,&tag,sizeof(tag));
+    if (signature && *signature==UINT64_C(0x5236493634583202) && symbol) {
+        pair = malloc(sizeof *pair);
+        if (pair) {
+            pair->lib = lib;
+            memcpy(&pair->call,&symbol,sizeof(symbol));
+            h = io_register(6,pair);
+        }
+    }
+    if (!h) { free(pair); io_unload(lib); }
+    return h;
+#endif
+}
+
+uint64_t r6_pair_call(uint64_t h, int64_t a, int64_t b) {
+    R6Pair *pair = io_acquire(6,h);
+    if (!pair) return 0;
+    int64_t value = 0;
+    int32_t status = pair->call(a,b,&value);
+    io_release(h);
+    if (status != 0 && status != 2 && status != 3) return 0;
+    int64_t record[2] = { status, status ? 0 : value };
+    return io_bytes(record,sizeof(record));
+}
+
+int64_t r6_pair_close(uint64_t h) {
+    R6Pair *pair = io_take(6,h);
+    if (!pair) return -1;
+    int status = io_unload(pair->lib);
+    free(pair);
+    return status;
+}
+
 /* Binary capture. Two little-endian u64 words (exit status, stdout
  * length), followed by stdout then stderr. No partial results on error. */
 enum { IO_CAPTURE_LIMIT = 1048576 };
@@ -3561,8 +3653,22 @@ typedef struct {
     int eof;
 } IOOutput;
 
+typedef struct {
+    uint64_t start, duration;
+    R6Atomic *cancel;
+} IOCaptureBudget;
+
+/* Poll in short slices even when both descriptors have reached EOF. */
+static int io_capture_slice(const IOCaptureBudget *budget) {
+    if (budget->cancel && r6_atomic_load_i64(&budget->cancel->val)) return 0;
+    uint64_t elapsed = r6_clock_ns() - budget->start;
+    if (elapsed >= budget->duration) return 0;
+    uint64_t ms = (budget->duration - elapsed + 999999) / 1000000;
+    return ms > 10 ? 10 : (int)ms;
+}
+
 #ifdef _WIN32
-static int io_capture(R6ArgvList *args, IOOutput *out) {
+static int io_capture(R6ArgvList *args, IOOutput *out, const IOCaptureBudget *budget) {
     SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
     HANDLE rd[2] = {NULL,NULL}, inherit[3] = {NULL,NULL,NULL};
     STARTUPINFOEXA si = {0};
@@ -3571,6 +3677,9 @@ static int io_capture(R6ArgvList *args, IOOutput *out) {
     SIZE_T size = 0;
     int status = -1, initialized = 0;
     DWORD code;
+    HANDLE job = CreateJobObjectW(NULL,NULL);
+    int assigned = 0;
+    if (!job) goto done;
     for (int i=0; i<2; ++i) {
         if (!CreatePipe(&rd[i],&inherit[i],&sa,0) ||
             !SetHandleInformation(rd[i],HANDLE_FLAG_INHERIT,0)) goto done;
@@ -3591,10 +3700,15 @@ static int io_capture(R6ArgvList *args, IOOutput *out) {
     if (!UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                                    inherit,sizeof(inherit),NULL,NULL)) goto done;
     for (size_t i=0;i<args->count;++i) r6_win_quote_append(&cmd,args->items[i],i!=0);
-    if (!CreateProcessA(NULL,cmd.data,NULL,NULL,TRUE,EXTENDED_STARTUPINFO_PRESENT,
+    if (!io_capture_slice(budget)) goto done;
+    if (!CreateProcessA(NULL,cmd.data,NULL,NULL,TRUE,EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
                         NULL,NULL,&si.StartupInfo,&pi)) goto done;
     for (int i=0;i<3;++i) { CloseHandle(inherit[i]); inherit[i]=NULL; }
+    if (!AssignProcessToJobObject(job,pi.hProcess)) goto done;
+    assigned = 1;
+    if (!io_capture_slice(budget) || ResumeThread(pi.hThread)==(DWORD)-1) goto done;
     while (!out[0].eof || !out[1].eof) {
+        if (!io_capture_slice(budget)) goto done;
         int idle = 1;
         for (int i=0;i<2;++i) {
             DWORD avail, got;
@@ -3611,14 +3725,25 @@ static int io_capture(R6ArgvList *args, IOOutput *out) {
         }
         if (idle) Sleep(1);
     }
-    if (WaitForSingleObject(pi.hProcess,INFINITE)==WAIT_OBJECT_0 &&
-        GetExitCodeProcess(pi.hProcess,&code)) status=(int)(code&255);
+    for (;;) {
+        int slice = io_capture_slice(budget);
+        if (!slice) goto done;
+        DWORD wait = WaitForSingleObject(pi.hProcess,(DWORD)slice);
+        if (wait == WAIT_TIMEOUT) continue;
+        if (wait == WAIT_OBJECT_0 && io_capture_slice(budget) &&
+            GetExitCodeProcess(pi.hProcess,&code)) status=(int)(code&255);
+        break;
+    }
 done:
     if (pi.hProcess) {
-        if (status<0) { TerminateProcess(pi.hProcess,1); WaitForSingleObject(pi.hProcess,INFINITE); }
+        if (status<0) {
+            if (!assigned || !TerminateJobObject(job,1)) TerminateProcess(pi.hProcess,1);
+            WaitForSingleObject(pi.hProcess,1000);
+        }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
+    if (job) CloseHandle(job);
     for (int i=0;i<2;++i) if (rd[i]) CloseHandle(rd[i]);
     for (int i=0;i<3;++i) if (inherit[i] && inherit[i]!=INVALID_HANDLE_VALUE) CloseHandle(inherit[i]);
     if (initialized) DeleteProcThreadAttributeList(si.lpAttributeList);
@@ -3627,7 +3752,11 @@ done:
     return status;
 }
 #else
-static int io_capture(R6ArgvList *args, IOOutput *out) {
+static int io_capture(R6ArgvList *args, IOOutput *out, const IOCaptureBudget *budget) {
+    /* A retained child PID is required until our own waitpid. */
+    struct sigaction disposition;
+    if (sigaction(SIGCHLD,NULL,&disposition) || disposition.sa_handler==SIG_IGN ||
+        (disposition.sa_flags & SA_NOCLDWAIT)) return -1;
     posix_spawn_file_actions_t actions;
     if (posix_spawn_file_actions_init(&actions)) return -1;
     int ends[2][2] = {{-1,-1},{-1,-1}}, status = -1;
@@ -3647,10 +3776,31 @@ static int io_capture(R6ArgvList *args, IOOutput *out) {
 #else
     char **env = environ;
 #endif
-    if (posix_spawnp(&pid,args->items[0],&actions,NULL,args->items,env)) goto done;
+    posix_spawnattr_t attr;
+    if (posix_spawnattr_init(&attr)) goto done;
+    int failed = posix_spawnattr_setpgroup(&attr,0) ||
+                 posix_spawnattr_setflags(&attr,POSIX_SPAWN_SETPGROUP) ||
+                 !io_capture_slice(budget) ||
+                 posix_spawnp(&pid,args->items[0],&actions,&attr,args->items,env);
+    posix_spawnattr_destroy(&attr);
+    if (failed) goto done;
     for (int i=0;i<2;++i) { close(ends[i][1]); ends[i][1]=-1; }
-    while (fds[0].fd>=0 || fds[1].fd>=0) {
-        if (poll(fds,2,-1)<0) {
+    for (;;) {
+        int slice = io_capture_slice(budget);
+        if (!slice) goto fail;
+        if (fds[0].fd<0 && fds[1].fd<0) {
+            int rc;
+            pid_t got = waitpid(pid,&rc,WNOHANG);
+            if (got == pid) {
+                if (WIFEXITED(rc)) status = WEXITSTATUS(rc);
+                goto done;
+            }
+            if (got<0) {
+                if (errno==EINTR) continue;
+                goto done;
+            }
+        }
+        if (poll(fds,2,slice)<0) {
             if (errno==EINTR) continue;
             goto fail;
         }
@@ -3666,17 +3816,11 @@ static int io_capture(R6ArgvList *args, IOOutput *out) {
             }
         }
     }
-    goto reap;
 fail:
-    kill(pid,SIGKILL);
-reap:
-    {
-        int rc;
-        pid_t got;
-        do { got=waitpid(pid,&rc,0); } while (got<0 && errno==EINTR);
-        if (got==pid && WIFEXITED(rc) && fds[0].fd<0 && fds[1].fd<0)
-            status=WEXITSTATUS(rc);
-    }
+    /* Leave the leader unreaped during draining so the group ID is reserved. */
+    (void)kill(-pid,SIGKILL);
+    (void)kill(pid,SIGKILL);
+    while (waitpid(pid,NULL,0)<0 && errno==EINTR) {}
 done:
     posix_spawn_file_actions_destroy(&actions);
     for (int i=0;i<2;++i) for (int j=0;j<2;++j)
@@ -3685,14 +3829,21 @@ done:
 }
 #endif
 
-uint64_t r6_spawn_capture(uint64_t argv_h) {
+uint64_t r6_spawn_capture_timed(uint64_t argv_h, int64_t timeout_ms, uint64_t cancel_h) {
+    if (timeout_ms < 1 || timeout_ms > 86400000) return 0;
+    IOCaptureBudget budget = {r6_clock_ns(), (uint64_t)timeout_ms * 1000000, NULL};
+    if (!budget.start) return 0;
+    uint32_t slot = 0;
+    if (cancel_h) budget.cancel = r6_sync_acquire(cancel_h, R6_SYNC_ATOMIC, &slot);
     size_t len;
     uint8_t *raw=r6_handle_copy_raw(argv_h,&len);
     R6ArgvList args;
     r6_parse_argv_nul(raw,len,&args);
     free(raw);
     IOOutput *out=calloc(2,sizeof(*out));
-    int status=out && args.count && *args.items[0] ? io_capture(&args,out) : -1;
+    int status=out && args.count && *args.items[0] && io_capture_slice(&budget)
+        ? io_capture(&args,out,&budget) : -1;
+    if (cancel_h) r6_sync_release(slot);
     r6_argv_free(&args);
     uint64_t result=0;
     if (status>=0) {
@@ -3709,4 +3860,8 @@ uint64_t r6_spawn_capture(uint64_t argv_h) {
     }
     free(out);
     return result;
+}
+
+uint64_t r6_spawn_capture(uint64_t argv_h) {
+    return r6_spawn_capture_timed(argv_h,60000,0);
 }

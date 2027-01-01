@@ -2,6 +2,7 @@
 import os
 import socket
 import ssl
+import sys
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -10,9 +11,57 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().with_suffix(".c")
 
 
+WINDOWS = os.name == "nt"
+CLIENT = "client.exe" if WINDOWS else "client"
+
+
+def openssl_prefix():
+    if os.environ.get("OPENSSL_ROOT_DIR"):
+        return Path(os.environ["OPENSSL_ROOT_DIR"]).resolve()
+    if sys.platform == "darwin":
+        return Path(subprocess.check_output(
+            ["brew", "--prefix", "openssl@3"], text=True, timeout=30).strip())
+    if WINDOWS:
+        for name in ("OpenSSL", "OpenSSL-Win64"):
+            prefix = Path(os.environ["ProgramFiles"]) / name
+            if (prefix / "bin/openssl.exe").is_file() and (prefix / "include/openssl/ssl.h").is_file():
+                return prefix
+        raise RuntimeError("Set OPENSSL_ROOT_DIR to an x64 OpenSSL 3 development installation")
+    return None
+
+
+PREFIX = openssl_prefix()
+if PREFIX:
+    os.environ["PATH"] = str(PREFIX / "bin") + os.pathsep + os.environ["PATH"]
+OPENSSL = PREFIX / "bin" / ("openssl.exe" if WINDOWS else "openssl") if PREFIX else "openssl"
+
+
+def build(tmp, enabled):
+    if WINDOWS:
+        args = ["cl", "/nologo", "/std:c11", "/O2", "/MD", "/W3", SOURCE, "/Fe:" + CLIENT]
+        if enabled:
+            libraries = ("libssl.lib", "libcrypto.lib")
+            for folder in (PREFIX / "lib/VC/x64/MD", PREFIX / "lib"):
+                if all((folder / lib).is_file() for lib in libraries):
+                    break
+            else:
+                raise RuntimeError(f"Missing MSVC x64 OpenSSL import libraries in {PREFIX}")
+            args += ["/DR6_OPENSSL", "/I" + str(PREFIX / "include"),
+                     "/link", "/LIBPATH:" + str(folder), *libraries]
+    else:
+        args = [os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra",
+                "-Wpedantic", "-Werror", SOURCE, "-o", CLIENT, "-pthread", "-ldl"]
+        if enabled:
+            if PREFIX:
+                args += ["-I", PREFIX / "include", "-L", PREFIX / "lib",
+                         "-Wl,-rpath," + str(PREFIX / "lib")]
+            args += ["-DR6_OPENSSL", "-lssl", "-lcrypto"]
+    subprocess.run(args, cwd=tmp, check=True, timeout=90)
+
+
 def issue(tmp, name, san):
     def openssl(*args):
-        subprocess.run(["openssl", *args], cwd=tmp, check=True, timeout=10,
+        subprocess.run([OPENSSL, *args], cwd=tmp, check=True, timeout=10,
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
     key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"]
@@ -61,7 +110,7 @@ def case(tmp, cert, host, authority, mode):
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         task = pool.submit(serve, listener, context, mode)
-        subprocess.run([tmp / "client", host, str(listener.getsockname()[1]), mode],
+        subprocess.run([tmp / CLIENT, host, str(listener.getsockname()[1]), mode],
                        check=True, timeout=10, env=env)
         task.result()
     assert names == [None if host == "127.0.0.1" else "localhost"]
@@ -71,13 +120,14 @@ def case(tmp, cert, host, authority, mode):
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
     (root / "empty").mkdir()
-    common = [os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra",
-              "-Wpedantic", "-Werror", str(SOURCE), "-o", root / "client"]
-    libs = ["-lws2_32", "-lbcrypt"] if os.name == "nt" else ["-pthread", "-ldl"]
-    subprocess.run([*common, *libs], check=True)
-    subprocess.run([root / "client", "localhost", "1", "reject"], check=True)
+    version = subprocess.check_output([OPENSSL, "version"], text=True, timeout=10).strip()
+    if not version.startswith("OpenSSL 3."):
+        raise RuntimeError(f"OpenSSL 3 required, found {version}")
+    print(version, flush=True)
+    build(root, False)
+    subprocess.run([root / CLIENT, "localhost", "1", "reject"], check=True, timeout=10)
     print("PASS disabled")
-    subprocess.run([*common, "-DR6_OPENSSL", "-lssl", "-lcrypto", *libs], check=True)
+    build(root, True)
     issue(root, "dns", "DNS:localhost")
     issue(root, "ip", "IP:127.0.0.1")
     case(root, "dns", "localhost", "dns", "accept")
