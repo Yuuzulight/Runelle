@@ -84,8 +84,18 @@ test('Stage 6 indexed byte loads preserve unsigned values, spills and trap order
       for (const [i, code] of [2, 2, 2, 2, 3, 3, 3].entries()) {
         assert.equal(spawnSync('./probe', Array(i + 1).fill('x'), opts).status, code, 'case ' + (i + 2));
       }
+      // Ubuntu binutils 2.42 may truncate the first function when asked
+      // for a symbol by name. Bound disassembly by the ELF symbol extent.
+      const symbols = run('nm', '-S', '--defined-only', 'bytes.o');
       for (const fn of ['read_byte', 'tight', 'squared_error', 'count_events']) {
-        const asm = run('objdump', '-d', '--disassemble=' + fn, 'bytes.o');
+        const match = symbols.match(new RegExp('^([0-9a-f]+) +([0-9a-f]+) T ' + fn + '$', 'm'));
+        assert.ok(match, 'missing text symbol ' + fn);
+        const start = parseInt(match[1], 16);
+        const end = start + parseInt(match[2], 16);
+        const asm = run('objdump', '-d', '-j', '.text', '--start-address=' + start,
+          '--stop-address=' + end, 'bytes.o');
+        assert.ok(asm.includes('<' + fn + '>:'), 'missing entry for ' + fn);
+        assert.match(asm, /\bretq?\s*$/, 'incomplete disassembly of ' + fn);
         if (!flags.length) assert.match(asm, /\bmovzb[lq]\s+(?:0x0)?\(%r\w+,%r\w+,1\),%/);
         else assert.match(asm, /\bmovzbq\s+\(%rax\),%/);
       }
