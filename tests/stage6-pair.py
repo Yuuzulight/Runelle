@@ -16,10 +16,15 @@ source = f'''
 #define BAD 0
 #endif
 #ifndef NO_TAG
-EXPORT const uint64_t runelle_pair_signature_v1 = UINT64_C(0x5236493634583201) + BAD;
+EXPORT const uint64_t runelle_pair_signature_v2 = UINT64_C(0x5236493634583202) + BAD;
 #endif
 #ifndef NO_CALL
-EXPORT int64_t runelle_pair_call_v1(int64_t a, int64_t b) {{ return a ^ b; }}
+EXPORT int32_t runelle_pair_call_v2(int64_t a, int64_t b, int64_t *out) {{
+    if (b < 0) return b == -2 ? 2 : 99;
+    if (a > INT64_MAX - b) return 3;
+    *out = a + b;
+    return 0;
+}}
 #endif
 '''
 

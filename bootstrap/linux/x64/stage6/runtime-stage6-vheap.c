@@ -3586,7 +3586,7 @@ int64_t r6_dlclose(uint64_t h) {
  * The program cannot choose a symbol, supply a code address or promote a
  * discovery handle to a callable one. Native constructors still require
  * out-of-band trust in the library and all its dependencies. */
-typedef int64_t (*R6PairFn)(int64_t, int64_t);
+typedef int32_t (*R6PairFn)(int64_t, int64_t, int64_t *);
 typedef struct { IOLib lib; R6PairFn call; } R6Pair;
 
 uint64_t r6_pair_open(void) {
@@ -3602,17 +3602,17 @@ uint64_t r6_pair_open(void) {
     R6Pair *pair = NULL;
     uint64_t h = 0;
 #ifdef _WIN32
-    FARPROC tag = GetProcAddress(lib,"runelle_pair_signature_v1");
-    FARPROC symbol = GetProcAddress(lib,"runelle_pair_call_v1");
+    FARPROC tag = GetProcAddress(lib,"runelle_pair_signature_v2");
+    FARPROC symbol = GetProcAddress(lib,"runelle_pair_call_v2");
 #else
-    void *tag = dlsym(lib,"runelle_pair_signature_v1");
-    void *symbol = dlsym(lib,"runelle_pair_call_v1");
+    void *tag = dlsym(lib,"runelle_pair_signature_v2");
+    void *symbol = dlsym(lib,"runelle_pair_call_v2");
 #endif
     const uint64_t *signature = NULL;
     _Static_assert(sizeof(signature)==sizeof(tag) && sizeof(symbol)==sizeof(R6PairFn),
                    "unsupported dynamic symbol representation");
     memcpy(&signature,&tag,sizeof(tag));
-    if (signature && *signature==UINT64_C(0x5236493634583201) && symbol) {
+    if (signature && *signature==UINT64_C(0x5236493634583202) && symbol) {
         pair = malloc(sizeof *pair);
         if (pair) {
             pair->lib = lib;
@@ -3628,9 +3628,12 @@ uint64_t r6_pair_open(void) {
 uint64_t r6_pair_call(uint64_t h, int64_t a, int64_t b) {
     R6Pair *pair = io_acquire(6,h);
     if (!pair) return 0;
-    int64_t value = pair->call(a,b);
+    int64_t value = 0;
+    int32_t status = pair->call(a,b,&value);
     io_release(h);
-    return io_bytes(&value,sizeof(value));
+    if (status != 0 && status != 2 && status != 3) return 0;
+    int64_t record[2] = { status, status ? 0 : value };
+    return io_bytes(record,sizeof(record));
 }
 
 int64_t r6_pair_close(uint64_t h) {
