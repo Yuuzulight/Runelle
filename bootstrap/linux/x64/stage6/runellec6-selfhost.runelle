@@ -9983,6 +9983,14 @@ fn ptx_ascii(chunk: i64) -> i64 {
   return 0
 }
 
+// Batch packed static fragments to keep the self-hosted compiler compact.
+fn ptx_chunks(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64)->i64 {
+  ptx_ascii(a) ptx_ascii(b) ptx_ascii(c)
+  ptx_ascii(d) ptx_ascii(e) return ptx_ascii(f)
+}
+fn ptx_three(a:i64,b:i64,c:i64)->i64 {
+  ptx_ascii(a) ptx_ascii(b) return ptx_ascii(c)
+}
 fn ptx_num(x: i64) -> i64 {
   chk(x >= 0)
   if x >= 10 { ptx_num(x / 10) }
@@ -10024,14 +10032,14 @@ fn ptx_float(op: i64, ty: i64, b: i64) -> i64 {
   let binary = op <= IR_FDIV
   if small {
     // cvt.u32.u64 %c, %a;\n
-    ptx_ascii(0x2e3233752e747663) ptx_ascii(0x202c632520343675) ptx_ascii(0x0a3b6125)
+    ptx_three(0x2e3233752e747663, 0x202c632520343675, 0x0a3b6125)
   }
   if binary {
     // mov.b64 %b,
     ptx_ascii(0x203436622e766f6d) ptx_ascii(0x202c6225) ptx_src(b) ptx_ascii(0x0a3b)
     if small {
       // cvt.u32.u64 %d, %b;\n
-      ptx_ascii(0x2e3233752e747663) ptx_ascii(0x202c642520343675) ptx_ascii(0x0a3b6225)
+      ptx_three(0x2e3233752e747663, 0x202c642520343675, 0x0a3b6225)
     }
   }
   // add, sub, mul, div, neg or sqrt
@@ -10047,7 +10055,7 @@ fn ptx_float(op: i64, ty: i64, b: i64) -> i64 {
     ptx_ascii(0x2c6325203233662e) ptx_ascii(0x632520)
     if binary { ptx_ascii(0x6425202c) } // , %d
     // ;\ncvt.u64.u32 %r, %c;\n
-    ptx_ascii(0x36752e7476630a3b) ptx_ascii(0x7225203233752e34) ptx_ascii(0x0a3b6325202c)
+    ptx_three(0x36752e7476630a3b, 0x7225203233752e34, 0x0a3b6325202c)
   } else {
     // .f64 %r, %a
     ptx_ascii(0x2c7225203436662e) ptx_ascii(0x612520)
@@ -10070,16 +10078,14 @@ fn ptx_alu(op: i64, ty: i64, a: i64, b: i64) -> i64 {
   if op >= IR_FADD && op <= IR_FSQRT { return ptx_float(op, ty, b) }
   if op == IR_LNOT {
     // setp.eq.s64 %p, %a, 0;\nselp.b64 %r, 1, 0, %p;\n
-    ptx_ascii(0x2e71652e70746573) ptx_ascii(0x202c702520343673) ptx_ascii(0x730a3b30202c6125)
-    ptx_ascii(0x203436622e706c65) ptx_ascii(0x30202c31202c7225) ptx_ascii(0x0a3b7025202c)
+    ptx_chunks(0x2e71652e70746573, 0x202c702520343673, 0x730a3b30202c6125, 0x203436622e706c65, 0x30202c31202c7225, 0x0a3b7025202c)
     return 0
   }
   if op == IR_NEG {
     chk(ty == TY_I64)
     // setp.eq.b64 %p, %a, 0x8000000000000000;\n@%p bra FAULT3;\nneg.s64 %r, %a;\n
-    ptx_ascii(0x2e71652e70746573) ptx_ascii(0x202c702520343662) ptx_ascii(0x30387830202c6125)
-    ptx_ascii(0x3030303030303030) ptx_ascii(0x0a3b303030303030) ptx_ascii(0x2061726220702540)
-    ptx_ascii(0x0a3b33544c554146) ptx_ascii(0x203436732e67656e) ptx_ascii(0x0a3b6125202c7225)
+    ptx_chunks(0x2e71652e70746573, 0x202c702520343662, 0x30387830202c6125, 0x3030303030303030, 0x0a3b303030303030, 0x2061726220702540)
+    ptx_three(0x0a3b33544c554146, 0x203436732e67656e, 0x0a3b6125202c7225)
     return 0
   }
   // not.b64 %r, %a;\n
@@ -10102,7 +10108,7 @@ fn ptx_alu(op: i64, ty: i64, a: i64, b: i64) -> i64 {
     // ge
     else { ptx_ascii(0x6567) }
     // .s64 %p, %a, %b;\nselp.b64 %r, 1, 0, %p;\n
-    ptx_ascii(0x2c7025203436732e) ptx_ascii(0x3b6225202c612520) ptx_ascii(0x36622e706c65730a)
+    ptx_three(0x2c7025203436732e, 0x3b6225202c612520, 0x36622e706c65730a)
     ptx_ascii(0x2c31202c72252034) ptx_ascii(0x0a3b7025202c3020) return 0
   }
   chk(ty == TY_I64)
@@ -10111,50 +10117,43 @@ fn ptx_alu(op: i64, ty: i64, a: i64, b: i64) -> i64 {
     // Subtraction requires opposite operands and a change of sign from a.
     if op == IR_ADD {
       // add.s64 %r, %a, %b;\nxor.b64 %t, %r, %b;\n
-      ptx_ascii(0x203436732e646461) ptx_ascii(0x202c6125202c7225) ptx_ascii(0x2e726f780a3b6225)
+      ptx_three(0x203436732e646461, 0x202c6125202c7225, 0x2e726f780a3b6225)
       ptx_ascii(0x202c742520343662) ptx_ascii(0x0a3b6225202c7225)
     } else {
       // sub.s64 %r, %a, %b;\nxor.b64 %t, %a, %b;\n
-      ptx_ascii(0x203436732e627573) ptx_ascii(0x202c6125202c7225) ptx_ascii(0x2e726f780a3b6225)
+      ptx_three(0x203436732e627573, 0x202c6125202c7225, 0x2e726f780a3b6225)
       ptx_ascii(0x202c742520343662) ptx_ascii(0x0a3b6225202c6125)
     }
     // xor.b64 %u, %r, %a;\nand.b64 %t, %t, %u;\nsetp.lt.s64 %p, %t, 0;\n@%p bra FAULT3;\n
-    ptx_ascii(0x203436622e726f78) ptx_ascii(0x202c7225202c7525) ptx_ascii(0x2e646e610a3b6125)
-    ptx_ascii(0x202c742520343662) ptx_ascii(0x0a3b7525202c7425) ptx_ascii(0x2e746c2e70746573)
-    ptx_ascii(0x202c702520343673) ptx_ascii(0x400a3b30202c7425) ptx_ascii(0x4620617262207025) ptx_ascii(0x0a3b33544c5541)
+    ptx_chunks(0x203436622e726f78, 0x202c7225202c7525, 0x2e646e610a3b6125, 0x202c742520343662, 0x0a3b7525202c7425, 0x2e746c2e70746573)
+    ptx_three(0x202c702520343673, 0x400a3b30202c7425, 0x4620617262207025) ptx_ascii(0x0a3b33544c5541)
   } else if op == IR_MUL {
     // mul.lo.s64 %r, %a, %b;\nmul.hi.s64 %t, %a, %b;\nshr.s64 %u, %r, 63;\nsetp.ne.s64 %p, %u, %t;\n@%p bra FAULT3;\n
-    ptx_ascii(0x732e6f6c2e6c756d) ptx_ascii(0x25202c7225203436) ptx_ascii(0x6d0a3b6225202c61)
-    ptx_ascii(0x36732e69682e6c75) ptx_ascii(0x6125202c74252034) ptx_ascii(0x68730a3b6225202c)
-    ptx_ascii(0x7525203436732e72) ptx_ascii(0x3336202c7225202c) ptx_ascii(0x6e2e707465730a3b)
-    ptx_ascii(0x7025203436732e65) ptx_ascii(0x7425202c7525202c) ptx_ascii(0x7262207025400a3b)
+    ptx_chunks(0x732e6f6c2e6c756d, 0x25202c7225203436, 0x6d0a3b6225202c61, 0x36732e69682e6c75, 0x6125202c74252034, 0x68730a3b6225202c)
+    ptx_chunks(0x7525203436732e72, 0x3336202c7225202c, 0x6e2e707465730a3b, 0x7025203436732e65, 0x7425202c7525202c, 0x7262207025400a3b)
     ptx_ascii(0x33544c5541462061) ptx_ascii(0x0a3b)
   } else if op == IR_DIV || op == IR_MOD {
     // setp.eq.s64 %p, %b, 0;\n@%p bra FAULT3;\nsetp.eq.b64 %p, %a, 0x8000000000000000;\nsetp.eq.s64 %q, %b, -1;\nand.pred %p, %p, %q;\n@%p bra FAULT3;\n
-    ptx_ascii(0x2e71652e70746573) ptx_ascii(0x202c702520343673) ptx_ascii(0x400a3b30202c6225)
-    ptx_ascii(0x4620617262207025) ptx_ascii(0x730a3b33544c5541) ptx_ascii(0x622e71652e707465)
-    ptx_ascii(0x25202c7025203436) ptx_ascii(0x3030387830202c61) ptx_ascii(0x3030303030303030)
-    ptx_ascii(0x730a3b3030303030) ptx_ascii(0x732e71652e707465) ptx_ascii(0x25202c7125203436)
-    ptx_ascii(0x610a3b312d202c62) ptx_ascii(0x20646572702e646e) ptx_ascii(0x202c7025202c7025)
-    ptx_ascii(0x207025400a3b7125) ptx_ascii(0x4c55414620617262) ptx_ascii(0x0a3b3354)
+    ptx_chunks(0x2e71652e70746573, 0x202c702520343673, 0x400a3b30202c6225, 0x4620617262207025, 0x730a3b33544c5541, 0x622e71652e707465)
+    ptx_chunks(0x25202c7025203436, 0x3030387830202c61, 0x3030303030303030, 0x730a3b3030303030, 0x732e71652e707465, 0x25202c7125203436)
+    ptx_chunks(0x610a3b312d202c62, 0x20646572702e646e, 0x202c7025202c7025, 0x207025400a3b7125, 0x4c55414620617262, 0x0a3b3354)
     // div.s64 %r, %a, %b;\n
-    if op == IR_DIV { ptx_ascii(0x203436732e766964) ptx_ascii(0x202c6125202c7225) ptx_ascii(0x0a3b6225) }
+    if op == IR_DIV { ptx_three(0x203436732e766964, 0x202c6125202c7225, 0x0a3b6225) }
     // rem.s64 %r, %a, %b;\n
-    else { ptx_ascii(0x203436732e6d6572) ptx_ascii(0x202c6125202c7225) ptx_ascii(0x0a3b6225) }
+    else { ptx_three(0x203436732e6d6572, 0x202c6125202c7225, 0x0a3b6225) }
   // and.b64 %r, %a, %b;\n
-  } else if op == IR_AND { ptx_ascii(0x203436622e646e61) ptx_ascii(0x202c6125202c7225) ptx_ascii(0x0a3b6225) }
+  } else if op == IR_AND { ptx_three(0x203436622e646e61, 0x202c6125202c7225, 0x0a3b6225) }
   // or.b64 %r, %a, %b;\n
-  else if op == IR_OR { ptx_ascii(0x25203436622e726f) ptx_ascii(0x25202c6125202c72) ptx_ascii(0x0a3b62) }
+  else if op == IR_OR { ptx_three(0x25203436622e726f, 0x25202c6125202c72, 0x0a3b62) }
   // xor.b64 %r, %a, %b;\n
-  else if op == IR_XOR { ptx_ascii(0x203436622e726f78) ptx_ascii(0x202c6125202c7225) ptx_ascii(0x0a3b6225) }
+  else if op == IR_XOR { ptx_three(0x203436622e726f78, 0x202c6125202c7225, 0x0a3b6225) }
   else if op == IR_SHL || op == IR_SHR {
     // cvt.u32.u64 %shift, %b;\nand.b32 %shift, %shift, 63;\n
-    ptx_ascii(0x2e3233752e747663) ptx_ascii(0x6968732520343675) ptx_ascii(0x0a3b6225202c7466)
-    ptx_ascii(0x203233622e646e61) ptx_ascii(0x202c746669687325) ptx_ascii(0x202c746669687325) ptx_ascii(0x0a3b3336)
+    ptx_chunks(0x2e3233752e747663, 0x6968732520343675, 0x0a3b6225202c7466, 0x203233622e646e61, 0x202c746669687325, 0x202c746669687325) ptx_ascii(0x0a3b3336)
     // shl.b64 %r, %a, %shift;\n
-    if op == IR_SHL { ptx_ascii(0x203436622e6c6873) ptx_ascii(0x202c6125202c7225) ptx_ascii(0x0a3b746669687325) }
+    if op == IR_SHL { ptx_three(0x203436622e6c6873, 0x202c6125202c7225, 0x0a3b746669687325) }
     // shr.s64 %r, %a, %shift;\n
-    else { ptx_ascii(0x203436732e726873) ptx_ascii(0x202c6125202c7225) ptx_ascii(0x0a3b746669687325) }
+    else { ptx_three(0x203436732e726873, 0x202c6125202c7225, 0x0a3b746669687325) }
   } else { die() }
   return 0
 }
@@ -10162,7 +10161,7 @@ fn ptx_alu(op: i64, ty: i64, a: i64, b: i64) -> i64 {
 fn ptx_fn(fid: i64) -> i64 {
   let fb = FN_BASE + fid * 16
   let scalar = get(fb + 5)
-  let fp = scalar == TY_F32 || scalar == TY_F64
+  let fp = ty_is_scalar_float(scalar)
   chk(get(G_OUT_LEN) == 0 && get(fb + 3) == 1 && (scalar == TY_I64 || fp))
   let argc = get(F_PARAM_CNT)
   chk(get(G_STRUCT_CNT) == 0 && get(G_ENUM_CNT) == 0)
@@ -10177,46 +10176,34 @@ fn ptx_fn(fid: i64) -> i64 {
     i = i + 1
   }
   // .version 8.7\n.target sm_120\n.address_size 64\n.visible .entry runelle_map(.param .u64 inputs, .param .u64 outputs, .param .u32 rows)\n{\n
-  ptx_ascii(0x6e6f69737265762e) ptx_ascii(0x61742e0a372e3820) ptx_ascii(0x5f6d732074656772)
-  ptx_ascii(0x6464612e0a303231) ptx_ascii(0x7a69735f73736572) ptx_ascii(0x69762e0a34362065)
-  ptx_ascii(0x652e20656c626973) ptx_ascii(0x6e7572207972746e) ptx_ascii(0x70616d5f656c6c65)
-  ptx_ascii(0x206d617261702e28) ptx_ascii(0x706e69203436752e) ptx_ascii(0x61702e202c737475)
-  ptx_ascii(0x3436752e206d6172) ptx_ascii(0x7374757074756f20) ptx_ascii(0x6d617261702e202c)
+  ptx_chunks(0x6e6f69737265762e, 0x61742e0a372e3820, 0x5f6d732074656772, 0x6464612e0a303231, 0x7a69735f73736572, 0x69762e0a34362065)
+  ptx_chunks(0x652e20656c626973, 0x6e7572207972746e, 0x70616d5f656c6c65, 0x206d617261702e28, 0x706e69203436752e, 0x61702e202c737475)
+  ptx_three(0x3436752e206d6172, 0x7374757074756f20, 0x6d617261702e202c)
   ptx_ascii(0x6f72203233752e20) ptx_ascii(0x0a7b0a297377)
   // .reg .b64 %v< ... >;\n
   ptx_ascii(0x36622e206765722e) ptx_ascii(0x3c76252034) ptx_num(vc) ptx_ascii(0x0a3b3e)
   // .reg .b64 %a,%b,%r,%t,%u,%src,%dst,%row,%status;\n.reg .u32 %block,%width,%lane,%count,%shift;\n.reg .pred %p,%q;\n
-  ptx_ascii(0x36622e206765722e) ptx_ascii(0x2c62252c61252034) ptx_ascii(0x75252c74252c7225)
-  ptx_ascii(0x64252c637273252c) ptx_ascii(0x2c776f72252c7473) ptx_ascii(0x3b73757461747325)
-  ptx_ascii(0x752e206765722e0a) ptx_ascii(0x636f6c6225203233) ptx_ascii(0x6874646977252c6b)
-  ptx_ascii(0x252c656e616c252c) ptx_ascii(0x73252c746e756f63) ptx_ascii(0x722e0a3b74666968)
+  ptx_chunks(0x36622e206765722e, 0x2c62252c61252034, 0x75252c74252c7225, 0x64252c637273252c, 0x2c776f72252c7473, 0x3b73757461747325)
+  ptx_chunks(0x752e206765722e0a, 0x636f6c6225203233, 0x6874646977252c6b, 0x252c656e616c252c, 0x73252c746e756f63, 0x722e0a3b74666968)
   ptx_ascii(0x646572702e206765) ptx_ascii(0x0a3b71252c702520)
   if scalar == TY_F32 {
     // .reg .b32 %c,%d;\n
-    ptx_ascii(0x33622e206765722e) ptx_ascii(0x3b64252c63252032) ptx_ascii(0x0a)
+    ptx_three(0x33622e206765722e, 0x3b64252c63252032, 0x0a)
   }
   // mov.u32 %block, %ctaid.x;\nmov.u32 %width, %ntid.x;\nmov.u32 %lane, %tid.x;\nld.param.u32 %count, [rows];\n
-  ptx_ascii(0x203233752e766f6d) ptx_ascii(0x202c6b636f6c6225) ptx_ascii(0x782e646961746325)
-  ptx_ascii(0x33752e766f6d0a3b) ptx_ascii(0x6874646977252032) ptx_ascii(0x2e6469746e25202c)
-  ptx_ascii(0x752e766f6d0a3b78) ptx_ascii(0x656e616c25203233) ptx_ascii(0x782e64697425202c)
-  ptx_ascii(0x7261702e646c0a3b) ptx_ascii(0x25203233752e6d61) ptx_ascii(0x5b202c746e756f63) ptx_ascii(0x0a3b5d73776f72)
+  ptx_chunks(0x203233752e766f6d, 0x202c6b636f6c6225, 0x782e646961746325, 0x33752e766f6d0a3b, 0x6874646977252032, 0x2e6469746e25202c)
+  ptx_chunks(0x752e766f6d0a3b78, 0x656e616c25203233, 0x782e64697425202c, 0x7261702e646c0a3b, 0x25203233752e6d61, 0x5b202c746e756f63) ptx_ascii(0x0a3b5d73776f72)
   // mul.wide.u32 %row, %block, %width;\ncvt.u64.u32 %t, %lane;\nadd.u64 %row, %row, %t;\ncvt.u64.u32 %t, %count;\nsetp.ge.u64 %p, %row, %t;\n@%p bra DONE;\n
-  ptx_ascii(0x656469772e6c756d) ptx_ascii(0x6f7225203233752e) ptx_ascii(0x636f6c6225202c77)
-  ptx_ascii(0x7464697725202c6b) ptx_ascii(0x752e7476630a3b68) ptx_ascii(0x25203233752e3436)
-  ptx_ascii(0x656e616c25202c74) ptx_ascii(0x36752e6464610a3b) ptx_ascii(0x202c776f72252034)
-  ptx_ascii(0x7425202c776f7225) ptx_ascii(0x36752e7476630a3b) ptx_ascii(0x7425203233752e34)
-  ptx_ascii(0x746e756f6325202c) ptx_ascii(0x672e707465730a3b) ptx_ascii(0x7025203436752e65)
-  ptx_ascii(0x202c776f7225202c) ptx_ascii(0x207025400a3b7425) ptx_ascii(0x454e4f4420617262) ptx_ascii(0x0a3b)
+  ptx_chunks(0x656469772e6c756d, 0x6f7225203233752e, 0x636f6c6225202c77, 0x7464697725202c6b, 0x752e7476630a3b68, 0x25203233752e3436)
+  ptx_chunks(0x656e616c25202c74, 0x36752e6464610a3b, 0x202c776f72252034, 0x7425202c776f7225, 0x36752e7476630a3b, 0x7425203233752e34)
+  ptx_chunks(0x746e756f6325202c, 0x672e707465730a3b, 0x7025203436752e65, 0x202c776f7225202c, 0x207025400a3b7425, 0x454e4f4420617262) ptx_ascii(0x0a3b)
   // ld.param.u64 %src, [inputs];\nld.param.u64 %dst, [outputs];\nmul.lo.u64 %t, %row,
-  ptx_ascii(0x6d617261702e646c) ptx_ascii(0x727325203436752e) ptx_ascii(0x75706e695b202c63)
-  ptx_ascii(0x2e646c0a3b5d7374) ptx_ascii(0x36752e6d61726170) ptx_ascii(0x202c747364252034)
-  ptx_ascii(0x7374757074756f5b) ptx_ascii(0x6c2e6c756d0a3b5d) ptx_ascii(0x7425203436752e6f) ptx_ascii(0x202c776f7225202c)
+  ptx_chunks(0x6d617261702e646c, 0x727325203436752e, 0x75706e695b202c63, 0x2e646c0a3b5d7374, 0x36752e6d61726170, 0x202c747364252034)
+  ptx_three(0x7374757074756f5b, 0x6c2e6c756d0a3b5d, 0x7425203436752e6f) ptx_ascii(0x202c776f7225202c)
   ptx_num(8 * argc)
   // ;\nadd.u64 %src, %src, %t;\nshl.b64 %t, %row, 4;\nadd.u64 %dst, %dst, %t;\nmov.u64 %status, 0;\n
-  ptx_ascii(0x36752e6464610a3b) ptx_ascii(0x202c637273252034) ptx_ascii(0x7425202c63727325)
-  ptx_ascii(0x36622e6c68730a3b) ptx_ascii(0x7225202c74252034) ptx_ascii(0x610a3b34202c776f)
-  ptx_ascii(0x25203436752e6464) ptx_ascii(0x736425202c747364) ptx_ascii(0x6d0a3b7425202c74)
-  ptx_ascii(0x25203436752e766f) ptx_ascii(0x202c737574617473) ptx_ascii(0x0a3b30)
+  ptx_chunks(0x36752e6464610a3b, 0x202c637273252034, 0x7425202c63727325, 0x36622e6c68730a3b, 0x7225202c74252034, 0x610a3b34202c776f)
+  ptx_chunks(0x25203436752e6464, 0x736425202c747364, 0x6d0a3b7425202c74, 0x25203436752e766f, 0x202c737574617473, 0x0a3b30)
   i = 0
   while i < argc {
     chk(get(PAR_TY_BASE + i) == scalar)
@@ -10275,21 +10262,16 @@ fn ptx_fn(fid: i64) -> i64 {
     }
   }
   // mov.u64 %r, 0;\nbra STORE;\nFAULT2:\nmov.u64 %status, 2;\nmov.u64 %r, 0;\nbra STORE;\nFAULT3:\nmov.u64 %status, 3;\nmov.u64 %r, 0;\n
-  ptx_ascii(0x203436752e766f6d) ptx_ascii(0x620a3b30202c7225) ptx_ascii(0x45524f5453206172)
-  ptx_ascii(0x32544c5541460a3b) ptx_ascii(0x36752e766f6d0a3a) ptx_ascii(0x7574617473252034)
-  ptx_ascii(0x6f6d0a3b32202c73) ptx_ascii(0x7225203436752e76) ptx_ascii(0x6172620a3b30202c)
-  ptx_ascii(0x0a3b45524f545320) ptx_ascii(0x0a3a33544c554146) ptx_ascii(0x203436752e766f6d)
-  ptx_ascii(0x2c73757461747325) ptx_ascii(0x2e766f6d0a3b3320) ptx_ascii(0x202c722520343675) ptx_ascii(0x0a3b30)
+  ptx_chunks(0x203436752e766f6d, 0x620a3b30202c7225, 0x45524f5453206172, 0x32544c5541460a3b, 0x36752e766f6d0a3a, 0x7574617473252034)
+  ptx_chunks(0x6f6d0a3b32202c73, 0x7225203436752e76, 0x6172620a3b30202c, 0x0a3b45524f545320, 0x0a3a33544c554146, 0x203436752e766f6d)
+  ptx_three(0x2c73757461747325, 0x2e766f6d0a3b3320, 0x202c722520343675) ptx_ascii(0x0a3b30)
   // STORE:\nst.global.b64 [%dst], %r;\nst.global.b64 [%dst+8], %status;\nDONE:\nret;\n}\n
   ptx_ascii(0x0a3a45524f5453)
   if scalar == TY_F32 {
     // and.b64 %r, %r, 0xffffffff;\n
-    ptx_ascii(0x203436622e646e61) ptx_ascii(0x202c7225202c7225) ptx_ascii(0x6666666666667830) ptx_ascii(0x0a3b6666)
+    ptx_three(0x203436622e646e61, 0x202c7225202c7225, 0x6666666666667830) ptx_ascii(0x0a3b6666)
   }
-  out_b(115) ptx_ascii(0x6c61626f6c672e74) ptx_ascii(0x64255b203436622e)
-  ptx_ascii(0x3b7225202c5d7473) ptx_ascii(0x626f6c672e74730a) ptx_ascii(0x5b203436622e6c61)
-  ptx_ascii(0x2c5d382b74736425) ptx_ascii(0x7375746174732520) ptx_ascii(0x0a3a454e4f440a3b)
-  ptx_ascii(0x0a7d0a3b746572) return 0
+  out_b(115) ptx_chunks(0x6c61626f6c672e74, 0x64255b203436622e, 0x3b7225202c5d7473, 0x626f6c672e74730a, 0x5b203436622e6c61, 0x2c5d382b74736425) ptx_three(0x7375746174732520, 0x0a3a454e4f440a3b, 0x0a7d0a3b746572) return 0
 }
 
 fn ptx_finish() -> i64 {
@@ -10297,7 +10279,7 @@ fn ptx_finish() -> i64 {
   return 0
 }
 
-// Vulkan 1.0, Shader + Int64. One exported i64 function.
+// Vulkan 1.0, Shader + Int64. One homogeneous i64, f32 or f64 export.
 // Set 0 SSBOs: binding 0 = rows of arguments, 1 = pairs (value, status).
 // Only the X dimension is active. Ignore incomplete/out-of-range rows.
 // Id 1=void, 2=bool, 3=u32, 4=i64, 5=vec3u, 6=input pointer,
@@ -10334,28 +10316,36 @@ fn spirv_select(cond: i64, a: i64, b: i64) -> i64 {
   spirv_h(6, 169) out_32(4) out_32(id) out_32(cond) out_32(a) out_32(b)
   return id
 }
-fn spirv_load(ptr: i64) -> i64 {
+fn spirv_un(op: i64, ty: i64, ptr: i64) -> i64 {
   let id = spirv_id()
-  spirv_3(61, 4, id, ptr)
+  spirv_3(op, ty, id, ptr)
   return id
+}
+fn spirv_input(t: i64, id: i64) -> i64 {
+  if t == TY_I64 { return id }
+  if t == TY_F32 { return spirv_un(124, 29, spirv_un(113, 3, id)) }
+  return spirv_un(124, 29, id)
 }
 fn spirv_jump(label: i64) -> i64 { spirv_h(2, 249) return out_32(label) }
 fn spirv_label(label: i64) -> i64 { spirv_h(2, 248) return out_32(label) }
 fn spirv_value(v: i64) -> i64 {
-  chk(v >= 0 && v < get(F_VR_CNT) && get(VR_TY_BASE + v) == TY_I64)
+  chk(v >= 0 && v < get(F_VR_CNT) && get(VR_TY_BASE + v) == get(F_RET_TY))
   let id = get(VR_REG_BASE + v)
-  if id < -1 { return spirv_load(-id) }
+  if id < -1 { return spirv_un(61, 4, -id) }
   chk(id > 0)
   return id
 }
 fn spirv_fn(fid: i64) -> i64 {
   let n = get(F_PARAM_CNT)
   chk(n >= 1 && n <= 16 && get(G_OUT_LEN) == 0)
-  chk(get(FN_BASE + 16 * fid + 3) != 0 && get(F_RET_TY) == TY_I64)
+  let t = get(F_RET_TY)
+  let fp = ty_is_scalar_float(t)
+  chk(get(FN_BASE + 16 * fid + 3) != 0 && (t == TY_I64 || fp))
   chk(get(G_STRUCT_CNT) == 0 && get(G_GFN_CNT) == 0)
   put(F_FRAME_SZ, 50)
   out_32(0x07230203) out_32(0x10000) out_32(0) out_32(0) out_32(0)
   spirv_h(2, 17) out_32(1) spirv_h(2, 17) out_32(11)
+  if t == TY_F64 { spirv_h(2, 17) out_32(10) }
   spirv_2(14, 0, 1)
   spirv_h(6, 15) out_32(5) out_32(16) out_32(0x6e69616d) out_32(0) out_32(13)
   spirv_h(6, 16) out_32(16) out_32(17) out_32(1) out_32(1) out_32(1)
@@ -10364,8 +10354,24 @@ fn spirv_fn(fid: i64) -> i64 {
   spirv_h(5, 72) out_32(8) out_32(0) out_32(35) out_32(0)
   spirv_3(71, 14, 34, 0) spirv_3(71, 14, 33, 0) spirv_2(71, 14, 24)
   spirv_3(71, 15, 34, 0) spirv_3(71, 15, 33, 1)
+  if fp {
+    // Reserve an id per IR instruction before emitting NoContraction.
+    let mut j = 0
+    while j < get(F_IR_CNT) {
+      let op = ir_op(j)
+      if op != IR_NOP {
+        chk(ir_ty(j) == t)
+        if op >= IR_FADD && op <= IR_FMUL { spirv_2(71, 50 + j, 42) }
+        else { chk(op == IR_MOV || op == IR_RET || op == IR_CONST_F) }
+      }
+      j = j + 1
+    }
+    put(F_FRAME_SZ, 50 + j)
+    spirv_2(22, 29, if t == TY_F32 { 32 } else { 64 })
+  }
   spirv_h(2, 19) out_32(1) spirv_h(2, 20) out_32(2)
   spirv_3(21, 3, 32, 0) spirv_3(21, 4, 64, 1)
+  if t == TY_F32 { spirv_3(23, 30, 3, 2) }
   spirv_3(23, 5, 3, 3) spirv_3(32, 6, 1, 5)
   spirv_2(29, 7, 4) spirv_2(30, 8, 7)
   spirv_3(32, 9, 2, 8) spirv_3(32, 10, 2, 4)
@@ -10374,7 +10380,7 @@ fn spirv_fn(fid: i64) -> i64 {
   spirv_const(28, 2, 0)
   spirv_const(17, 0, 0) spirv_const(18, 1, 0) spirv_const(19, 3, 0)
   spirv_const(20, 0, 0x80000000) spirv_const(21, -1, -1)
-  spirv_h(3, 42) out_32(2) out_32(22)
+  spirv_2(42, 2, 22)
   spirv_3(43, 3, 23, 63)
   let mut i = 0
   while i <= 16 { spirv_3(43, 3, 32 + i, i) i = i + 1 }
@@ -10385,7 +10391,7 @@ fn spirv_fn(fid: i64) -> i64 {
       flow = 1
     }
     if ir_op(i) == IR_LABEL { put(LBL_IDX_BASE + ir_a(i), i) }
-    if ir_op(i) == IR_CONST_I {
+    if ir_op(i) == IR_CONST_I || ir_op(i) == IR_CONST_F {
       let c = ir_a(i)
       let id = spirv_id()
       spirv_const(id, c_lo(c), c_hi(c))
@@ -10401,7 +10407,7 @@ fn spirv_fn(fid: i64) -> i64 {
     spirv_const(exhausted, 4, 0)
   }
   spirv_h(5, 54) out_32(1) out_32(16) out_32(0) out_32(11)
-  spirv_h(2, 248) out_32(24)
+  spirv_label(24)
   if flow != 0 {
     // Function-private status, remaining iteration budget and mutable slots.
     spirv_3(59, 29, 30, 7)
@@ -10427,14 +10433,13 @@ fn spirv_fn(fid: i64) -> i64 {
   let fits = spirv_bin(167, 2, spirv_bin(176, 2, x, rows), spirv_bin(176, 2, x, cap))
   let active = spirv_bin(167, 2, fits, spirv_bin(170, 2, spirv_bin(197, 3, y, z), 32))
   spirv_2(247, 27, 0) spirv_3(250, active, 26, 27)
-  spirv_h(2, 248) out_32(26)
+  spirv_label(26)
   let base = spirv_bin(132, 3, x, 32 + n)
   i = 0
   while i < n {
-    chk(get(PAR_TY_BASE + i) == TY_I64)
+    chk(get(PAR_TY_BASE + i) == t)
     let p = spirv_ptr(14, spirv_bin(128, 3, base, 32 + i))
-    let id = spirv_id()
-    spirv_3(61, 4, id, p)
+    let id = spirv_input(t, spirv_un(61, 4, p))
     put(VR_REG_BASE + get(PAR_VR_BASE + i), id)
     i = i + 1
   }
@@ -10472,12 +10477,11 @@ fn spirv_fn(fid: i64) -> i64 {
             let cont = spirv_id()
             put(top + 3, cont)
             put(top + 4, back)
-            let fuel = spirv_load(31)
+            let fuel = spirv_un(61, 4, 31)
             let empty = spirv_bin(170, 2, fuel, 17)
             let limit = spirv_bin(167, 2, cond, empty)
             let stop = spirv_bin(166, 2, fault, limit)
-            let ready = spirv_id()
-            spirv_3(168, 2, ready, stop)
+            let ready = spirv_un(168, 2, stop)
             let go = spirv_bin(167, 2, cond, ready)
             spirv_2(62, 30, spirv_select(fault, status, spirv_select(limit, exhausted, 17)))
             spirv_3(246, merge, cont, 0)
@@ -10536,7 +10540,7 @@ fn spirv_fn(fid: i64) -> i64 {
             }
           }
         }
-        let prev_status = spirv_load(30)
+        let prev_status = spirv_un(61, 4, 30)
         fault = spirv_bin(171, 2, prev_status, 17)
         status = spirv_select(fault, prev_status, 19)
         i = i + 1
@@ -10552,16 +10556,15 @@ fn spirv_fn(fid: i64) -> i64 {
         let cond = get(VR_REG_BASE + v)
         chk(cond > 0 && get(VR_TY_BASE + v) == TY_BOOL)
         status = spirv_select(spirv_bin(166, 2, fault, cond), status, 28)
-        let failed = spirv_id()
-        spirv_3(168, 2, failed, cond)
+        let failed = spirv_un(168, 2, cond)
         fault = spirv_bin(166, 2, fault, failed)
         i = i + 3
         continue
       }
-      chk(ir_ty(i) == TY_I64)
+      chk(ir_ty(i) == t)
       let dst = ir_dst(i)
-      if op == IR_CONST_I {
-        put(VR_REG_BASE + dst, get(IR_TMP_BASE + i))
+      if op <= IR_CONST_F {
+        put(VR_REG_BASE + dst, spirv_input(t, get(IR_TMP_BASE + i)))
       } else if op == IR_RET {
         result = spirv_value(ir_a(i))
       } else {
@@ -10575,7 +10578,10 @@ fn spirv_fn(fid: i64) -> i64 {
           r = spirv_bin(198, 4, a, 21)
         } else if op != IR_MOV {
           let b = spirv_value(ir_b(i))
-          if op >= IR_CMP_EQ && op <= IR_CMP_GE {
+          if fp {
+            r = 50 + i
+            spirv_h(5, 129 + 2 * (op - IR_FADD)) out_32(29) out_32(r) out_32(a) out_32(b)
+          } else if op >= IR_CMP_EQ && op <= IR_CMP_GE {
             let cmp = if op == IR_CMP_EQ { 170 } else if op == IR_CMP_NE { 171 }
               else if op == IR_CMP_LT { 177 } else if op == IR_CMP_LE { 179 }
               else if op == IR_CMP_GT { 173 } else { 175 }
@@ -10613,11 +10619,13 @@ fn spirv_fn(fid: i64) -> i64 {
     i = i + 1
   }
   chk(result != 0 && top == bottom && header == 0)
+  if t == TY_F32 { result = spirv_bin(80, 30, spirv_un(124, 3, result), 32) }
+  if fp { result = spirv_un(124, 4, result) }
   let off = spirv_bin(132, 3, x, 34)
   spirv_2(62, spirv_ptr(15, off), spirv_select(fault, 17, result))
   spirv_2(62, spirv_ptr(15, spirv_bin(128, 3, off, 33)), spirv_select(fault, status, 17))
-  spirv_h(2, 249) out_32(27)
-  spirv_h(2, 248) out_32(27)
+  spirv_jump(27)
+  spirv_label(27)
   spirv_h(1, 253) spirv_h(1, 56)
   let bound = get(F_FRAME_SZ)
   let mut k = 0

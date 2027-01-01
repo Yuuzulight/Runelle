@@ -17,8 +17,8 @@ gcc -std=c11 -Wall -Wextra -Werror -I. "$kit/verify.c" -lvulkan -o verify
 The build reads the same score.runelle fixture as the PTX kit. The
 helper checks the generated binary SHA-256 and Vulkan 1.0 validation
 before writing score.h. No shader file is loaded at runtime. To use
-a Windows RTX 5080 host, copy only verify.c and the verified score.h
-into a clean directory on that host. From an x64 Native Tools prompt
+a Windows RTX 5080 host, copy verify.c and the verified score.h
+into a clean directory and place gpu-layout.h one level above it. From an x64 Native Tools prompt
 with the Vulkan SDK installed, run
 
 ```bat
@@ -54,3 +54,20 @@ divisor, zero iterations, both arithmetic branches, signed overflow and
 geis before division. This profile supports structured statements with
 comparison conditions and one final return. It rejects early returns,
 break, continue and short-circuit control flow.
+
+## Floating-point fixtures
+
+Repeat the preparation, compilation and verification above once each with
+`--f32` and `--f64` in place of `--loop`. Each preparation checks a
+pinned affine shader and compares the Wasm result with an independent
+operation-by-operation JavaScript reference. The launcher needs shaderInt64
+for both profiles and shaderFloat64 for the latter. Expect 69 exact rows
+and one sentinel per mode with zero ULP tolerance. This finite normal
+fixture includes cancellation that distinguishes fused multiply-add.
+Vulkan 1.0 rounding and denormal behavior may differ across devices.
+Report any mismatch and keep device and software runs separate.
+
+The host requires separate dedicated allocations. It checks the descriptor
+ranges and memory allocation identities before copying input or dispatching.
+Run the negative layout controls from tools/stage6 with
+`cc -std=c11 gpu-layout.test.c -o layout && ./layout`.

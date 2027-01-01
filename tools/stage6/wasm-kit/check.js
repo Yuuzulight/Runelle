@@ -6,7 +6,7 @@ const {spawnSync} = require('node:child_process');
 function check(rc) {
   const compile = (input, status = 0) => {
     const result = spawnSync(rc, ['--target', 'wasm32'], {input, timeout: 5000});
-    assert.equal(result.status, status, String(result.stderr));
+    assert.equal(result.status, status, input + '\n' + String(result.error || result.stderr));
     if (status) assert.equal(result.stdout.length, 0);
     return result.stdout;
   };
@@ -35,6 +35,10 @@ function check(rc) {
   assert(WebAssembly.validate(bytes));
   const mod = new WebAssembly.Module(bytes);
   assert.deepEqual(WebAssembly.Module.imports(mod), []);
+  const names = ['byte', 'poke', 'integer', 'store', 'real', 'save', 'discard', 'sum'];
+  assert.deepEqual(WebAssembly.Module.exports(mod), [
+    {name:'memory', kind:'memory'}, ...names.map(name => ({name, kind:'function'}))
+  ]);
   const api = new WebAssembly.Instance(mod).exports;
   const data = new DataView(api.memory.buffer);
   assert.equal(data.byteLength, 65536);
@@ -70,7 +74,41 @@ function check(rc) {
   assert.deepEqual(Buffer.from(data.buffer), before);
   assert.equal(new WebAssembly.Instance(mod).exports.byte(65535n,0n,1n), 0n);
   compile(source + '\nexport fn memory()->i64{return 0}', 2);
+  // Use an otherwise valid buffer function so unrelated syntax failures
+  // cannot account for the refusal. Check both sides of the declaration.
+  const read = 'export fn read(p:u64)->i64{return ptr_get8(p,0u64,1u64)}';
+  const baseline = compile(read);
+  assert(WebAssembly.validate(baseline));
+  for (const decl of [
+    'import host', 'access host', 'extern fn outside(x:i64)->i64',
+    'service Clock {fn now()->i64}', 'grant foundation Clock {art now()->i64}'
+  ]) {
+    compile(decl + '\n' + read, 2);
+    compile(read + '\n' + decl, 2);
+  }
+  // Token-based controls must neither depend on a name blacklist nor
+  // accidentally grant a host import to a locally defined helper.
+  assert.deepEqual(compile('// import host\n' + read), baseline);
+  const local = new WebAssembly.Module(compile(
+    'fn outside()->i64{return 42} export fn read()->i64{return outside()}'));
+  assert.deepEqual(WebAssembly.Module.imports(local), []);
+  assert.equal(new WebAssembly.Instance(local).exports.read(), 42n);
+  for (const unsupported of [
+    'export fn memory()->i64{return 0}',
+    'export fn fromHandle(h:Handle)->i64{return ptr_get8(u64(h),0u64,1u64)}',
+    'export fn asHandle(x:u64)->Handle{return Handle(x)}',
+    'fn hidden(x:u64)->i64{return ptr_get8(u64(r6_alloc(x)),0u64,1u64)}',
+    'fn hidden(x:i64)->i64{return r6_write_byte(x)}',
+    'fn hidden(x:u64)->i64{return r6_svc_get(x)}',
+    'fn hidden()->i64{let s="host" return 0}',
+    'fn hidden(p:u64)->i64{return ptr_get8(p,0u64)}',
+    'fn hidden(p:u64)->i64{return ptr_get8(p,0u64,1u64,1)}',
+    'fn hidden(p:u64)->i64{return ptr_set64(p,0u64,1u64)}',
+    'fn hidden(p:u64)->i64{return ptr_setf64(p,0u64,1u64,',
+    'extern', 'import'
+  ]) compile(read + '\n' + unsupported, 2);
   const scalar = new WebAssembly.Module(compile('fn main()->i64{return 7}'));
+  assert.deepEqual(WebAssembly.Module.imports(scalar), []);
   assert.deepEqual(WebAssembly.Module.exports(scalar), [{name:'main',kind:'function'}]);
 }
 module.exports = check;

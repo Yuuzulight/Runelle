@@ -178,6 +178,38 @@ int main(void){
       }
     });
 
+    await t.test('GPU row ownership, float capabilities and contraction controls', () => {
+      const dir = path.join(REPO_ROOT,'tools/stage6');
+      const exe = path.join(tmp,'layout');
+      execFileSync('gcc',['-std=c11','-Wall','-Wextra','-Werror',path.join(dir,'gpu-layout.test.c'),'-o',exe]);
+      execFileSync(exe);
+      for (const [ty,hash] of [
+        ['f32','e4a4a203590680a669d051ebd1fa783149ec0b741dc5f11739b29803ba0fa1ba'],
+        ['f64','ca60bb5f53eb25fecb15eae73db01b85682058428659c8c6af378afde32607c8']
+      ]) {
+        const b = mustRunRc6(rc6,['--target','spirv',path.join(dir,'spirv-kit',ty+'.runelle')]).stdout;
+        assert.equal(require('node:crypto').createHash('sha256').update(b).digest('hex'),hash);
+        const w = Array.from({length:b.length/4},(_,i)=>b.readUInt32LE(i*4));
+        const caps=[], ops=[], decorated=[];
+        for (let i=5;i<w.length;i+=w[i]>>>16) {
+          assert(w[i]>>>16);
+          const op=w[i]&65535;
+          if (op===17) caps.push(w[i+1]);
+          if (op===71 && w[i+2]===42) decorated.push(w[i+1]);
+          if ([129,131,133].includes(op)) ops.push(w[i+2]);
+        }
+        assert.deepEqual(caps,ty==='f32'?[1,11]:[1,11,10]);
+        assert.equal(ops.length,3);
+        assert.deepEqual(ops,decorated);
+        for (const expr of ['x/y','-x']) {
+          const input='export fn f(x:'+ty+',y:'+ty+')->'+ty+'{return '+expr+'}';
+          const r=spawnSync(rc6,['--target','spirv'],{input,env:CLEAN_ENV,timeout:5000});
+          assert.equal(r.status,2);
+          assert.equal(r.stdout.length,0);
+        }
+      }
+    });
+
     await t.test('Direct wasm32 integer boundary matrix against BigInt', () => {
       const operations = ['+','-','*','/','%','&','|','^','>>','<<','<=','>=','<','>','==','!='];
       for (const type of ['i32','i64','u64']) {

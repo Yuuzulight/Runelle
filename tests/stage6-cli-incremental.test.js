@@ -300,6 +300,18 @@ fn main() -> i64 { return f(State::A) }
           assert.equal(result.status,0,String(result.stderr));
         }
         const direct = execFileSync(rc6,[fixture,'--target',target],options);
+        fs.writeFileSync(path.join(tmp,'bad.compute.runelle'),
+          'extern fn outside(x:i64)->i64 export fn f(x:i64)->i64{return outside(x)}');
+        for (const command of ['check','build']) {
+          const r=spawnSync(sibCli,[command,'bad.compute.runelle','--target',target],options);
+          assert.equal(r.status,2,String(r.stderr));
+          assert.match(String(r.stderr),new RegExp(target+' requires'));
+        }
+        for (const opt of ['--runtime','--link-obj','--emit-rmi','--import-rmi']) {
+          const r=spawnSync(sibCli,['build','compute.runelle','--target',target,opt,'unused'],options);
+          assert.equal(r.status,1,String(r.stderr));
+          assert.match(String(r.stderr),/direct compute targets/);
+        }
         assert.deepEqual(fs.readFileSync(path.join(tmp,'compute.'+extension)),direct);
       }
       const sibRun = spawnSync(sibCli, ['run', appSrc, '--import-rmi', depRmi, '--', 'sib'], {

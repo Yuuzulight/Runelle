@@ -42,7 +42,7 @@ operations. Unused declarations or folded expressions may disappear.
 | --- | --- | --- |
 | wasm32 | Scalar i32, i64, u64, Bool, f32, f64, direct calls, recursion, branches, loops, mutable locals, checked integer operations, geis and bounded ptr_* memory | Import-free module. No heap, host I/O, SIMD, indirect calls, multi-value aggregate ABI, float-to-integer or u64-to-float conversion |
 | ptx | One exported homogeneous function with 1–16 arguments. i64 arithmetic, comparisons, bits, shifts, geis, branches and loops. Straight-line f32 or f64 arithmetic | PTX 8.7 sm_120, up to 4096 virtual registers. No helper calls or general runtime |
-| spirv | One exported i64 function with 1–16 i64 inputs. Signed arithmetic, bitwise AND/OR/XOR/complement, negation, comparison-based geis, structured if/else and while | Vulkan 1.0 SPIR-V, shaderInt64 required. One final return. No break, continue, early returns, short-circuit conditions, shifts, floats or calls |
+| spirv | One homogeneous export with 1–16 inputs. Straight-line f32 or f64 add/subtract/multiply. For i64, signed arithmetic, bitwise AND/OR/XOR/complement, negation, comparison-based geis, structured if/else and while | Vulkan 1.0 SPIR-V, shaderInt64 required. One final return. No break, continue, early returns, short-circuit conditions, shifts, floating division, float control flow or calls |
 
 Wasm exports main when defined and explicitly exported functions. It has
 no automatic start. Pass BigInt for 64-bit integers and 0 or 1 for Bool.
@@ -63,6 +63,12 @@ the destination unchanged. There is no heap allocator or growth. A user
 export named memory conflicts with this export and is refused. Scalar-only
 modules omit memory. Run `node tools/stage6/wasm-kit/check.js "$RC"`.
 
+See the [Wasm capability tests](../tools/stage6/wasm-kit/README.md) for
+host access refusals and known source validation limits. The runelle2
+wrapper rejects runtime objects, link objects and RMI for compute builds.
+On compiler exit 2 it prints a profile reminder for the selected target.
+The reminder does not identify a particular failing token.
+
 ## GPU dispatch contract
 
 One invocation computes one row. Supply separate, aligned, sufficiently
@@ -72,6 +78,15 @@ value bits and status. For i64, success returns status 0. The first failed geis 
 2 and arithmetic failure returns 3, both with zero value. Signed division
 and remainder reject zero and minimum divided by negative one. No host
 launch or data transfer occurs in the compiler.
+
+Both test launchers use [gpu-layout.h](../tools/stage6/gpu-layout.h).
+Before dispatch, verify whole rows, 8-byte alignment, live allocation
+bounds, distinct backing allocations, arity and capacity. The Vulkan
+input descriptor covers the active rows exactly. CUDA supplies the active
+count separately. Use dedicated allocations without imported aliases.
+These checks live in the host launchers. Raw device addresses carry no
+ownership metadata. The compiler supports row maps only, with no arbitrary
+indexing into adjacent rows, scatter writes or shared mutable arrays.
 
 - PTX entry runelle_map takes input address, output address and u32 row
   count. Launch in one dimension. The caller must enforce allocation sizes
@@ -92,6 +107,13 @@ launch or data transfer occurs in the compiler.
   An additional requested entry returns value zero and status 4.
   The original straight-line score shader keeps its byte digest. See
   the [Vulkan kit](../tools/stage6/spirv-kit/README.md).
+
+- Vulkan f32 and f64 use the same bit layout as PTX with status zero.
+  The compiler decorates each floating operation with NoContraction.
+  Require shaderInt64 for storage and shaderFloat64 for double precision.
+  The fixtures check exact finite normal results, including a case sensitive
+  to contraction. Vulkan 1.0 offers no portable guarantee here for denormal
+  preservation, signed zeros, NaN payloads or a uniform rounding mode.
 
 Offline assembly and validation require CUDA 12.8+ ptxas and Khronos tools.
 

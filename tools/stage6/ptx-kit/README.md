@@ -15,7 +15,8 @@ cmp "$tmp/score.ptx" score.ptx
 
 Expect SHA-256
 `0202ab68194b0fad0437046a2042f0498649ac786cdceda0f523b0c8cdd8364f`.
-Use a fresh copy of this directory for each hardware check. Keep original
+Copy this directory and its sibling file `../gpu-layout.h` together, keeping
+the header one level above the kit. Use a fresh copy for each hardware check. Keep original
 LF bytes for the two pinned inputs. Node 24 prepares fixture.h only after
 checking both digests. It builds 257 independent BigInt reference rows.
 No hardware is involved until the final verifier runs.
@@ -60,7 +61,12 @@ count. Use only a one-dimensional launch. Each input row is four i64 words
 in declaration order. Each output row holds the i64 result and status.
 Status 0 indicates success, 2 indicates a failed guard and 3 indicates
 arithmetic failure. Faults write zero for the result. The caller owns
-buffer sizing and lifetime. This is a correctness check without timings.
+buffer sizing and lifetime. The verifier queries the CUDA allocation
+base, size and buffer ID before transfer. It requires distinct dedicated
+allocations and 8-byte aligned whole rows. The shared validator accepts
+1–16 input words per row, two output words and 0–4,294,967,295 active
+rows within both nonempty bindings. This fixture fixes arity at four and
+checks 0–257 active rows against 257 input and 384 output slots. This is a correctness check without timings.
 
 ## Optional floating-point checks
 

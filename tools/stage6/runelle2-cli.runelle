@@ -698,6 +698,23 @@ fn cmd_rmi_hash(argc: i64, start_idx: i64) -> i64 {
   return rc
 }
 
+fn compute_target(t: Handle) -> i64 {
+  if is_null_h(t) != 0i64 { return 0i64 }
+  return eq_lit(t,"wasm32") || eq_lit(t,"ptx") || eq_lit(t,"spirv")
+}
+
+fn compute_hint(t: Handle) -> i64 {
+  if compute_target(t) == 0i64 { return 0i64 }
+  if eq_lit(t,"wasm32") != 0i64 {
+    eprint_lit("wasm32 requires import-free scalar code with bounded ptr operations and no heap")
+  } else if eq_lit(t,"ptx") != 0i64 {
+    eprint_lit("ptx requires one homogeneous export with 1-16 i64 or straight-line f32/f64 arguments")
+  } else {
+    eprint_lit("spirv requires one homogeneous export with 1-16 arguments and structured i64 or straight-line float add/sub/mul")
+  }
+  return 0i64
+}
+
 fn cmd_check(argc: i64, start_idx: i64) -> i64 {
   let mut src_path: Handle = Handle(0u64)
   let mut target_h: Handle = Handle(0u64)
@@ -768,6 +785,11 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
     return 1i64
   }
 
+  if compute_target(target_h) != 0i64 && hlist_len(import_rmis) != 0u64 {
+    eprint_lit("error: direct compute targets cannot import RMI")
+    r6_free(src_path) free_opt(target_h) hlist_free_all(import_rmis)
+    return 1i64
+  }
   let rc6: Handle = find_rc6()
   let mut discard_out: Handle = Handle(0u64)
   if exists_lit("/dev/null") != 0i64 {
@@ -799,6 +821,7 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
   buf_push_arg(av, discard_out)
 
   let rc: i64 = spawn_buf(av)
+  if rc == 2i64 { compute_hint(target_h) }
   buf_free(av)
   r6_free(discard_out)
   r6_free(rc6)
@@ -942,6 +965,12 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
     return 1i64
   }
 
+  if compute_target(target_h) != 0i64 && (is_null_h(explicit_rt) == 0i64 || is_null_h(emit_rmi) == 0i64 || hlist_len(import_rmis) != 0u64 || hlist_len(link_objs) != 0u64) {
+    eprint_lit("error: direct compute targets exclude runtime, link objects and RMI")
+    free_opt(src_path) free_opt(out_path) free_opt(target_h) free_opt(emit_rmi) free_opt(emit_exe) free_opt(explicit_rt)
+    hlist_free_all(import_rmis) hlist_free_all(link_objs)
+    return 1i64
+  }
   let mut is_cross: i64 = 0i64
   if is_null_h(target_h) == 0i64 && eq_lit(target_h, "x64-elf") == 0i64 {
     is_cross = 1i64
@@ -1033,6 +1062,7 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
   buf_push_arg(av, obj_out)
 
   let crc: i64 = spawn_buf(av)
+  if crc == 2i64 { compute_hint(target_h) }
   buf_free(av)
   if crc < 0i64 {
     eprint_lit("error: failed to invoke Stage-6 compiler (set RUNELLE_RC6)")

@@ -4,7 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../gpu-layout.h"
 #include "score.h"
+#ifndef FLOAT_BITS
+#define FLOAT_BITS 0
+#endif
 
 #define CHECK(call) do { VkResult rc=(call); if (rc!=VK_SUCCESS) { \
   fprintf(stderr,"%s failed (%d)\n",#call,rc); exit(1); } } while (0)
@@ -20,7 +24,7 @@ static const int64_t expected[][2]={
   {8,0},{8,0},{INT64_MAX,0},{INT64_MAX,0},
   {0,3},{0,3},{0,3},{4096,0},{0,4},{0,4},{0,3},{0,2},{-8,0},{2,0}
 };
-#else
+#elif !FLOAT_BITS
 static const int64_t input[][4]={
   {10,3,2,4},{-8,3,1,3},{INT64_MAX,1,0,1},{INT64_MIN,1,0,2},
   {INT64_MAX,2,0,1},{INT64_MIN,2,0,1},{INT64_MAX,1,1,1},
@@ -49,7 +53,7 @@ int main(int argc,char **argv) {
     VkPhysicalDeviceFeatures f;
     vkGetPhysicalDeviceProperties(devices[i],&p);
     vkGetPhysicalDeviceFeatures(devices[i],&f);
-    if (!f.shaderInt64) continue;
+    if (!f.shaderInt64 || (FLOAT_BITS==64 && !f.shaderFloat64)) continue;
     if (cpu ? p.deviceType!=VK_PHYSICAL_DEVICE_TYPE_CPU :
         (p.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU || p.vendorID!=0x10de ||
          !strstr(p.deviceName,"RTX 5080"))) continue;
@@ -63,11 +67,11 @@ int main(int argc,char **argv) {
       break;
     }
   }
-  if (!pd) { fprintf(stderr,"Required Vulkan device/feature unavailable\n"); return 2; }
+  if (!pd) { fprintf(stderr,"Required Vulkan compute device with shaderInt64 unavailable or missing requested float capability\n"); return 2; }
   float priority=1;
   VkDeviceQueueCreateInfo qci={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
     .queueFamilyIndex=family,.queueCount=1,.pQueuePriorities=&priority};
-  VkPhysicalDeviceFeatures flags={.shaderInt64=VK_TRUE};
+  VkPhysicalDeviceFeatures flags={.shaderInt64=VK_TRUE,.shaderFloat64=(FLOAT_BITS==64)};
   VkDeviceCreateInfo dci={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
     .queueCreateInfoCount=1,.pQueueCreateInfos=&qci,.pEnabledFeatures=&flags};
   VkDevice d;
@@ -80,6 +84,7 @@ int main(int argc,char **argv) {
   vkGetPhysicalDeviceMemoryProperties(pd,&props);
   void *data[2];
   VkDescriptorSetLayoutBinding bindings[2];
+  R6GpuBinding views[2];
   VkDescriptorBufferInfo infos[2];
   for (uint32_t i=0;i<2;i++) {
     VkDeviceSize size=i?sizeof(expected)+16:sizeof(input);
@@ -101,6 +106,12 @@ int main(int argc,char **argv) {
     memset(data[i],0xa5,size);
     bindings[i]=(VkDescriptorSetLayoutBinding){i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
     infos[i]=(VkDescriptorBufferInfo){buf[i],0,size};
+    views[i]=(R6GpuBinding){(uint64_t)(uintptr_t)mem[i],req.size,infos[i].offset,infos[i].range};
+  }
+  // The shader derives the active count from the input descriptor.
+  if (!r6_gpu_layout_ok(views[0],views[1],N,4) || views[0].binding_bytes!=N*32) {
+    fprintf(stderr,"Invalid Vulkan row shape or aliased allocation\n");
+    return 2;
   }
   memcpy(data[0],input,sizeof(input));
   VkDescriptorSetLayout layout;

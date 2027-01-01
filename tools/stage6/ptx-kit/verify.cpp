@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include "../gpu-layout.h"
 #include "fixture.h"
 
 static void check(CUresult result, const char *operation) {
@@ -13,6 +14,19 @@ static void check(CUresult result, const char *operation) {
     std::exit(1);
 }
 #define CHECK(expr) check((expr), #expr)
+
+// Only live, dedicated cuMemAlloc allocations are accepted by this kit.
+// Check the actual allocation extent as well as the requested view size.
+static R6GpuBinding binding(CUdeviceptr ptr, size_t bytes) {
+    CUdeviceptr base = 0;
+    size_t size = 0;
+    CHECK(cuMemGetAddressRange(&base, &size, ptr));
+    if (!base || ptr != base || ptr % 8 || bytes > size) {
+        std::fprintf(stderr, "Invalid CUDA allocation extent or alignment\n");
+        std::exit(2);
+    }
+    return {base, size, 0, bytes};
+}
 
 int main() {
     CHECK(cuInit(0));
@@ -42,9 +56,22 @@ int main() {
     CUdeviceptr in, out;
     CHECK(cuMemAlloc(&in, sizeof inputs));
     CHECK(cuMemAlloc(&out, sizeof results));
+    const auto src = binding(in, sizeof inputs);
+    const auto dst = binding(out, sizeof results);
+    unsigned long long src_id, dst_id;
+    CHECK(cuPointerGetAttribute(&src_id, CU_POINTER_ATTRIBUTE_BUFFER_ID, in));
+    CHECK(cuPointerGetAttribute(&dst_id, CU_POINTER_ATTRIBUTE_BUFFER_ID, out));
+    if (src_id == dst_id || !r6_gpu_layout_ok(src, dst, 257, 4)) {
+        std::fprintf(stderr, "Invalid or aliased CUDA fixture buffers\n");
+        return 2;
+    }
     CHECK(cuMemcpyHtoD(in, inputs, sizeof inputs));
     unsigned counts[] = {0, 1, 127, 128, 129, 257};
     for (unsigned n : counts) {
+        if (n > blocks * threads || !r6_gpu_layout_ok(src, dst, n, 4)) {
+            std::fprintf(stderr, "Invalid CUDA row layout\n");
+            return 2;
+        }
         CHECK(cuMemsetD8(out, 0xa5, sizeof results));
         void *args[] = { &in, &out, &n };
         CHECK(cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, nullptr, args, nullptr));
