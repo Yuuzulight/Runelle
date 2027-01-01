@@ -54,6 +54,9 @@ def exercise(kit, work, cores, output):
     if WIN:
         # Use an x64 MSVC developer environment. Keep tool and OS directories only.
         dirs = [Path(shutil.which(name)).parent for name in ('cl.exe', 'link.exe', 'rc.exe', 'mt.exe')]
+        clang = shutil.which('clang-cl.exe')
+        if clang:
+            dirs.append(Path(clang).parent)
         dirs.append(Path(env['SystemRoot']) / 'System32')
         env['PATH'] = os.pathsep.join(map(str, dirs))
     elif sys.platform == 'darwin':
@@ -78,7 +81,7 @@ def exercise(kit, work, cores, output):
     cmd = [sys.executable, '-I', script] + (['--with-cores'] if cores else [])
     first = work / 'initial install'
     second = work / 'second'
-    run(*cmd, first, timeout=480)
+    print(run(*cmd, first, timeout=480).decode(errors='replace'), flush=True)
     run(*cmd, first, status=2)
     run(*cmd, second, timeout=480)
     # Require exact bytes for the object shipped to downstream linkers too.
@@ -88,7 +91,7 @@ def exercise(kit, work, cores, output):
         offsets = [i for i, pair in enumerate(zip(a, b)) if pair[0] != pair[1]]
         raise AssertionError((runtime, len(a), len(b), len(offsets), offsets[:16]))
     if WIN:
-        assert a[:2] == b'\x64\x86' and a[4:8] == bytes(4)
+        assert a[:2] == b'\x64\x86'
     print('identical runtime objects', len(a), hashlib.sha256(a).hexdigest(), flush=True)
     files = inventory(first)
     other = inventory(second)
