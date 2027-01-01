@@ -116,7 +116,9 @@ using pair = Copy { output:r6_alloc(1u64), input:"abc" } {
 
 Move and borrow apply to the entire record. A borrow prevents writes
 through either name to either field. A move transfers both releases.
-An unnamed adjacent compiler local holds the second field's register.
+An [owned closure factory](STAGE6_BOUND_METHODS.md#returning-an-owned-closure)
+can consume this entire record as its final argument and borrow both
+fields read-only during calls. An unnamed adjacent compiler local holds the second field's register.
 Both fields share the named binding's access state. No field can be
 moved individually, copied out as a handle, captured, passed, explicitly
 freed or returned. Only checked byte reads, stores and `.len()` are

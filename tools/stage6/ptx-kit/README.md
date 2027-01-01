@@ -57,7 +57,7 @@ all unused slots are checked. Missing hardware, compilation failures and
 mismatches leave hardware qualification outstanding.
 
 The ABI takes two distinct aligned device pointers followed by a u32 row
-count. Use only a one-dimensional launch. Each input row is four i64 words
+count. Use only a one-dimensional launch. The score input row is four i64 words
 in declaration order. Each output row holds the i64 result and status.
 Status 0 indicates success, 2 indicates a failed guard and 3 indicates
 arithmetic failure. Faults write zero for the result. The caller owns
@@ -134,3 +134,18 @@ product overflow and overflow from adding individually valid squares.
 An optional absolute compiler path runs all 257 rows through Wasm in V8.
 Wasm checks trap versus success. The GPU verifier also distinguishes guard
 status 2 from arithmetic status 3 and checks all unused output words.
+
+## Matrix product
+
+Repeat with matrix.runelle, matrix.ptx and `node prepare-matrix.js`.
+The pinned header selects a 112-byte input stride. It contains two
+row-major six-word matrices followed by cell indices i and j. Each
+invocation returns one cell of a 2×3 by 3×2 product. For each matrix
+pair the harness repeats the inputs over four rows in output order.
+No row depends on another invocation. The first product is
+`[[58,64],[139,154]]`.
+
+An optional absolute compiler path checks the same 257 rows in V8.
+Expect 211 values, 37 checked arithmetic faults and nine coordinate
+faults. Wasm distinguishes values from traps. The GPU harness checks
+the two fault codes separately and checks the unused output slots.

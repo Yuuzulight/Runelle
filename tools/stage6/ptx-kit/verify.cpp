@@ -4,7 +4,19 @@
 #include <cstring>
 #include <cstdlib>
 #include "../gpu-layout.h"
+#ifdef MATRIX_CASE
+#error MATRIX_CASE must be supplied by the pinned fixture header
+#endif
 #include "fixture.h"
+
+#ifdef MATRIX_CASE
+static_assert(MATRIX_CASE == 1, "unknown matrix fixture");
+static constexpr unsigned columns = 14;
+#else
+static constexpr unsigned columns = 4;
+#endif
+static constexpr unsigned inputStride = columns * sizeof(uint64_t);
+static_assert(sizeof inputs == 257 * inputStride && sizeof expected == 257 * 16, "fixture ABI");
 
 static void check(CUresult result, const char *operation) {
     if (result == CUDA_SUCCESS) return;
@@ -58,7 +70,6 @@ int main() {
         std::fprintf(stderr, "Entry exceeds launch limits\n");
         return 2;
     }
-    static_assert(sizeof inputs == 257 * 32 && sizeof expected == 257 * 16, "fixture ABI");
     uint64_t results[blocks * threads * 2];
     CUdeviceptr in, out;
     CHECK(cuMemAlloc(&in, sizeof inputs));
@@ -68,7 +79,7 @@ int main() {
     unsigned long long src_id, dst_id;
     CHECK(cuPointerGetAttribute(&src_id, CU_POINTER_ATTRIBUTE_BUFFER_ID, in));
     CHECK(cuPointerGetAttribute(&dst_id, CU_POINTER_ATTRIBUTE_BUFFER_ID, out));
-    if (src_id == dst_id || !r6_gpu_layout_ok(src, dst, 257, 4)) {
+    if (src_id == dst_id || !r6_gpu_layout_ok(src, dst, 257, columns)) {
         std::fprintf(stderr, "Invalid or aliased CUDA fixture buffers\n");
         return 2;
     }
@@ -79,9 +90,9 @@ int main() {
         // one valid backing row and require the whole output unchanged.
         const unsigned first = n == 257 ? 0 : 7;
         R6GpuBinding x, y;
-        if (!r6_gpu_slice(src, first, n ? n : 1, 32, 8, &x) ||
+        if (!r6_gpu_slice(src, first, n ? n : 1, inputStride, 8, &x) ||
             !r6_gpu_slice(dst, first, n ? n : 1, 16, 8, &y) ||
-            !r6_gpu_tensor_ok({n, 4, x, y}, R6_PTX, 4, blocks * threads) ||
+            !r6_gpu_tensor_ok({n, columns, x, y}, R6_PTX, columns, blocks * threads) ||
             in > UINT64_MAX - x.offset_bytes || out > UINT64_MAX - y.offset_bytes) {
             std::fprintf(stderr, "Invalid CUDA row layout\n");
             return 2;

@@ -46,6 +46,22 @@ jobs:
           wasmtime --version
           clang --version
 
+      - name: Install signed registry build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev pkg-config
+          pkg-config --print-errors --exists 'libcurl >= 7.85.0' 'libcrypto >= 3'
+      - run: bash tools/ci/stage6-sdl.sh
+      - name: Prepare native fixtures for both zero-skip Linux test passes
+        run: |
+          node tools/ci/package-stage6-release.js --target linux-x64 --version 2.0.0 --out "$RUNNER_TEMP/registry-seed"
+          export RUNELLE_RC6="$RUNNER_TEMP/registry-seed/bin/rc6"
+          export OUT="$RUNNER_TEMP/registry-native"
+          sh tools/stage6/registry/build.sh
+          test -x "$OUT/runelle2-registry"
+          echo "RUNELLE_REGISTRY_BIN=$OUT/runelle2-registry" >> "$GITHUB_ENV"
+          echo 'RUNELLE_SCOPE_DUMMY=1' >> "$GITHUB_ENV"
+
       - name: Run Node test suite
         run: |
           mapfile -t test_files < <(

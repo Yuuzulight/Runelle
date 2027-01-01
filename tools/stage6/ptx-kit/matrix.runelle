@@ -1,0 +1,19 @@
+// One cell of a row-major (2 x 3) by (3 x 2) product.
+// Input offsets are bytes. Both six-word views belong to this row.
+export fn matrix(a00:i64,a01:i64,a02:i64,a10:i64,a11:i64,a12:i64,
+                 b00:i64,b01:i64,b10:i64,b11:i64,b20:i64,b21:i64,
+                 i:i64,j:i64)->i64 {
+  geis i >= 0
+  geis i < 2
+  geis j >= 0
+  geis j < 2
+  let mut k = 0
+  let mut sum = 0
+  while k < 3 {
+    let a = ptr_get64(0u64,3*i+k,6)
+    let b = ptr_get64(48u64,2*k+j,6)
+    sum = sum + a*b
+    k = k + 1
+  }
+  return sum
+}

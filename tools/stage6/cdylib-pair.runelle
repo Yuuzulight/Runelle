@@ -2,3 +2,7 @@ module pairdemo
 struct CPair { first: i64, second: i64 }
 extern fn c_pair(p: CPair) -> i64
 export fn combine(p: CPair) -> i64 { return c_pair(p) + p.second }
+
+export fn determinant(left: CPair, right: CPair) -> i64 {
+  return left.first * right.second - left.second * right.first
+}

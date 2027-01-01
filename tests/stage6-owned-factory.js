@@ -10,7 +10,7 @@ assert(compiler && runtime);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(),'rc6-factory-'));
 const opts = {encoding:'utf8',timeout:10000};
 let passed=0, refused=0, trapped=0;
-function check(src,expected,flags=[]) {
+function check(src,expected,flags=[],objects=[]) {
   const f = path.join(dir,'fixture'+(passed+refused+trapped));
   fs.writeFileSync(f+'.runelle',src);
   const c = spawnSync(compiler,[f+'.runelle',...flags,'-o',f+'.o'],opts);
@@ -21,14 +21,14 @@ function check(src,expected,flags=[]) {
     return;
   }
   assert.doesNotMatch(execFileSync('objdump',['-d',f+'.o'],opts),/\b(call|jmp)q?\s+\*/);
-  execFileSync('cc',['-no-pie',f+'.o',runtime,'-Wl,-z,noexecstack','-o',f],opts);
+  execFileSync('cc',['-no-pie',f+'.o',...objects,runtime,'-Wl,-z,noexecstack','-o',f],opts);
   const r = spawnSync(f,[],opts);
   assert.equal(r.status,typeof expected==='number' ? expected : 0,src+'\n'+r.stderr);
   assert.equal(r.stdout,typeof expected==='number' ? '' : expected,src);
   if (typeof expected==='number') trapped++; else passed++;
   return fs.readFileSync(f+'.o');
 }
-// Cover every legal declaration order. Build small modules to stay
+// Cover scalar snapshots with and without one final Handle. Build small modules to stay
 // below the compiler's per-module limits on types and literal bodies.
 function layouts(header, main) {
   const types = {i:'i64',u:'u64',b:'bool',h:'Handle'};
@@ -207,6 +207,76 @@ try {
   check(header+'struct P{h:Handle} '+read+main('using p=P{h:"X"}{using f=read(move(p)){}}'));
   for (const args of ['','a:f64','a:Handle,b:Handle','a:Handle,b:bool','a:i64,b:i64,c:i64,d:i64,e:i64,f:i64'])
     check(header+'fn bad('+args+')->owned Fn(i64)->i64{return |i:i64|->i64{i}} '+main(''));
+  const channels = fs.readFileSync(path.join(__dirname,'../examples/stage6/ergonomics/owned_channels.runelle'),'utf8');
+  assert.deepEqual(check(channels,'397\n'),check(channels.replace(/\b(spell|art|form|ward)\b/g,
+    x=>({spell:'program',art:'fn',form:'struct',ward:'geis'})[x]),'397\n'));
+  const pair = 'struct Pair{left:Handle,right:Handle} ';
+  const reader = 'fn make(p:Pair)->owned Fn(i64)->i64{return |i:i64|->i64{p.left[i]+p.right[i]}} ';
+  const input = body=>'using raw=Pair{right:"CD",left:"AB"}{'+body+'}';
+  const capture = body=>'using f=make(move(raw)){'+body+'}';
+  const runPair = body=>header+pair+reader+main(input(body));
+  check(runPair(capture('geis f(1)==134 defer live()')+' live()'),'2\n0\n');
+  check(runPair(capture('')+' live()').replace('p.left[i]+p.right[i]','i'),'0\n');
+  check(runPair(capture('geis f(0)==132')).replace('p.left[i]+p.right[i]',
+    'using v=borrow(p){return v.left[i]+v.right[i]} 0'),'');
+  check(runPair(capture('trace(f(2))')),2);
+  check(runPair(capture('geis f(0)==65')).replace('right:Handle','').replace('right:"CD",','')
+    .replace('+p.right[i]',''),'');
+  const stressPair = header+pair+`
+    fn read(a:bool,b:u64,c:i64,p:Pair)->owned Fn(i64)->i64 {
+      return |i:i64|->i64 {if a {p.right[i]+i64(b)+c*p.left[i]} else {0}}
+    }
+  `+main('for k in 0..512 {'+input(`
+    using q=move(raw){
+      using f=read(true,5u64,2,move(q)){
+        geis f(0)==202 && f(1)==205 && r6_vheap_live_handles()==2u64
+        if k==0 {continue}
+        if k==511 {break}
+      }
+      geis r6_vheap_live_handles()==0u64
+    }
+  `)+'}');
+  for (const flags of [[],['-O0'],['-g'],['-O0','-g']]) check(stressPair,'',flags);
+  const pairErrors = fallible.replace('enum R',pair+'enum R').replace('data:Handle','data:Pair')
+    .replace('data[i]','data.left[i]+data.right[i]').replace('raw="A"','raw=Pair{left:"A",right:"B"}');
+  for (const [stop,v,log] of [[1,-1,'10'],[2,-2,'120'],[3,-3,'12320'],[0,134,'12320']])
+    check(pairErrors+main('geis result('+stop+')=='+v),Array.from(log,n=>n+'\n').join(''));
+  for (const op of ['p.left[0]=3','r6_free(p.right)','let leak=p','return i64(p.left)',
+    'using v=borrow(p){v.right[0]=3}','using x=move(p){}','let g=||->i64{p.right[0]}',
+    'defer r6_free(p.left)','using g=make(move(p)){}','let x=p.other[0]'])
+    check(runPair(capture('')).replace('p.left[i]+p.right[i]',op+' p.left[i]'));
+  for (const op of ['raw.left[0]=1','let n=raw.right.len()','using v=borrow(raw){}',capture('')])
+    for (const body of [capture(op),capture('')+op]) check(runPair(body));
+  for (const expr of ['raw','borrow(raw)','move(raw.left)','move(raw),move(raw)'])
+    check(runPair(capture('')).replace('move(raw)',expr));
+  for (const op of ['defer live() @','if true {@}','using v=borrow(raw){@}'])
+    check(runPair(op.replace('@',capture(''))));
+  check(header+pair+pair.replace('Pair','Other')+reader+main(input(capture('')).replace('Pair','Other')));
+  check(header+pair+reader+main('using raw="A"{'+capture('')+'}'));
+  for (const bad of ['Pair','Pair,a:i64','Pair,q:Pair','Pair,h:Handle'])
+    check(header+pair+reader.replace('p:Pair','p:'+bad).replace('p.left[i]+p.right[i]',
+      bad==='Pair'?'p':'i')+main(''));
+  check(stressPair.replace('a:bool','extra:i64,a:bool').replace('read(true','read(1,true'));
+  for (const decl of ['export '+pair,'struct Pair{x:i64,y:Handle}','struct Pair{x:Handle,y:Handle,z:Handle}',
+    'struct Inner{h:Handle} struct Pair{x:Inner}'])
+    check(header+decl+reader.replace('p.left[i]+p.right[i]','i')+main(''));
+  // Imported records carry a public field layout without private ownership metadata.
+  const dep=path.join(dir,'foreign');
+  fs.writeFileSync(dep+'.runelle','module foreign\nexport '+pair+'\nexport fn inc(n:i64)->i64{return n+1}');
+  execFileSync(compiler,[dep+'.runelle','--lib','--emit-rmi',dep+'.rmi','-o',dep+'.o'],opts);
+  const imports=['--import-rmi',dep+'.rmi'];
+  check(header+main(''),'',imports);
+  check(header+reader+main(''),undefined,imports);
+  // A library may keep the entire owner private and export a scalar wrapper.
+  const lib=path.join(dir,'channels');
+  fs.writeFileSync(lib+'.runelle','module channels\nextern fn r6_free(h:Handle)->i64\n'+pair+reader+
+    'export fn sum(i:i64)->i64{'+input(capture('return f(i)'))+' return 0}');
+  execFileSync(compiler,[lib+'.runelle','--lib','--emit-rmi',lib+'.rmi','-o',lib+'.o'],opts);
+  const api=fs.readFileSync(lib+'.rmi','utf8');
+  assert.match(api,/^FN sum 1 i64 -> i64$/m);
+  assert.doesNotMatch(api,/Pair|Handle|make|__clos/);
+  assert.doesNotMatch(execFileSync('nm',['-g',lib+'.o'],opts),/make|__clos/);
+  check(pre+main('geis sum(0)==132 && sum(1)==134'),'', ['--import-rmi',lib+'.rmi'],[lib+'.o']);
   console.log({passed,refused,trapped});
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});
