@@ -572,6 +572,20 @@ fn main() -> i64 {
         const {res, objPath} = compileAndRun(rc6, rt6Obj, tmp, name, src.replace('RESULT', expr));
         assert.equal(res.status, status, name);
         if (name !== 'loop_ok') continue;
+        // Recompile the same source twice per target through the native CLI.
+        const targets = new Map();
+        for (const target of ['x64-elf', 'win64-coff', 'arm64-elf', 'arm64-macho']) {
+          const output = path.join(tmp, name + '-' + target + '.o');
+          const flags = [path.join(tmp, name + '.runelle'), '--target', target, '-o', output];
+          mustRunRc6(rc6, flags);
+          const first = fs.readFileSync(output);
+          mustRunRc6(rc6, flags);
+          assert.deepEqual(fs.readFileSync(output), first, target);
+          targets.set(target, first);
+        }
+        assert.deepEqual(targets.get('x64-elf'), fs.readFileSync(objPath));
+        assert.deepEqual(extractTextSection('arm64-elf', targets.get('arm64-elf')),
+          extractTextSection('arm64-macho', targets.get('arm64-macho')));
         const dis = fn => execFileSync('objdump', ['-d', '--disassemble=' + fn, objPath], {encoding:'utf8', env:CLEAN_ENV});
         const flags = dis('flagged');
         assert.equal(flags.match(/\bjae\b/g)?.length, 1, flags);
