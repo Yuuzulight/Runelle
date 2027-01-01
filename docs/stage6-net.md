@@ -17,7 +17,7 @@ IPv6. Use numeric loopback hosts for local-only bindings. Ports must be
 | r6_tcp_listen(host, port) | Listening socket, backlog 64 |
 | r6_tcp_connect(host, port) | Connected TCP socket |
 | r6_tcp_accept(listener) | New connected TCP socket |
-| r6_tcp_send(socket, data) | One send, returning bytes accepted. Handle partial writes in the caller |
+| r6_tcp_send(socket, data) | One send of at most 1 MiB, returning bytes accepted. Handle partial writes in the caller |
 | r6_tcp_recv(socket, limit) | Up to limit bytes. An empty allocation denotes orderly EOF |
 | r6_udp_bind(host, port) | UDP socket |
 | r6_udp_send(socket, host, port, data) | One datagram, at most 65507 bytes, returning bytes accepted |

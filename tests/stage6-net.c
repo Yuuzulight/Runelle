@@ -27,6 +27,9 @@ int main(void) {
     uint64_t client = r6_tcp_connect(host,r6_net_port(server));
     assert(client && r6_net_poll(server,1,1000) == 1);
     uint64_t remote = r6_tcp_accept(server);
+    uint64_t large = r6_alloc(1048577);
+    assert(r6_tcp_send(client,large)==-1 && r6_net_poll(remote,1,0)==0);
+    r6_free(large);
     assert(remote && r6_net_poll(client,2,1000) == 2);
     assert(!r6_tcp_recv(remote,-1) && !r6_tcp_recv(remote,16777217));
     assert(r6_tcp_send(client,payload) == 3);

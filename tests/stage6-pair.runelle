@@ -1,0 +1,17 @@
+program
+extern fn r6_pair_open() -> Handle
+extern fn r6_pair_call(lib: Handle, a: i64, b: i64) -> Handle
+extern fn r6_pair_close(lib: Handle) -> i64
+extern fn r6_get64(h: Handle, index: u64) -> i64
+extern fn r6_free(h: Handle) -> i64
+fn main() -> i64 {
+  let lib = r6_pair_open()
+  if u64(lib) == 0u64 { return 1 }
+  let result = r6_pair_call(lib, 47, 5)
+  let closed = r6_pair_close(lib)
+  if u64(result) == 0u64 { return 2 }
+  let value = r6_get64(result, 0u64)
+  r6_free(result)
+  if closed != 0 || value != 42 { return 3 }
+  return 0
+}

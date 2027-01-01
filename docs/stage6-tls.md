@@ -33,8 +33,20 @@ and receive calls during TLS use ten-second inactivity timeouts. There
 is no overall deadline. The normal runtime main ignores SIGPIPE on POSIX.
 Embedders using R6_NO_MAIN must provide equivalent signal handling.
 
-Run `python3 tests/stage6-tls.py` with Python 3, OpenSSL 3 CLI, headers
-and libraries, and a GCC/Clang-compatible compiler. This builds the real
-runtime entry point both ways, creates disposable local authorities,
-and tests binary transfer, SNI, DNS and IP matching, unknown roots,
-truncation, shutdown and stale handles on loopback.
+## Loopback verification
+
+Use Python 3 with its SSL module and an existing OpenSSL 3 development
+installation including the CLI. The driver compiles the native entry point
+both with and without TLS in a temporary directory. Disposable local
+authorities exercise binary transfer, SNI, DNS and IP matching, unknown
+roots, truncation, shutdown and stale handles. Missing tools fail the run.
+
+| Native host | Setup and command |
+| --- | --- |
+| Linux x64 or arm64 | Put the OpenSSL 3 CLI and C compiler on PATH and make the OpenSSL headers and libraries available to the compiler (Ubuntu packages `openssl` and `libssl-dev`). Run `python3 tests/stage6-tls.py`. |
+| macOS arm64 | Use Apple Clang and an installed Homebrew `openssl@3`. Run `python3 tests/stage6-tls.py`. The driver uses `brew --prefix openssl@3` to select the CLI, headers and libraries together. |
+| Windows x64 | In the MSVC x64 developer prompt run `python tests/stage6-tls.py`. The driver looks under `%ProgramFiles%\OpenSSL` and `%ProgramFiles%\OpenSSL-Win64` for `bin\openssl.exe`, its DLLs, headers in `include` and `libssl.lib` and `libcrypto.lib` in `lib\VC\x64\MD` or `lib`. |
+
+Set `OPENSSL_ROOT_DIR` to override discovery with the installation prefix.
+On Unix, `CC` selects the compiler. The driver prepends the selected bin
+directory to its own PATH so the Windows client can load matching DLLs.
