@@ -613,7 +613,7 @@ fn cmd_help() -> i64 {
   print_lit("  runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]")
   print_lit("  runelle2 rmi-hash <file.rmi> [-o <out>]")
   print_lit("")
-  print_lit("  runelle2 {build-graph|migrate|fmt|test|doc|inspect|eval|pkg|lsp} [args...]")
+  print_lit("  runelle2 {build-graph|migrate|fmt|test|doc|inspect|eval|pkg|registry|lsp} [args...]")
   print_lit("Targets: x64-elf (linux-x64), win64-coff, arm64-elf, arm64-macho")
   print_lit("Env: RUNELLE_RC6, RUNELLE_RT6, RUNELLE_CC, TMPDIR")
   return 0i64
@@ -1332,6 +1332,8 @@ fn main() -> i64 {
     rc = dispatch("runelle2-eval", argc)
   } else if eq_lit(cmd, "pkg") != 0i64 {
     rc = dispatch("runelle2-pkg", argc)
+  } else if eq_lit(cmd, "registry") != 0i64 {
+    rc = dispatch("runelle2-registry", argc)
   } else if eq_lit(cmd, "lsp") != 0i64 {
     rc = dispatch("runelle2-lsp", argc)
   } else {

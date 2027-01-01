@@ -58,6 +58,10 @@ def check(bundle, work):
     # unrelated files with the same names are present in the project.
     (work / "rc6_3").write_bytes(b"not a compiler")
     (work / "runtime-stage6-vheap.o").write_bytes(b"not an object")
+    # A project-local executable must not satisfy an absent optional registry.
+    (work / "runelle2-registry").symlink_to("/bin/true")
+    invoke("runelle2", "registry", "locked", status=1)
+    assert b"registry" in invoke("runelle2", "--help")
     invoke("runelle2", "pkg", "init", "demo app", "hello")
     src = "demo app/src/main.runelle"
     invoke("runelle2-pkg", "lock", "demo app", src, "demo app/runelle.toml")
