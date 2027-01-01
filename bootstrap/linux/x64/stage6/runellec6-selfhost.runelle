@@ -6561,7 +6561,22 @@ fn emit_fn_code(fid: i64) -> i64 {
         }
         if chk_ovf != 0 { emit_trap_jcc(0x00, trap3) } // jo __r6_trap3
         if rhs_alias { emit_mov_r64_r64(dr, 0) }
-        if dr < 0 && dr != -999999 { emit_store_rbp_r64(spill_disp(dr), wt) }
+        // The spill result already occupies reserved RAX. Forward it
+        // only through one consecutive integer comparison as its left
+        // operand. The right operand uses RCX or its allocated register.
+        // No control transfer, delayed argument, or later use can observe
+        // this scratch assignment. Keep the frame layout unchanged.
+        if dr < 0 && dr != -999999 {
+          if get(G_TARGET) == 0 && wt == 0 && get(VR_MUT_BASE + dst) == 0 &&
+             get(VR_CONST_BASE + dst) < 0 && get(VR_START_BASE + dst) == i &&
+             get(VR_END_BASE + dst) == i + 1 && i + 1 < n &&
+             ir_op(i + 1) >= IR_CMP_EQ && ir_op(i + 1) <= IR_CMP_GE &&
+             ir_ty(i + 1) == ty && ir_a(i + 1) == dst {
+            put(VR_REG_BASE + dst, 0)
+          } else {
+            emit_store_rbp_r64(spill_disp(dr), wt)
+          }
+        }
         i = i + 1
         continue
       }
