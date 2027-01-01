@@ -7,7 +7,7 @@ Set RC to its absolute path and run the following with Node 24.
 node tools/stage6/wasm-kit/check.js "$RC"
 ```
 
-The check compiles synthetic Runelle source through `--target wasm32` over
+The default profile check compiles synthetic Runelle source through `--target wasm32` over
 stdin and validates the resulting module in V8. It instantiates with zero
 imports. The harness supplies no host functions, preopened files, shared
 memory or runtime allocator. All byte changes stay inside the test instance.
@@ -33,7 +33,7 @@ and provides no allocation ownership or separation between functions.
 
 ## What the check refuses
 
-The negative fixtures require exit 2 and empty stdout for imports, external
+Without the input flag, the negative fixtures require exit 2 and empty stdout for imports, external
 functions, service declarations, surviving Handle signatures, heap and I/O
 runtime requests, a memory export collision, and malformed pointer calls.
 Both standard and spell declarations appear in the test. Successful controls
@@ -101,3 +101,46 @@ the process. It supplies no isolation against code with full Node access.
   incorrect result leaves caller output unchanged. Only a complete verified
   result is copied back. This guarantee belongs to the adapter. The test
   demonstrates partial writes when calling the raw Wasm function directly.
+
+## Fixed-block guest heap
+
+Compile `arena.runelle` through the normal Wasm target. The guest manages
+64 blocks in one private page. Each holds a generation, a length and
+1–126 u64 elements. This module owns the whole page. Keep the raw memory
+export private and never combine this layout with AXPY on the same page.
+Use `arena_alloc`, `arena_length`, `arena_store`, `arena_load` and
+`arena_release` with BigInt arguments. A full heap returns handle 0n.
+Invalid counts, stale handles, double frees and bad indices trap.
+Release zeroes the payload. A slot retires before its generation wraps.
+Handles only identify slots within one instance and confer no authority
+across trust boundaries. Interpret payloads with BigInt.asUintN(64, v).
+
+## Optional read-only input
+
+From the repository root with installed tools, run
+
+```sh
+runelle2 check tools/stage6/wasm-kit/input.runelle --target wasm32 --wasm-input
+runelle2 build tools/stage6/wasm-kit/input.runelle --target wasm32 --wasm-input -o weighted.wasm
+node - <<'JS'
+const {grantInput,weightedSum}=require('./tools/stage6/wasm-kit/input');
+const bytes=require('node:fs').readFileSync('weighted.wasm');
+const grant=grantInput(BigInt64Array.of(3n,4n,5n));
+console.log(weightedSum(bytes,grant)); // 26n
+JS
+```
+
+Both rc6 and runelle2 require the flag exactly once and one declaration
+`extern fn input_at(index:i64) -> i64`. Other externs, signatures and
+targets are refused. The generated module imports only runelle.input_at
+with type (i64) -> i64. It receives no host memory or file handles.
+There is no general callback registry. The flag permits compilation and
+cannot grant access to data by itself.
+
+The example host accepts only the pinned weighted_sum module and a token
+for a private copy of up to 4096 signed 64-bit values. It rejects shared
+buffers, out-of-range reads, excess calls and altered modules. Each use
+creates a fresh instance. Multiplication and accumulation are checked.
+Only trusted host code should create grants. A different embedding must
+independently approve its module and bound its import. This ABI does not
+limit CPU time or sandbox arbitrary JavaScript.

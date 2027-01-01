@@ -68,17 +68,26 @@ int main() {
     CHECK(cuMemcpyHtoD(in, inputs, sizeof inputs));
     unsigned counts[] = {0, 1, 127, 128, 129, 257};
     for (unsigned n : counts) {
-        if (n > blocks * threads || !r6_gpu_layout_ok(src, dst, n, 4)) {
+        // Use offset views on partial runs. For zero active rows retain
+        // one valid backing row and require the whole output unchanged.
+        const unsigned first = n == 257 ? 0 : 7;
+        R6GpuBinding x, y;
+        if (n > blocks * threads ||
+            !r6_gpu_slice(src, first, n ? n : 1, 32, 8, &x) ||
+            !r6_gpu_slice(dst, first, n ? n : 1, 16, 8, &y) ||
+            !r6_gpu_layout_ok(x, y, n, 4) ||
+            in > UINT64_MAX - x.offset_bytes || out > UINT64_MAX - y.offset_bytes) {
             std::fprintf(stderr, "Invalid CUDA row layout\n");
             return 2;
         }
         CHECK(cuMemsetD8(out, 0xa5, sizeof results));
-        void *args[] = { &in, &out, &n };
+        CUdeviceptr input = in + x.offset_bytes, output = out + y.offset_bytes;
+        void *args[] = { &input, &output, &n };
         CHECK(cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, nullptr, args, nullptr));
         CHECK(cuCtxSynchronize());
         CHECK(cuMemcpyDtoH(results, out, sizeof results));
         for (unsigned i = 0; i < blocks * threads * 2; i++) {
-            uint64_t want = i < 2 * n ? expected[i] : 0xa5a5a5a5a5a5a5a5ULL;
+            uint64_t want = i >= 2 * first && i < 2 * (first + n) ? expected[i] : 0xa5a5a5a5a5a5a5a5ULL;
             if (results[i] != want) {
                 std::fprintf(stderr, "Mismatch at count=%u row=%u word=%u\n", n, i/2, i%2);
                 return 1;
