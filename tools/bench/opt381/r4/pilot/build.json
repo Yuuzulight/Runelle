@@ -1,0 +1,168 @@
+{
+  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "kernel": "6.18.64",
+  "affinity": [
+    3
+  ],
+  "trials": 6,
+  "python": "3.12.14",
+  "cflags": [
+    "-std=c11",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-O3",
+    "-ffp-contract=off"
+  ],
+  "rustflags": [
+    "--crate-type",
+    "lib",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "panic=abort",
+    "--emit",
+    "obj"
+  ],
+  "gcc": "gcc (Debian 14.2.0-19) 14.2.0",
+  "rustc": "rustc 1.85.0 (4d91de4e4 2025-02-17)",
+  "common_compile_ns": {
+    "runtime": 1405709658,
+    "driver": 148872844
+  },
+  "builds": {
+    "base": {
+      "compile_ns": 57360920,
+      "link_ns": 24185193,
+      "compiler_sha256": "c0fb9114da9a255717433edd2224d9b4414fe687a5d8f9accca9ab574322a2b2",
+      "objects": [
+        "89c3a86fa35aa69c4a4d2bb8bbf615a2d3f487aca6a9930d7f5509a79b77cef8",
+        "1f6b6e4cbe2162474ee5779200adde86ba264bb24ba12acb3689e793f0bd9dbd"
+      ],
+      "exe_bytes": 86456,
+      "trap_checks": 6,
+      "static": {
+        "squared_error": {
+          "symbol_bytes": 192,
+          "instructions": 52,
+          "calls": 3,
+          "jumps": 7
+        },
+        "count_events": {
+          "symbol_bytes": 178,
+          "instructions": 51,
+          "calls": 3,
+          "jumps": 4
+        },
+        "dsp_rms_f64": {
+          "symbol_bytes": 394,
+          "instructions": 98,
+          "calls": 3,
+          "jumps": 10
+        }
+      }
+    },
+    "candidate": {
+      "compile_ns": 53564567,
+      "link_ns": 21962746,
+      "compiler_sha256": "07898ab48184526243df49e526986e6a5adf59f5fcb1a3671ba2b4763cedf401",
+      "objects": [
+        "3419e3feb8a8d04a11c38450cf2d11df2bcc01ff37427ef31d9d20810ad58bae",
+        "1f6b6e4cbe2162474ee5779200adde86ba264bb24ba12acb3689e793f0bd9dbd"
+      ],
+      "exe_bytes": 86456,
+      "trap_checks": 6,
+      "static": {
+        "squared_error": {
+          "symbol_bytes": 184,
+          "instructions": 49,
+          "calls": 3,
+          "jumps": 7
+        },
+        "count_events": {
+          "symbol_bytes": 173,
+          "instructions": 49,
+          "calls": 3,
+          "jumps": 4
+        },
+        "dsp_rms_f64": {
+          "symbol_bytes": 394,
+          "instructions": 98,
+          "calls": 3,
+          "jumps": 10
+        }
+      }
+    },
+    "GCC": {
+      "compile_ns": 57212528,
+      "link_ns": 23376199,
+      "compiler_sha256": null,
+      "objects": [
+        "b3534ca83e71835cc9d8e09c281a292cc66efc64ff03b1026a8536c3b303d698"
+      ],
+      "exe_bytes": 78016,
+      "trap_checks": 6,
+      "static": {
+        "squared_error": {
+          "symbol_bytes": 135,
+          "instructions": 44,
+          "calls": 5,
+          "jumps": 6
+        },
+        "count_events": {
+          "symbol_bytes": 999,
+          "instructions": 260,
+          "calls": 4,
+          "jumps": 21
+        },
+        "dsp_rms_f64": {
+          "symbol_bytes": 262,
+          "instructions": 75,
+          "calls": 4,
+          "jumps": 8
+        }
+      }
+    },
+    "Rust": {
+      "compile_ns": 46381417,
+      "link_ns": 22132199,
+      "compiler_sha256": null,
+      "objects": [
+        "945c4ccaa935d994dceafcaa61af178fb8556f2865e78624662dad35127fc2db"
+      ],
+      "exe_bytes": 78136,
+      "trap_checks": 6,
+      "static": {
+        "squared_error": {
+          "symbol_bytes": 142,
+          "instructions": 44,
+          "calls": 5,
+          "jumps": 7
+        },
+        "count_events": {
+          "symbol_bytes": 274,
+          "instructions": 84,
+          "calls": 4,
+          "jumps": 8
+        },
+        "dsp_rms_f64": {
+          "symbol_bytes": 358,
+          "instructions": 95,
+          "calls": 4,
+          "jumps": 13
+        }
+      }
+    }
+  },
+  "sources": {
+    "tools/bench/opt381/dist394/events.c": "b28c451a9a49be76fe57925a78ae1404a7b2bca66862c2914198a0b6b85d53cc",
+    "tools/bench/opt381/r4/distribution.py": "b45be8ee48ab7b089423f9294f474389f8cc89ad9beb8c11755d9bafa6526d94",
+    "bootstrap/linux/x64/stage6/runtime-stage6-vheap.c": "66a74faa6b7970e94a49df81836e45caf3cc41fc26ae0a497d1d9f5b668ad0da",
+    "stdlib/stage6/audio_dsp.runelle": "2f236a181ffc4325485457b00ab790cdbfc94d0529c9ad6b276aed0a8143bbbb",
+    "tools/bench/opt381/control.c": "a9e21639d512e5bdcb6cad9efc89130664e5b687eb1d3c31f9e1eed0cf0fa9ee",
+    "tools/bench/opt381/control.rs": "9f8ffe3559d6449f5c3ea4d5a04bdb24065ed0b4d2b86b3ef115b30b2bf24a01",
+    "tools/bench/opt381/kernels.runelle": "a97ecae7524110a49d0ae35f4b2149169f1c4b0b58019a8adf81c86af9248b87",
+    "tools/bench/opt381/driver.c": "b672cb04282b38941e9901769c64299d4cbadbbe08c8c97850be785b9f288c6c",
+    "tools/bench/opt381/run.py": "af7919400b0a82eaf63a4b9bdb9b33c99e70a0874dd0ea56abc711c8bed3d1fd"
+  }
+}
