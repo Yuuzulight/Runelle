@@ -31,7 +31,7 @@ function generate() {
   const records = path.join(__dirname,'cdylib-records.cjs');
   const schema = path.join(__dirname,'cdylib-records.json');
   const fixture = path.join(__dirname,'cdylib-case.runelle');
-  const objects = {};
+  const objects = {}, pairObjects = {};
   let header, pairHeader;
   for (const [name,[,,ext]] of Object.entries(targets)) {
     const dir = path.resolve(root,name);
@@ -49,16 +49,26 @@ function generate() {
     assert.doesNotMatch(h,/r6i_|rn6_inner|rn6_checked/);
     const data = objects[name] = fs.readFileSync(obj);
     assert(data.includes(Buffer.from('r6i_answer\0')));
-    if (name === 'win64-coff') assert.equal(data.readUInt16LE(0),0x8664);
-    else if (name === 'arm64-macho') assert.equal(data.readUInt32LE(0),0xfeedfacf);
-    else assert.equal(data.readUInt16LE(18),name === 'arm64-elf' ? 183 : 62);
-    console.log(name, data.length, 'object bytes');
     const pairApi = pair.generate(run,cli,buildEnv,dir,name,ext);
     pairHeader ??= pairApi;
     assert.equal(pairApi,pairHeader);
+    const pairData = pairObjects[name] = fs.readFileSync(
+      path.join(dir,'pairdemo.'+ext+(ext === 'dll' ? '.obj' : '.o')));
+    assert(pairData.includes(Buffer.from('r6i_combine\0')));
+    assert(pairData.includes(Buffer.from('c_pair\0')));
+    for (const obj of [data,pairData]) {
+      if (name === 'win64-coff') assert.equal(obj.readUInt16LE(0),0x8664);
+      else if (name === 'arm64-macho') {
+        assert.equal(obj.readUInt32LE(0),0xfeedfacf);
+        assert.equal(obj.readUInt32LE(4),0x0100000c);
+      } else assert.equal(obj.readUInt16LE(18),name === 'arm64-elf' ? 183 : 62);
+    }
+    console.log(name, data.length, 'scalar object bytes,', pairData.length, 'pair object bytes');
   }
-  assert.deepEqual(extractTextSection('arm64-elf',objects['arm64-elf']),
-    extractTextSection('arm64-macho',objects['arm64-macho']));
+  for (const family of [objects,pairObjects]) {
+    assert.deepEqual(extractTextSection('arm64-elf',family['arm64-elf']),
+      extractTextSection('arm64-macho',family['arm64-macho']));
+  }
 }
 function verify() {
   assert(Object.hasOwn(targets,target),'unknown target');

@@ -236,6 +236,8 @@ const G_GL_EXP_CNT: i64 = 36
 const G_WB_USED: i64 = 37
 // Zero, or one plus the approved input_at extern fid. FMT_OP ends at 185.
 const G_WASM_INPUT: i64 = 186
+const G_C_PAIR: i64 = 187
+const G_C_IMPORT: i64 = 188 // one plus the sole permitted foreign fid
 const G_TARGET: i64 = 100       // 0=x64-elf, 1=win64-coff, 2=arm64-elf, 3=arm64-macho, 4=wasm32, 5=ptx, 6=spirv
 const G_SYM_SVC_PUSH: i64 = 101
 const G_SYM_SVC_POP: i64 = 102
@@ -8552,7 +8554,9 @@ fn emit_fn_code(fid: i64, c_abi: i64) -> i64 {
           eb4(0x48, 0x83, 0xC4, adj)
         }
       }
-      if win_export { emit_trap_jcc(0x02, propagate) } // jc, before any flag changes
+      // Only private generated calls signal failure in CF. The C host
+      // returns a normal i64 and leaves flags unspecified on Win64.
+      if win_export && a + 1 != get(G_C_IMPORT) { emit_trap_jcc(0x02, propagate) } // jc, before any flag changes
       carg_n = 0
       if ty != TY_VOID && i + 1 < n && ir_op(i + 1) == IR_RET && ir_a(i + 1) == dst && ir_ty(i + 1) == ty {
         emit_epilogue_regs(cs_mask)
@@ -8966,6 +8970,18 @@ fn owned_result() -> i64 {
   return chk(parse_type_expr() == TY_I64)
 }
 
+// A single nominal record profile. Never infer a C layout from erased lanes.
+fn c_pair_input(ty: i64) -> i64 {
+  chk(ty_is_struct(ty) != 0)
+  let sid = ty - TY_STRUCT_BASE
+  let name = get(struct_entry(sid))
+  chk(name >= 0 && short_name(name) == 0x4350616972) // CPair
+  chk(struct_field_cnt(sid) == 2 && struct_field_ty(sid, 0) == TY_I64 && struct_field_ty(sid, 1) == TY_I64)
+  chk(short_name(struct_field_sym(sid, 0)) == 0x6669727374 && short_name(struct_field_sym(sid, 1)) == 0x7365636f6e64)
+  put(G_C_PAIR, 1)
+  return 0
+}
+
 fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
   let c_export = c_abi != 0 && is_exp != 0
   next_tok() // consume fn/art
@@ -9004,7 +9020,10 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
     let pty = signature_type(fid)
     // Check the source type before SROA or erasure of function types to u64.
     if c_export != 0 {
-      chk(pty >= TY_I32 && pty <= TY_F64 && fp_cnt < 32)
+      if pty > TY_F64 {
+        chk(fp_cnt == 0 && token_kind() == 41)
+        c_pair_input(pty)
+      } else { chk(pty >= TY_I32 && fp_cnt < 32) }
       // Stay in the common AAPCS register subset; Darwin packs stack args.
       if get(G_TARGET) >= 2 { chk(fp_cnt < 8) }
     }
@@ -9037,7 +9056,10 @@ fn parse_fn_decl(is_exp: i64, c_abi: i64) -> i64 {
       put(OBJ_FN + fid, 2)
     } else { rty = signature_type(fid) }
   }
-  if c_export != 0 { chk(rty >= TY_VOID && rty <= TY_F64) }
+  if c_export != 0 {
+    chk(rty >= TY_VOID && rty <= TY_F64)
+    if fp_cnt != sp_cnt { chk(rty == TY_I64) }
+  }
   if is_exp != 0 { chk(nested_type(rty) == 0) }
   if get(OBJ_FN + fid) != 0 {
     chk(fid == fresh && get(G_TARGET) < 4 && (c_abi | is_exp) == 0 && short_name(fsym) != 0x6d61696e && fp_cnt <= 6)
@@ -9184,7 +9206,7 @@ fn skip_balanced_braces() -> i64 {
   return 0
 }
 
-fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
+fn parse_extern_header() -> i64 {
   next_tok() // consume fn/art
   let fsym = expect_ident()
   let fid = fn_alloc(fsym)
@@ -9198,13 +9220,14 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
     let _pname = expect_ident()
     expect_ch(58)
     let pty = parse_type_expr()
-    chk(sp_start + sp_cnt < 65536)
+    chk(sp_start + sp_cnt < 65536 && fp_start + fp_cnt < 65536)
     chk(nested_type(pty) == 0)
     put(FN_SPARAM_BASE + sp_start + sp_cnt, pty)
     sp_cnt = sp_cnt + 1
     if ty_is_struct(pty) != 0 {
       let sid = pty - TY_STRUCT_BASE
       let nf = struct_field_cnt(sid)
+      chk(fp_start + fp_cnt + nf <= 65536)
       let mut fi = 0
       while fi < nf {
         put(FN_FPARAM_BASE + fp_start + fp_cnt, struct_field_ty(sid, fi))
@@ -9219,9 +9242,6 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
   }
   expect_ch(41)
   put(38, fp_start + fp_cnt)
-  chk(get(38) <= 65536)
-  // Store source param names? Wait: we re-parse param header when compiling body!
-  // So save header source start offset instead!
   put(37, sp_start + sp_cnt)
   let mut rty = TY_VOID
   if token_kind() == OP_ARROW {
@@ -9234,25 +9254,9 @@ fn parse_fn_header(is_ext: i64, is_exp: i64) -> i64 {
   put(fb + 7, fp_cnt)
   put(fb + 8, sp_start)
   put(fb + 9, sp_cnt)
-  if is_ext != 0 {
-    put(fb + 2, 1)
-    if token_kind() == 59 { next_tok() }
-    return 0
-  }
-  put(fb + 1, 1)
-  if is_exp != 0 {
-    put(fb + 3, 1)
-    let ec = get(G_GL_EXP_CNT)
-    put(EXP_LIST_BASE + ec, fid)
-    put(G_GL_EXP_CNT, ec + 1)
-  }
-  if short_name(fsym) == 0x6d61696e { // main
-    put(G_MAIN_FN, fid)
-  }
-  // Skip body now; FN_BODY_OFF_BASE stores exact source offset of '(' after fn name?
-  // Already stored header start before calling parse_fn_header!
-  skip_balanced_braces()
-  return fid
+  put(fb + 2, 1)
+  if token_kind() == 59 { next_tok() }
+  return 0
 }
 
 // Record only a checked, local definition whose complete body is one binary
@@ -9484,7 +9488,7 @@ fn compile_fn_body(fid: i64, c_abi: i64) -> i64 {
   if get(D_ERRORS) != 0 { return 0 }
   if c_abi != 0 {
     // No services, indirect calls, addresses or memory intrinsics in this
-    // closed scalar profile, including private helpers and dead branches.
+    // C profile, including private helpers and dead branches.
     let mut ci = 0
     while ci < get(F_IR_CNT) {
       let op = ir_op(ci)
@@ -11393,24 +11397,28 @@ fn intern_svc_helpers() -> i64 {
 
 // Private compiler -> runelle2 link metadata. Keep RMI1 untouched. Each entry
 // contains arity, result, parameter type bytes and an LF-terminated identifier.
+// R6C2 adds a host-import byte. Only CPair lowers one input to two lanes.
+// Wire tag 6 describes this record and never exposes the internal Bool tag.
 fn emit_c_exports(path_h: Handle) -> i64 {
   let n = get(G_GL_EXP_CNT)
   chk(n > 0)
   let mut k = 0
   while k < get(G_FN_CNT) {
     let fb = fn_entry(k)
-    if get(fb + 2) != 0 && get(fb + 15) != 0 { chk(k == get(G_ABORT_FID)) }
+    if get(fb + 2) != 0 && get(fb + 15) != 0 { chk(k == get(G_ABORT_FID) || k + 1 == get(G_C_IMPORT)) }
     k = k + 1
   }
   put(G_RMI_LEN, 0)
-  rmi_b4(82, 54, 67, 49) // R6C1
+  rmi_b4(82, 54, 67, 49 + get(G_C_PAIR))
+  if get(G_C_PAIR) != 0 { rmi_b(get(G_C_IMPORT) != 0) }
   k = 0
   while k < n {
     let fb = fn_entry(get(EXP_LIST_BASE + k))
     let count = get(fb + 7)
-    rmi_b(count)
+    rmi_b(get(fb + 9))
     rmi_b(get(fb + 5))
     let mut j = 0
+    if count != get(fb + 9) { rmi_b(6) j = count }
     while j < count {
       rmi_b(get(FN_FPARAM_BASE + get(fb + 6) + j))
       j = j + 1
@@ -11684,17 +11692,25 @@ fn main() -> i64 {
     } else if is_kw(KW_EXTERN) != 0 {
       let next = get(G_FN_CNT)
       chk(tgt < 4 || (tgt == 4 && allow_input != 0 && get(G_WASM_INPUT) == 0))
-      chk(c_abi == 0)
       next_tok()
       chk(is_kw(KW_FN) != 0)
-      parse_fn_header(1, 0)
-      if tgt == 4 {
+      parse_extern_header()
+      if c_abi != 0 || tgt == 4 {
         let fb = fn_entry(next)
-        // Require the nominal signature too. Never accept a flattened record.
-        chk(get(G_FN_CNT) == next + 1 && short_name(get(fb)) == 0x696e7075745f6174 &&
-            find_gfn(get(fb)) < 0 && get(fb + 5) == TY_I64 && get(fb + 9) == 1 &&
-            get(FN_SPARAM_BASE + get(fb + 8)) == TY_I64)
-        put(G_WASM_INPUT, next + 1)
+        // Require the nominal signature. Two scalar arguments are not a CPair.
+        chk(get(G_FN_CNT) == next + 1 && find_gfn(get(fb)) < 0 &&
+            get(fb + 5) == TY_I64 && get(fb + 9) == 1)
+        let key = short_name(get(fb))
+        let ty = get(FN_SPARAM_BASE + get(fb + 8))
+        if tgt == 4 {
+          chk(key == 0x696e7075745f6174 && ty == TY_I64)
+          put(G_WASM_INPUT, next + 1)
+        } else {
+          chk(key == 0x635f70616972)
+          c_pair_input(ty)
+          put(NOMINAL_PARAM + get(fb + 6), ty)
+          put(G_C_IMPORT, next + 1)
+        }
       }
     } else if is_kw(KW_CONST) != 0 {
       parse_const_decl()
