@@ -114,7 +114,7 @@ test('Runelle Stage-6b full foundation: pure self-host fixed point, block-param 
 
     await t.test('1. Pure Stage-6 3-stage self-hosting (rc6_1 -> rc6_2 === rc6_3) & build hygiene', () => {
       // Compile runtime-stage6-vheap.c strictly under C11 -Wall -Wextra -Werror -Wpedantic
-      execFileSync('gcc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-c', RT6_VHEAP_SRC, '-o', rt6Obj], {
+      execFileSync('gcc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-ffunction-sections', '-fdata-sections', '-c', RT6_VHEAP_SRC, '-o', rt6Obj], {
         env: CLEAN_ENV,
         timeout: 30000,
       });
@@ -146,13 +146,13 @@ test('Runelle Stage-6b full foundation: pure self-host fixed point, block-param 
 
       // Pure Stage-6 3-stage bootstrap (linked ONLY with runtime-stage6-vheap.o)
       runRc6(rc6Stage0, [RC6_SELFHOST_SRC, '-o', rc6_1Obj]);
-      execFileSync('gcc', ['-no-pie', rc6_1Obj, rt6Obj, '-o', rc6_1], { env: CLEAN_ENV, timeout: 30000 });
+      execFileSync('gcc', ['-no-pie', rc6_1Obj, rt6Obj, '-Wl,--gc-sections,-u,r6_svc_push,-u,r6_svc_get,-u,r6_svc_pop', '-o', rc6_1], { env: CLEAN_ENV, timeout: 30000 });
 
       runRc6(rc6_1, [RC6_SELFHOST_SRC, '-o', rc6_2Obj]);
-      execFileSync('gcc', ['-no-pie', rc6_2Obj, rt6Obj, '-o', rc6_2], { env: CLEAN_ENV, timeout: 30000 });
+      execFileSync('gcc', ['-no-pie', rc6_2Obj, rt6Obj, '-Wl,--gc-sections,-u,r6_svc_push,-u,r6_svc_get,-u,r6_svc_pop', '-o', rc6_2], { env: CLEAN_ENV, timeout: 30000 });
 
       runRc6(rc6_2, [RC6_SELFHOST_SRC, '-o', rc6_3Obj]);
-      execFileSync('gcc', ['-no-pie', rc6_3Obj, rt6Obj, '-o', rc6_3], { env: CLEAN_ENV, timeout: 30000 });
+      execFileSync('gcc', ['-no-pie', rc6_3Obj, rt6Obj, '-Wl,--gc-sections,-u,r6_svc_push,-u,r6_svc_get,-u,r6_svc_pop', '-o', rc6_3], { env: CLEAN_ENV, timeout: 30000 });
 
       const b2 = fs.readFileSync(rc6_2Obj);
       const b3 = fs.readFileSync(rc6_3Obj);

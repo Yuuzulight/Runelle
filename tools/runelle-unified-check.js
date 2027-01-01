@@ -147,6 +147,7 @@ function prepareStage6SharedCompiler() {
   h.update(fs.readFileSync(rc6SsaSrc));
   h.update(fs.readFileSync(rc6SelfSrc));
   h.update(fs.readFileSync(rt6Src));
+  h.update('linux-rc6-section-gc-services-v1');
   const wantStamp = h.digest('hex');
 
   try {
@@ -177,7 +178,7 @@ function prepareStage6SharedCompiler() {
       const rt4Obj = path.join(tmp, 'runtime-stage4.o');
       const rt6Obj = path.join(tmp, 'runtime-stage6-vheap.o');
       execFileSync('gcc', ['-std=c11', '-O2', '-c', rt4Src, '-o', rt4Obj], { env: cleanEnv, timeout: 30000 });
-      execFileSync('gcc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-c', rt6Src, '-o', rt6Obj], {
+      execFileSync('gcc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-ffunction-sections', '-fdata-sections', '-c', rt6Src, '-o', rt6Obj], {
         env: cleanEnv,
         timeout: 30000,
       });
@@ -211,7 +212,7 @@ function prepareStage6SharedCompiler() {
         const obj = path.join(tmp, `rc6_${i}.o`);
         const r = spawnSync(prev, [rc6SelfSrc, '-o', obj], { env: cleanEnv, maxBuffer: 64 << 20, timeout: 60000 });
         if (r.status !== 0) throw new Error(`rc6_${i} failed: ${r.stderr ? r.stderr.toString() : r.status}`);
-        execFileSync('gcc', ['-no-pie', '-Wl,-z,noexecstack', obj, rt6Obj, '-o', path.join(tmp, `rc6_${i}`)], {
+        execFileSync('gcc', ['-no-pie', '-Wl,-z,noexecstack', obj, rt6Obj, '-Wl,--gc-sections,-u,r6_svc_push,-u,r6_svc_get,-u,r6_svc_pop', '-o', path.join(tmp, `rc6_${i}`)], {
           env: cleanEnv,
           timeout: 30000,
         });
