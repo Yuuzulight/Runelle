@@ -426,14 +426,27 @@ fn tool_directory() -> Handle {
   let paths: Handle = env_lit("PATH")
   if is_null_h(paths) == 0i64 {
     let n: u64 = r6_len(paths)
+    let mut sep: i64 = 58i64
+    let os_name: Handle = env_lit("OS")
+    if is_null_h(os_name) == 0i64 {
+      if eq_lit(os_name, "Windows_NT") != 0i64 {
+        sep = 59i64
+      }
+      r6_free(os_name)
+    }
     let mut start: u64 = 0u64
     i = 0u64
     while i <= n {
-      if i == n || r6_get8(paths, i) == 58i64 {
+      if i == n || r6_get8(paths, i) == sep {
         if i > start {
           let part: Handle = str_slice(paths, start, i)
           let candidate: Handle = path_join(part, name)
-          let found: i64 = r6_file_exists(candidate)
+          let mut found: i64 = r6_file_exists(candidate)
+          if found == 0i64 && sep == 59i64 {
+            let with_ext: Handle = concat_free_r(candidate, ".exe")
+            found = r6_file_exists(with_ext)
+            r6_free(with_ext)
+          }
           r6_free(candidate)
           if found != 0i64 {
             r6_free(paths)
@@ -452,18 +465,48 @@ fn tool_directory() -> Handle {
   return "."
 }
 
+// rc6 defaults to x64 ELF. Installed non-x64 kits carry a sibling
+// target marker so dispatch still works when the prefix moves.
+fn host_target() -> Handle {
+  let dir: Handle = tool_directory()
+  let path: Handle = path_join_lit(dir, "runelle2.target")
+  r6_free(dir)
+  let tag: Handle = r6_file_read(path)
+  r6_free(path)
+  if is_null_h(tag) != 0i64 { return "x64-elf" }
+  return tag
+}
+
+fn host_is(t: str) -> i64 {
+  let tag: Handle = host_target()
+  let result: i64 = eq_lit(tag, t)
+  r6_free(tag)
+  return result
+}
+
+fn sibling_binary(dir: Handle, name: str) -> Handle {
+  let path: Handle = path_join_lit(dir, name)
+  if host_is("win64-coff") != 0i64 { return concat_free_both(path, ".exe") }
+  return path
+}
+
+fn temporary_binary(stem: Handle) -> Handle {
+  if host_is("win64-coff") != 0i64 { return concat_free_both(stem, ".exe") }
+  return concat_free_both(stem, ".bin")
+}
+
 fn find_rc6() -> Handle {
   let env_v: Handle = env_lit("RUNELLE_RC6")
   if is_null_h(env_v) == 0i64 { return env_v }
   if r6_argc() > 0i64 {
     let dir: Handle = tool_directory()
-    let c1: Handle = path_join_lit(dir, "rc6_3")
+    let c1: Handle = sibling_binary(dir, "rc6_3")
     if r6_file_exists(c1) != 0i64 {
       r6_free(dir)
       return c1
     }
     r6_free(c1)
-    let c2: Handle = path_join_lit(dir, "rc6")
+    let c2: Handle = sibling_binary(dir, "rc6")
     if r6_file_exists(c2) != 0i64 {
       r6_free(dir)
       return c2
@@ -519,11 +562,13 @@ fn find_rt6(explicit_rt: Handle, rc6_path: Handle) -> Handle {
 fn find_cc() -> Handle {
   let env_v: Handle = env_lit("RUNELLE_CC")
   if is_null_h(env_v) == 0i64 { return env_v }
+  if host_is("win64-coff") != 0i64 { return "link.exe" }
   return "cc"
 }
 
 fn ensure_tmpdir() -> Handle {
   let mut base: Handle = env_lit("TMPDIR")
+  if is_null_h(base) != 0i64 && host_is("win64-coff") != 0i64 { base = env_lit("TEMP") }
   if is_null_h(base) != 0i64 {
     base = "/tmp"
   }
@@ -554,7 +599,14 @@ fn normalize_target(raw: Handle) -> Handle {
 fn link_native_exe(cc_path: Handle, obj_path: Handle, extra_objs: Handle, rt6_path: Handle, out_exe: Handle) -> i64 {
   let av: Handle = buf_new(256u64)
   buf_push_arg(av, cc_path)
-  buf_push_arg_lit(av, "-no-pie")
+  let win: i64 = host_is("win64-coff")
+  let darwin: i64 = host_is("arm64-macho")
+  if win != 0i64 {
+    buf_push_arg_lit(av, "/nologo")
+    buf_push_arg_lit(av, "/INCREMENTAL:NO")
+  } else if darwin == 0i64 {
+    buf_push_arg_lit(av, "-no-pie")
+  }
   buf_push_arg(av, obj_path)
   let n_extra: u64 = hlist_len(extra_objs)
   let mut i: u64 = 0u64
@@ -567,9 +619,16 @@ fn link_native_exe(cc_path: Handle, obj_path: Handle, extra_objs: Handle, rt6_pa
     buf_push_arg_lit(av, "-O2")
   }
   buf_push_arg(av, rt6_path)
-  buf_push_arg_lit(av, "-Wl,-z,noexecstack")
-  buf_push_arg_lit(av, "-o")
-  buf_push_arg(av, out_exe)
+  if win != 0i64 {
+    buf_push_arg_lit(av, "kernel32.lib")
+    let dest: Handle = concat_free_both("/OUT:", str_clone(out_exe))
+    buf_push_arg(av, dest)
+    r6_free(dest)
+  } else {
+    if darwin == 0i64 { buf_push_arg_lit(av, "-Wl,-z,noexecstack") }
+    buf_push_arg_lit(av, "-o")
+    buf_push_arg(av, out_exe)
+  }
   let rc: i64 = spawn_buf(av)
   buf_free(av)
   return rc
@@ -737,7 +796,7 @@ fn cmd_rmi_hash(argc: i64, start_idx: i64) -> i64 {
 
 fn cmd_check(argc: i64, start_idx: i64) -> i64 {
   let mut src_path: Handle = Handle(0u64)
-  let mut target_h: Handle = Handle(0u64)
+  let mut target_h: Handle = host_target()
   let mut is_lib: i64 = 0i64
   let import_rmis: Handle = hlist_new()
   let mut ai: i64 = start_idx
@@ -856,7 +915,7 @@ fn cmd_check(argc: i64, start_idx: i64) -> i64 {
 fn cmd_build(argc: i64, start_idx: i64) -> i64 {
   let mut src_path: Handle = Handle(0u64)
   let mut out_path: Handle = Handle(0u64)
-  let mut target_h: Handle = Handle(0u64)
+  let mut target_h: Handle = host_target()
   let mut emit_rmi: Handle = Handle(0u64)
   let mut emit_exe: Handle = Handle(0u64)
   let mut explicit_rt: Handle = Handle(0u64)
@@ -980,7 +1039,7 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
   }
 
   let mut is_cross: i64 = 0i64
-  if is_null_h(target_h) == 0i64 && eq_lit(target_h, "x64-elf") == 0i64 {
+  if is_null_h(target_h) == 0i64 && host_is(target_h) == 0i64 {
     is_cross = 1i64
   }
   if is_null_h(emit_exe) == 0i64 && (is_lib != 0i64 || is_cross != 0i64) {
@@ -1007,7 +1066,9 @@ fn cmd_build(argc: i64, start_idx: i64) -> i64 {
     } else {
       want_link = 1i64
       let stem: Handle = strip_runelle_ext(src_path)
-      if r6_str_eq(stem, src_path) != 0i64 {
+      if host_is("win64-coff") != 0i64 {
+        exe_out = concat_free_both(stem, ".exe")
+      } else if r6_str_eq(stem, src_path) != 0i64 {
         exe_out = concat_free_both(stem, ".out")
       } else {
         exe_out = stem
@@ -1191,12 +1252,16 @@ fn cmd_run(argc: i64, start_idx: i64) -> i64 {
   r6_free(base_name)
   r6_free(td)
   let obj_path: Handle = concat_free_r(base_path, ".o")
-  let bin_path: Handle = concat_free_both(base_path, ".bin")
+  let bin_path: Handle = temporary_binary(base_path)
 
   let rc6: Handle = find_rc6()
   let av: Handle = buf_new(256u64)
   buf_push_arg(av, rc6)
   buf_push_arg(av, src_path)
+  let native_target: Handle = host_target()
+  buf_push_arg_lit(av, "--target")
+  buf_push_arg(av, native_target)
+  r6_free(native_target)
   let n_imp: u64 = hlist_len(import_rmis)
   let mut ii: u64 = 0u64
   while ii < n_imp {
@@ -1271,7 +1336,7 @@ fn cmd_run(argc: i64, start_idx: i64) -> i64 {
 // NUL-delimited entry, including empty strings and paths containing spaces.
 fn dispatch(name: str, argc: i64) -> i64 {
   let dir: Handle = tool_directory()
-  let binary: Handle = path_join_lit(dir, name)
+  let binary: Handle = sibling_binary(dir, name)
   r6_free(dir)
   if r6_file_exists(binary) == 0i64 {
     eprint_prefix("error: missing native tool: ", binary)
