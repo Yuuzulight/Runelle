@@ -468,6 +468,10 @@ fn main() -> i64 {
               const build = runCli(['build', pressure, '-g', ...mode, '--target', target, '-o', path.join(tmp, 'pressure.o')]);
               assert.equal(build.status, 0, build.stderr);
               assert.equal(checkCompactFrames(fs.readFileSync(path.join(tmp, 'pressure.o')), 3)[1].encoding, 0x0400001f);
+              const elf = runCli(['build', pressure, '-g', ...mode, '--target', 'arm64-elf', '-o', path.join(tmp, 'pressure.elf')]);
+              assert.equal(elf.status, 0, elf.stderr);
+              tool('llvm-dwarfdump', '--verify', 'pressure.elf');
+              assert.match(tool('llvm-dwarfdump', '--debug-frame', 'pressure.elf'), /W28=\[CFA-96\][\s\S]*W28=same/);
               continue;
             }
             const arm = target === 'arm64-elf';

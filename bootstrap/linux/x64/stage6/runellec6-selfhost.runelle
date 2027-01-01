@@ -814,7 +814,7 @@ fn debug_sections(arm: i64, size: i64) -> i64 {
     ob(8, 0x0608019008070c10) // rsp+8, saved RIP, rbp unchanged
     ob(8, 0x0e080d080c080308) out_16(0x0f08) out_64u(0)
   }
-  out_16(0)
+  out_16(if arm != 0 { 0x1c08 } else { 0 }) // x28 unchanged or x64 padding
   i = 0
   while i < get(G_FN_CNT) {
     let f = D_CV + i * 4
@@ -836,7 +836,7 @@ fn debug_sections(arm: i64, size: i64) -> i64 {
       if saved > pc { out_b(4) out_32(saved - pc) }
       pc = saved
       let mut k = 0
-      while k < 9 {
+      while k < 10 {
         if (get(f + 2) & shl(1, k)) != 0 {
           out_b(128 + (if arm != 0 { 19 + k } else if k == 0 { 3 } else { 11 + k }))
           out_b(k + 3)
@@ -853,7 +853,7 @@ fn debug_sections(arm: i64, size: i64) -> i64 {
         // After SP resets the save slots below SP are no longer live.
         // At pop/ldp use restored GPRs. At ret restore CFA and FP/LR.
         if arm != 0 {
-          ob(8, 0xdad9d8d7d6d5d4d3) ob(7, 0xdedd001f0c44db)
+          ob(8, 0xdad9d8d7d6d5d4d3) ob(8, 0xdedd001f0c44dcdb)
           pc = pop + 8
         } else {
           ob(5, 0xcfcecdccc3) ob(5, 0xc608070c41)
@@ -10074,7 +10074,8 @@ fn run_regalloc_arm64() -> i64 {
   }
   // Darwin frame-mode encodings describe packed pairs, x19 at FP-8
   // through x28 at FP-80, before the first scratch slot at FP-88.
-  if get(G_TARGET) == 3 && get(D_DEBUG) != 0 {
+  // Keep ARM64 debug instructions identical on ELF and Mach-O.
+  if get(D_DEBUG) != 0 {
     let mut regs = 0
     let mut pairs = 0
     while regs < csm { regs = regs * 4 + 3 pairs = pairs * 2 + 1 }

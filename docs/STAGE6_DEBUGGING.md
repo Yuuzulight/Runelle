@@ -121,8 +121,8 @@ Apple ARM64 debug objects emit one `__LD,__compact_unwind` record per
 compiled function. The linker converts these to `__TEXT,__unwind_info`.
 Frame mode recovers a caller at a call site from the saved FP and LR.
 Complete register pairs occupy FP−8 through at most FP−80, above scratch
-storage at FP−88. The debug-only prologue and every exit save and restore
-the same prefix of x19 through x28. Adjacent functions with identical
+storage at FP−88. Both ARM64 debug targets save and restore
+the same prefix of x19 through x28 to preserve instruction parity. Adjacent functions with identical
 encodings can share a linked row. The compilation directory is `.` so a
 linker can construct its debug map without a private build directory in
 the compilation unit.
