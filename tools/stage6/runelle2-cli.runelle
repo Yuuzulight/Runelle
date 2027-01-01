@@ -408,13 +408,55 @@ fn hlist_free_all(l: Handle) -> i64 {
 // 5. Toolchain & Temp Directory Resolution
 // ----------------------------------------------------------------------------
 
+// argv[0] can be a bare name when launched through PATH. Look for this
+// driver first, rather than picking a compiler out of the project directory.
+// Each CLI must still compile independently without extra RMI imports.
+fn tool_directory() -> Handle {
+  let name: Handle = r6_argv(0i64)
+  let mut i: u64 = 0u64
+  while i < r6_len(name) {
+    let c: i64 = r6_get8(name, i)
+    if c == 47i64 || c == 92i64 {
+      let dir: Handle = path_dirname(name)
+      r6_free(name)
+      return dir
+    }
+    i = i + 1u64
+  }
+  let paths: Handle = env_lit("PATH")
+  if is_null_h(paths) == 0i64 {
+    let n: u64 = r6_len(paths)
+    let mut start: u64 = 0u64
+    i = 0u64
+    while i <= n {
+      if i == n || r6_get8(paths, i) == 58i64 {
+        if i > start {
+          let part: Handle = str_slice(paths, start, i)
+          let candidate: Handle = path_join(part, name)
+          let found: i64 = r6_file_exists(candidate)
+          r6_free(candidate)
+          if found != 0i64 {
+            r6_free(paths)
+            r6_free(name)
+            return part
+          }
+          r6_free(part)
+        }
+        start = i + 1u64
+      }
+      i = i + 1u64
+    }
+    r6_free(paths)
+  }
+  r6_free(name)
+  return "."
+}
+
 fn find_rc6() -> Handle {
   let env_v: Handle = env_lit("RUNELLE_RC6")
   if is_null_h(env_v) == 0i64 { return env_v }
   if r6_argc() > 0i64 {
-    let self_p: Handle = r6_argv(0i64)
-    let dir: Handle = path_dirname(self_p)
-    r6_free(self_p)
+    let dir: Handle = tool_directory()
     let c1: Handle = path_join_lit(dir, "rc6_3")
     if r6_file_exists(c1) != 0i64 {
       r6_free(dir)
@@ -446,9 +488,7 @@ fn find_rt6(explicit_rt: Handle, rc6_path: Handle) -> Handle {
   r6_free(r1)
 
   if r6_argc() > 0i64 {
-    let self_p: Handle = r6_argv(0i64)
-    let self_dir: Handle = path_dirname(self_p)
-    r6_free(self_p)
+    let self_dir: Handle = tool_directory()
     let r2: Handle = path_join_lit(self_dir, "runtime-stage6-vheap.o")
     if r6_file_exists(r2) != 0i64 {
       r6_free(self_dir)
@@ -573,6 +613,7 @@ fn cmd_help() -> i64 {
   print_lit("  runelle2 check <src.runelle> [--lib] [--target <t>] [--import-rmi <p>]")
   print_lit("  runelle2 rmi-hash <file.rmi> [-o <out>]")
   print_lit("")
+  print_lit("  runelle2 {build-graph|migrate|fmt|test|doc|inspect|eval|pkg|lsp} [args...]")
   print_lit("Targets: x64-elf (linux-x64), win64-coff, arm64-elf, arm64-macho")
   print_lit("Env: RUNELLE_RC6, RUNELLE_RT6, RUNELLE_CC, TMPDIR")
   return 0i64
@@ -1226,6 +1267,36 @@ fn cmd_run(argc: i64, start_idx: i64) -> i64 {
   return run_rc
 }
 
+// Only dispatch known sibling tools. Keep each argument as a distinct
+// NUL-delimited entry, including empty strings and paths containing spaces.
+fn dispatch(name: str, argc: i64) -> i64 {
+  let dir: Handle = tool_directory()
+  let binary: Handle = path_join_lit(dir, name)
+  r6_free(dir)
+  if r6_file_exists(binary) == 0i64 {
+    eprint_prefix("error: missing native tool: ", binary)
+    r6_free(binary)
+    return 1i64
+  }
+  let args: Handle = buf_new(256u64)
+  buf_push_arg(args, binary)
+  r6_free(binary)
+  let mut i: i64 = 2i64
+  while i < argc {
+    let arg: Handle = r6_argv(i)
+    buf_push_arg(args, arg)
+    r6_free(arg)
+    i = i + 1i64
+  }
+  let rc: i64 = spawn_buf(args)
+  buf_free(args)
+  if rc < 0i64 {
+    eprint_lit("error: failed to start native tool")
+    return 1i64
+  }
+  return rc
+}
+
 fn main() -> i64 {
   let argc: i64 = r6_argc()
   if argc < 2i64 {
@@ -1245,6 +1316,24 @@ fn main() -> i64 {
     rc = cmd_build(argc, 2i64)
   } else if eq_lit(cmd, "run") != 0i64 {
     rc = cmd_run(argc, 2i64)
+  } else if eq_lit(cmd, "build-graph") != 0i64 {
+    rc = dispatch("runelle2-graph", argc)
+  } else if eq_lit(cmd, "migrate") != 0i64 {
+    rc = dispatch("runelle2-migrate", argc)
+  } else if eq_lit(cmd, "fmt") != 0i64 {
+    rc = dispatch("runelle2-fmt", argc)
+  } else if eq_lit(cmd, "test") != 0i64 {
+    rc = dispatch("runelle2-test", argc)
+  } else if eq_lit(cmd, "doc") != 0i64 {
+    rc = dispatch("runelle2-doc", argc)
+  } else if eq_lit(cmd, "inspect") != 0i64 {
+    rc = dispatch("runelle2-inspect", argc)
+  } else if eq_lit(cmd, "eval") != 0i64 {
+    rc = dispatch("runelle2-eval", argc)
+  } else if eq_lit(cmd, "pkg") != 0i64 {
+    rc = dispatch("runelle2-pkg", argc)
+  } else if eq_lit(cmd, "lsp") != 0i64 {
+    rc = dispatch("runelle2-lsp", argc)
   } else {
     eprint_prefix("error: unknown command: ", cmd)
     eprint_lit("run 'runelle2 --help' for usage")

@@ -432,14 +432,56 @@ fn rmi_to_sibling_obj(rmi_path: Handle) -> Handle {
   return concat_free_r(rmi_path, ".o")
 }
 
+// argv[0] can be a bare name when launched through PATH. Look for this
+// driver first, rather than picking a compiler out of the project directory.
+// Each CLI must still compile independently without extra RMI imports.
+fn tool_directory() -> Handle {
+  let name: Handle = r6_argv(0i64)
+  let mut i: u64 = 0u64
+  while i < r6_len(name) {
+    let c: i64 = r6_get8(name, i)
+    if c == 47i64 || c == 92i64 {
+      let dir: Handle = path_dirname(name)
+      r6_free(name)
+      return dir
+    }
+    i = i + 1u64
+  }
+  let paths: Handle = env_lit("PATH")
+  if is_null_h(paths) == 0i64 {
+    let n: u64 = r6_len(paths)
+    let mut start: u64 = 0u64
+    i = 0u64
+    while i <= n {
+      if i == n || r6_get8(paths, i) == 58i64 {
+        if i > start {
+          let part: Handle = str_slice(paths, start, i)
+          let candidate: Handle = path_join(part, name)
+          let found: i64 = r6_file_exists(candidate)
+          r6_free(candidate)
+          if found != 0i64 {
+            r6_free(paths)
+            r6_free(name)
+            return part
+          }
+          r6_free(part)
+        }
+        start = i + 1u64
+      }
+      i = i + 1u64
+    }
+    r6_free(paths)
+  }
+  r6_free(name)
+  return "."
+}
+
 fn find_rc6(explicit_rc6: Handle) -> Handle {
   if is_null_h(explicit_rc6) == 0i64 { return str_clone(explicit_rc6) }
   let env_v: Handle = env_lit("RUNELLE_RC6")
   if is_null_h(env_v) == 0i64 { return env_v }
   if r6_argc() > 0i64 {
-    let self_p: Handle = r6_argv(0i64)
-    let dir: Handle = path_dirname(self_p)
-    r6_free(self_p)
+    let dir: Handle = tool_directory()
     let c1: Handle = path_join_lit(dir, "rc6_3")
     if r6_file_exists(c1) != 0i64 {
       r6_free(dir)
@@ -469,9 +511,7 @@ fn find_rt6(explicit_rt: Handle, rc6_path: Handle) -> Handle {
   r6_free(r1)
 
   if r6_argc() > 0i64 {
-    let self_p: Handle = r6_argv(0i64)
-    let self_dir: Handle = path_dirname(self_p)
-    r6_free(self_p)
+    let self_dir: Handle = tool_directory()
     let r2: Handle = path_join_lit(self_dir, "runtime-stage6-vheap.o")
     if r6_file_exists(r2) != 0i64 {
       r6_free(self_dir)
