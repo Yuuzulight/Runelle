@@ -6135,6 +6135,45 @@ fn emit_ucomi(is_f32: i64, a: i64, b: i64) -> i64 {
   return modrm_rr(a, b)
 }
 
+fn emit_integer_compare(ty: i64, va: i64, vb: i64) -> i64 {
+  let w = if ty == TY_I32 { 0 } else { 1 }
+  let ra = load_vr_to_gpr(va, 0)
+  let cb = get(VR_CONST_BASE + vb)
+  if cb >= 0 && get(VR_MUT_BASE + vb) == 0 && c_is_s32(c_lo(cb), c_hi(cb)) != 0 {
+    emit_alu_ri(w, 7, ra, c_lo(cb), c_hi(cb)) // cmp ra, imm
+  } else {
+    let rb = load_vr_to_gpr(vb, 1)
+    emit_alu_rr(w, 0x39, ra, rb) // cmp ra, rb
+  }
+  return 0
+}
+
+// Only the already-evaluated comparison and a wrapping self-increment.
+// IR_CONST_I is rematerialized, so skipping its record emits no effects.
+// The join label remains a legal target. Other arms keep ordinary control flow.
+fn emit_conditional_count(i: i64, n: i64) -> i64 {
+  if get(G_TARGET) != 0 || get(F_LOOP_CNT) == 0 || i + 5 >= n ||
+     (ir_op(i) != IR_CMP_EQ && ir_op(i) != IR_CMP_NE) ||
+     (ir_ty(i) != TY_U64 && ir_ty(i) != TY_I64) ||
+     ir_op(i + 1) != IR_BR_IF_NOT || ir_op(i + 2) != IR_CONST_I ||
+     ir_ty(i + 2) != TY_U64 || ir_op(i + 3) != IR_ADD || ir_ty(i + 3) != TY_U64 ||
+     ir_op(i + 4) != IR_NOP || ir_op(i + 5) != IR_LABEL ||
+     ir_b(i + 1) != ir_a(i + 5) { return 0 }
+  let acc = ir_dst(i + 3)
+  let one = ir_dst(i + 2)
+  let cid = ir_a(i + 2)
+  if acc < 0 || acc != ir_a(i + 3) || get(VR_MUT_BASE + acc) == 0 ||
+     get(VR_REG_BASE + acc) < 0 || one != ir_b(i + 3) ||
+     get(VR_MUT_BASE + one) != 0 || get(VR_CONST_BASE + one) != cid ||
+     c_is_one(c_lo(cid), c_hi(cid)) == 0 { return 0 }
+  emit_integer_compare(ir_ty(i), ir_a(i), ir_b(i))
+  // RAX is reserved scratch. The comparison has consumed both inputs.
+  eb2(0x0F, if ir_op(i) == IR_CMP_EQ { 0x94 } else { 0x95 }) eb(0xC0)
+  eb2(0x0F, 0xB6) eb(0xC0) // movzx eax, al
+  emit_alu_rr(1, 0x01, get(VR_REG_BASE + acc), 0)
+  return 1
+}
+
 fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) -> i64 {
   // invert=0: branch if true; invert=1: branch if false
   if ty_is_float(ty) != 0 {
@@ -6176,16 +6215,8 @@ fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) ->
     emit_jcc_rel32(0x0A, lbl)
     return emit_jcc_rel32(0x05, lbl)
   }
-  let w = if ty == TY_I32 { 0 } else { 1 }
   let is_u = (ty == TY_U64 || ty == TY_HANDLE || ty == TY_BOOL)
-  let ra = load_vr_to_gpr(va, 0)
-  let cb = get(VR_CONST_BASE + vb)
-  if cb >= 0 && get(VR_MUT_BASE + vb) == 0 && c_is_s32(c_lo(cb), c_hi(cb)) != 0 {
-    emit_alu_ri(w, 7, ra, c_lo(cb), c_hi(cb)) // cmp ra, imm
-  } else {
-    let rb = load_vr_to_gpr(vb, 1)
-    emit_alu_rr(w, 0x39, ra, rb) // cmp ra, rb
-  }
+  emit_integer_compare(ty, va, vb)
   let mut cc = 0x04
   if op == IR_CMP_EQ { cc = if invert != 0 { 0x05 } else { 0x04 } }
   else if op == IR_CMP_NE { cc = if invert != 0 { 0x04 } else { 0x05 } }
@@ -6194,6 +6225,71 @@ fn emit_cmp_to_jcc(op: i64, ty: i64, va: i64, vb: i64, lbl: i64, invert: i64) ->
   else if op == IR_CMP_LE { cc = if is_u { (if invert != 0 { 0x07 } else { 0x06 }) } else { (if invert != 0 { 0x0F } else { 0x0E }) } }
   else if op == IR_CMP_GT { cc = if is_u { (if invert != 0 { 0x06 } else { 0x07 }) } else { (if invert != 0 { 0x0E } else { 0x0F }) } }
   return emit_jcc_rel32(cc, lbl)
+}
+
+// Require the frontend's tether prologue and a capacity in whole doubles.
+// Bound the search and stop at any intervening call. Both values are
+// immutable definitions; arbitrary pointer/length arguments do not qualify.
+fn has_double_tether(i: i64, ptr: i64, cap: i64) -> i64 {
+  if get(VR_MUT_BASE + ptr) != 0 || get(VR_MUT_BASE + cap) != 0 { return 0 }
+  let mut j = i - 1
+  while j >= 5 && j >= i - 64 {
+    let op = ir_op(j)
+    if op == IR_CALL || op == IR_CALL_IND || op == IR_SVC_CALL { return 0 }
+    if op == IR_DIV && ir_dst(j) == cap && ir_ty(j) == TY_U64 &&
+       ir_op(j - 1) == IR_CONST_I && ir_dst(j - 1) == ir_b(j) &&
+       ir_op(j - 2) == IR_CALL && ir_a(j - 2) == get(G_R6_LEN_FID) && ir_dst(j - 2) == ir_a(j) &&
+       ir_op(j - 3) == IR_CALL_ARG && ir_op(j - 4) == IR_CALL &&
+       ir_a(j - 4) == get(G_TETH_PTR_FID) && ir_dst(j - 4) == ptr &&
+       ir_op(j - 5) == IR_CALL_ARG && ir_a(j - 5) == ir_a(j - 3) {
+      let cid = ir_a(j - 1)
+      if c_hi(cid) == 0 && c_lo(cid) == 8 && get(VR_MUT_BASE + ir_b(j)) == 0 { return 1 }
+    }
+    j = j - 1
+  }
+  return 0
+}
+
+// Linux x86-64 guarantees SSE2. Other targets and all other shapes use
+// ordinary loads and pack. No reassociation, conversion or extra lanes.
+fn emit_double_pair(i: i64, n: i64, trap: i64) -> i64 {
+  if get(G_TARGET) != 0 || i + 6 >= n || ir_aux(i) != 0 ||
+     ir_op(i + 1) != IR_MEM_LOAD || ir_ty(i + 1) != TY_F64 || ir_aux(i + 1) != 3 ||
+     ir_op(i + 2) != IR_CONST_I || ir_ty(i + 2) != TY_U64 ||
+     ir_op(i + 3) != IR_ADD || ir_ty(i + 3) != TY_U64 ||
+     ir_op(i + 4) != IR_MEM_BOUNDS || ir_aux(i + 4) != 0 ||
+     ir_op(i + 5) != IR_MEM_LOAD || ir_ty(i + 5) != TY_F64 || ir_aux(i + 5) != 3 ||
+     ir_op(i + 6) != IR_VMAKE2 || ir_ty(i + 6) != TY_V2F64 { return 0 }
+  let idx = ir_a(i)
+  let cap = ir_b(i)
+  let ptr = ir_a(i + 1)
+  let one = ir_dst(i + 2)
+  let next = ir_dst(i + 3)
+  let cid = ir_a(i + 2)
+  if ir_b(i + 1) != idx || ir_a(i + 3) != idx || ir_b(i + 3) != one ||
+     get(VR_MUT_BASE + one) != 0 || c_is_one(c_lo(cid), c_hi(cid)) == 0 ||
+     ir_a(i + 4) != next || ir_b(i + 4) != cap ||
+     ir_a(i + 5) != ptr || ir_b(i + 5) != next ||
+     ir_a(i + 6) != ir_dst(i + 1) || ir_b(i + 6) != ir_dst(i + 5) ||
+     get(VR_MUT_BASE + next) != 0 || get(VR_END_BASE + next) != i + 5 ||
+     get(VR_END_BASE + ir_dst(i + 1)) != i + 6 || get(VR_END_BASE + ir_dst(i + 5)) != i + 6 ||
+     has_double_tether(i, ptr, cap) == 0 { return 0 }
+  // The first successful check proves idx+1 cannot wrap. No effects
+  // separate the two reads, and both lanes must fit before the load.
+  load_vr_to_gpr_copy(idx, 1)
+  load_vr_to_gpr_copy(cap, 2)
+  emit_alu_rr(1, 0x39, 1, 2)
+  emit_trap_jcc(0x03, trap)
+  eb2(0x48, 0x8D) eb2(0x41, 1) // lea rax,[rcx+1]
+  emit_alu_rr(1, 0x39, 0, 2)
+  emit_trap_jcc(0x03, trap)
+  load_vr_to_gpr_copy(ptr, 0)
+  let dr = get(VR_REG_BASE + ir_dst(i + 6))
+  let target = if dr >= 0 { dr } else { 15 }
+  eb(0x66) emit_rex(0, target, 0, 0) eb2(0x0F, 0x10)
+  eb(shl(target & 7, 3) | 4) eb(0xC8) // movupd xmm,[rax+rcx*8]
+  if dr < 0 && dr != -999999 { emit_store_rbp_xmm(2, spill_disp(dr), target) }
+  return 1
 }
 
 fn emit_fn_code(fid: i64) -> i64 {
@@ -6380,6 +6476,7 @@ fn emit_fn_code(fid: i64) -> i64 {
     if op >= IR_CMP_EQ && op <= IR_CMP_GE && i + 1 < n {
       let nop = ir_op(i + 1)
       if (nop == IR_BR_IF || nop == IR_BR_IF_NOT) && ir_a(i + 1) == dst && get(VR_END_BASE + dst) == i + 1 {
+        if emit_conditional_count(i, n) != 0 { i = i + 5 continue }
         emit_cmp_to_jcc(op, ty, a, b, ir_b(i + 1), if nop == IR_BR_IF_NOT { 1 } else { 0 })
         i = i + 2
         continue
@@ -6928,6 +7025,7 @@ fn emit_fn_code(fid: i64) -> i64 {
       modrm_rbp(target, -(sret_off + sret_bytes - a))
       if dr < 0 && dr != -999999 { emit_store_rbp_r64(spill_disp(dr), target) }
     } else if op == IR_MEM_BOUNDS {
+      if emit_double_pair(i, n, trap2) != 0 { i = i + 7 continue }
       if aux == 0 {
         load_vr_to_gpr_copy(a, 0)
         load_vr_to_gpr_copy(b, 1)
