@@ -32,8 +32,10 @@ function(scope_program name entry)
     target_sources(${name} PRIVATE dummy.c)
     target_link_libraries(${name} PRIVATE SDL2::SDL2-static)
   elseif(MSVC)
-    # Prevent CRT text translation of PNG and PCM bytes on stdout.
-    target_link_options(${name} PRIVATE binmode.obj)
+    # Rename the runtime main only within the exporter target. Its wrapper
+    # sets the descriptor mode before the first binary write.
+    target_compile_definitions(${name} PRIVATE main=scope_runtime_main)
+    target_sources(${name} PRIVATE windows-export.c)
   endif()
   set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/app")
 endfunction()

@@ -86,8 +86,8 @@ within the run. The native build uses CMake, the runner's platform SDK,
 and the SDL 2.32.4 source pinned in [SDL2.md](../../../experiments/SDL2.md).
 The job checks the source digest before extraction and builds SDL as a
 private static dependency of the monitor and failure control. The exporter
-uses MSVC's binary-mode startup object on Windows so the CRT preserves LF
-bytes in binary output.
+sets the open stdout descriptor to binary mode before entering the runtime
+on Windows so the CRT preserves LF bytes in PNG and PCM data.
 
 Only a successful native replay establishes execution on that target.
 The test archives just the binaries, extracts them outside the checkout,
