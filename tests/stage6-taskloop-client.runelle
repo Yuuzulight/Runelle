@@ -1,0 +1,228 @@
+program
+import s6_taskloop
+import s6_reactor
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, i: u64) -> i64
+extern fn r6_set64(h: Handle, i: u64, v: i64) -> i64
+extern fn r6_clock_ns() -> u64
+extern fn r6_sleep_ms(ms: i64) -> i64
+extern fn r6_atomic_load(a: Handle) -> i64
+extern fn r6_atomic_store(a: Handle, v: i64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_net_begin(ms: i64, token: u64) -> i64
+extern fn r6_net_end() -> i64
+extern fn r6_udp_bind(host: Handle, port: i64) -> Handle
+extern fn r6_udp_send(sock: Handle, host: Handle, port: i64, data: Handle) -> i64
+extern fn r6_udp_recv(sock: Handle, n: i64) -> Handle
+extern fn r6_net_port(sock: Handle) -> i64
+extern fn r6_net_close(sock: Handle) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+
+fn ctx(f: Handle) -> Handle { return Handle(u64(task_context(f))) }
+fn ref_at(h: Handle, n: u64) -> Handle { return Handle(u64(r6_get64(h,n))) }
+fn count(h: Handle, i: u64) -> i64 { return r6_set64(h,i,r6_get64(h,i) + 1) }
+
+fn cleanup(f: Handle) -> i64 {
+  let h = ctx(f)
+  count(h,0u64)
+  return r6_set64(h,1u64,task_status(f))
+}
+
+fn receive(f: Handle) -> i64 {
+  let h = ctx(f)
+  let sock = ref_at(h,2u64)
+  if task_pc(f) == 0 {
+    count(ref_at(h,3u64),2u64)
+    return task_poll(f,1,sock,1)
+  }
+  geis task_value(f) == 1
+  geis r6_net_begin(1000,0u64) == 0
+  let data = r6_udp_recv(sock,1)
+  geis r6_net_end() == 0
+  let expected = "x"
+  geis r6_str_eq(data,expected) == 1
+  r6_free(data)
+  r6_free(expected)
+  return 0
+}
+
+fn send_all(f: Handle) -> i64 {
+  let h = ctx(f)
+  geis r6_get64(h,2u64) == 32
+  if task_pc(f) == 0 { return task_sleep(f,1,4) }
+  let host = "127.0.0.1"
+  geis r6_net_begin(1000,0u64) == 0
+  let data = "x"
+  let mut i = 0u64
+  while i < 32u64 {
+    let sock = ref_at(ref_at(h,3u64 + i),2u64)
+    geis r6_udp_send(sock,host,r6_net_port(sock),data) == 1
+    i = i + 1u64
+  }
+  geis r6_net_end() == 0
+  r6_free(host)
+  r6_free(data)
+  return 0
+}
+
+fn sockets() -> i64 {
+  let h = r6_alloc(280u64)
+  r6_set64(h,0u64,0)
+  r6_set64(h,2u64,0)
+  let token = cancel_new()
+  let scope = loop_new(token,3000,1)
+  let host = "127.0.0.1"
+  let mut i = 0u64
+  while i < 32u64 {
+    let row = r6_alloc(32u64)
+    let sock = r6_udp_bind(host,0)
+    geis u64(sock) != 0u64
+    r6_set64(row,0u64,0)
+    r6_set64(row,2u64,i64(u64(sock)))
+    r6_set64(row,3u64,i64(u64(h)))
+    r6_set64(h,3u64 + i,i64(u64(row)))
+    geis loop_add(scope,receive,cleanup,i64(u64(row)),5000) == i64(i)
+    i = i + 1u64
+  }
+  geis loop_add(scope,send_all,cleanup,i64(u64(h)),5000) == 32
+  geis loop_run(scope) == 0
+  geis r6_get64(h,0u64) == 1
+  i = 0u64
+  while i < 32u64 {
+    let row = ref_at(h,3u64 + i)
+    geis r6_get64(row,0u64) == 1 && r6_get64(row,1u64) == 0
+    geis r6_net_close(ref_at(row,2u64)) == 0
+    r6_free(row)
+    i = i + 1u64
+  }
+  r6_free(h)
+  r6_free(host)
+  cancel_free(token)
+  return 0
+}
+
+fn short_job(arg: i64, token: Handle, deadline: i64) -> i64 {
+  geis cancel_is_cancelled(token) == 0 && deadline > i64(r6_clock_ns())
+  r6_sleep_ms(1)
+  return arg + 1
+}
+
+fn twice(f: Handle) -> i64 {
+  if task_pc(f) == 0 { return task_block(f,1,short_job,40) }
+  if task_pc(f) == 1 { return task_block(f,2,short_job,task_value(f)) }
+  geis task_value(f) == 42
+  return 0
+}
+
+// The helper cannot finish until an owner callback runs.
+fn handshake(arg: i64, token: Handle, deadline: i64) -> i64 {
+  let marker = Handle(u64(arg))
+  r6_atomic_store(marker,1)
+  while cancel_is_cancelled(token) == 0 && i64(r6_clock_ns()) < deadline {
+    r6_sleep_ms(1)
+  }
+  r6_atomic_store(marker,2)
+  return 5
+}
+
+fn launch(f: Handle) -> i64 {
+  geis task_pc(f) == 0
+  return task_block(f,1,handshake,r6_get64(ctx(f),2u64))
+}
+
+fn fail_after_start(f: Handle) -> i64 {
+  if r6_atomic_load(ref_at(ctx(f),2u64)) == 0 { return task_sleep(f,1,1) }
+  return 17
+}
+
+fn drained(f: Handle) -> i64 {
+  geis r6_atomic_load(ref_at(ctx(f),2u64)) == 2 && task_status(f) == -1
+  return cleanup(f)
+}
+
+fn sleeper(f: Handle) -> i64 {
+  geis task_pc(f) == 0
+  return task_sleep(f,1,5000)
+}
+
+fn forbidden(f: Handle) -> i64 {
+  return 23
+}
+
+fn invalid(f: Handle) -> i64 {
+  return task_poll(f,1,Handle(0u64),1)
+}
+
+fn fair(f: Handle) -> i64 {
+  let h = ctx(f)
+  if task_pc(f) == 0 {
+    count(h,2u64)
+    return task_yield(f,1)
+  }
+  geis r6_get64(h,2u64) == 64
+  return 0
+}
+
+fn main() -> i64 {
+  let before = r6_vheap_live_handles()
+  geis sockets() == 0
+  let token = cancel_new()
+  let h = r6_alloc(24u64)
+  let arg = i64(u64(h))
+  r6_set64(h,0u64,0)
+  r6_set64(h,2u64,0)
+  let many = loop_new(token,3000,1)
+  let mut i = 0
+  while i < 64 {
+    geis loop_add(many,fair,cleanup,arg,5000) == i
+    i = i + 1
+  }
+  geis loop_add(many,forbidden,cleanup,arg,5000) == -1
+  geis loop_run(many) == 0 && r6_get64(h,0u64) == 64
+  let jobs = loop_new(token,3000,2)
+  i = 0
+  while i < 12 {
+    geis loop_add(jobs,twice,cleanup,arg,5000) == i
+    i = i + 1
+  }
+  geis loop_run(jobs) == 0 && r6_get64(h,0u64) == 76
+  let marker = cancel_new()
+  r6_set64(h,2u64,i64(u64(marker)))
+  let inflight = loop_new(token,3000,1)
+  geis loop_add(inflight,launch,drained,arg,5000) == 0
+  geis loop_add(inflight,fail_after_start,cleanup,arg,5000) == 1
+  geis loop_run(inflight) == 17 && r6_get64(h,0u64) == 78
+  cancel_free(marker)
+  let sealed = loop_new(token,3000,1)
+  geis loop_add(sealed,forbidden,cleanup,arg,5000) == -1
+  geis loop_run(sealed) == 0 && r6_get64(h,0u64) == 78
+  cancel_free(token)
+  let fresh = cancel_new()
+  let cancelled = loop_new(fresh,3000,1)
+  geis loop_add(cancelled,forbidden,cleanup,arg,5000) == 0
+  cancel(fresh)
+  geis loop_run(cancelled) == -1 && r6_get64(h,1u64) == -1
+  cancel_free(fresh)
+  let timeout = cancel_new()
+  let expired = loop_new(timeout,0,1)
+  geis loop_add(expired,forbidden,cleanup,arg,5000) == -1
+  geis loop_run(expired) == 0
+  let short = loop_new(timeout,50,1)
+  geis loop_add(short,sleeper,cleanup,arg,5000) == 0
+  geis loop_run(short) == -2 && r6_get64(h,1u64) == -2
+  cancel_free(timeout)
+  let immediate = cancel_new()
+  let zero = loop_new(immediate,5000,1)
+  geis loop_add(zero,forbidden,cleanup,arg,0) == 0
+  geis loop_run(zero) == -2
+  cancel_free(immediate)
+  let stale = cancel_new()
+  let broken = loop_new(stale,5000,1)
+  geis loop_add(broken,invalid,cleanup,arg,5000) == 0
+  geis loop_run(broken) == -3 && r6_get64(h,0u64) == 82
+  cancel_free(stale)
+  r6_free(h)
+  geis r6_vheap_live_handles() == before
+  return 0
+}

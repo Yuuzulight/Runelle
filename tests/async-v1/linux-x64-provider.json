@@ -1,0 +1,23 @@
+{
+  "admission": "trusted-callbacks-only",
+  "files": {
+    "async-v1/async.o": "deb59a7c6565e4ca211c6fd7acc64f3137e77f318647456e18076132e5559597",
+    "async-v1/async.rmi": "59df586805bcca41501cd164d4867968aafdf127853b9b73942ecd2704824f06",
+    "async-v1/async.runelle": "5ad85f25092d86758fb8c2abccff42aed558719974ef950adfc73c8766506aae",
+    "async-v1/contract.json": "c8a4193f59234446c701c5982c487373ece3ecf3c1604a4b62b2d8b7e31679fb",
+    "async-v1/pool.o": "14c963ec1f0a197e44290280d9ce8a538acb79977e148700759fad82ca160cf7",
+    "async-v1/pool.rmi": "5db20de8357486d9e2191cba709d1062b4feade993fcc928f89b09253f776293",
+    "async-v1/reactor.o": "bb3c608b12a9d043429f5bb31c3a23b8e6ffbee52355cfcc105d246fe314192c",
+    "async-v1/reactor.rmi": "3ba357d9f8eba1a350cfd1e2b990da55b1f14574a6c5428080009107f19d9ce6",
+    "async-v1/runtime.o": "1fa00c2ba385fa716ceba5b23d3142ccaf2a71f2abc26ecc751ccbd58f6ddc53",
+    "bin/rc6": "9304b11362b785a1e3a5c4e5e5a228b466ae061177323fc02db8761478b93048",
+    "bin/rc6_3": "9304b11362b785a1e3a5c4e5e5a228b466ae061177323fc02db8761478b93048",
+    "bin/runelle2.target": "56d80307ea2096e8f1b334c236b171bd8279c2ff58515f63cf46d108f3f857f5",
+    "stdlib/stage6/pool.runelle": "a4b80306bbd62ff43ef7cf0750e474269c72075b2c5794afe5b2c54515cb99ad",
+    "stdlib/stage6/reactor.runelle": "01669443df0b1b04c6aef047dbb7a06bf29192fd31b78b0fec802000c67eb10d"
+  },
+  "module": "s6_async_v1",
+  "schema": "runelle.async-v1.provider.1",
+  "target": "x64-elf",
+  "wait": "synchronous-disarm-v1"
+}

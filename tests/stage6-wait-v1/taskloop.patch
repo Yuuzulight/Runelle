@@ -1,0 +1,145 @@
+diff --git a/taskloop.runelle b/taskloop.runelle
+index 59c15db..8f6aaa5 100644
+--- a/taskloop.runelle
++++ b/taskloop.runelle
+@@ -10,6 +10,7 @@ extern fn r6_set64(h: Handle, i: u64, x: i64) -> i64
+ extern fn r6_clock_ns() -> u64
+ extern fn r6_sleep_ms(n: i64) -> i64
+ extern fn r6_net_poll(sock: Handle, events: i64, ms: i64) -> i64
++extern fn r6_net_wait_v1(rows: Handle, count: i64, limit_ns: i64, token: Handle) -> i64
+ extern fn r6_atomic_new(x: i64) -> Handle
+ extern fn r6_atomic_store(h: Handle, x: i64) -> i64
+ extern fn r6_atomic_load(h: Handle) -> i64
+@@ -43,14 +44,14 @@ export fn loop_new(token: Handle, ms: i64, helpers: i64) -> Handle {
+ }
+
+ // Frame: step, cleanup, context, pc, value, state, deadline ns,
+-// wait parameter, event mask/helper argument, helper result, published, status, cancel token.
++// wait parameter, event mask/helper argument, helper result, published, status, cancel token, event bits.
+ // State 0 ready, 1 timer, 2 socket, 3 helper requested, 4 in flight, 5 terminal.
+ export fn loop_add(s: Handle, step: fn(Handle) -> i64, cleanup: fn(Handle) -> i64, ctx: i64, ms: i64) -> i64 {
+   let n = r6_get64(s,0u64)
+   if n >= 64 || r6_get64(s,4u64) != 0 || ms < 0 || ms > 60000 { return -1 }
+   let now = tl_now()
+   if now == 0 || now >= r6_get64(s,2u64) || cancel_is_cancelled(tl_ref(s,1u64)) != 0 { return -1 }
+-  let f = r6_alloc(104u64)
++  let f = r6_alloc(112u64)
+   r6_set64(f,0u64,i64(u64(step)))
+   r6_set64(f,1u64,i64(u64(cleanup)))
+   r6_set64(f,2u64,ctx)
+@@ -140,8 +141,58 @@ fn tl_finish(s: Handle, f: Handle, status: i64) -> i64 {
+   return 1
+ }
+
++// Dense triples are scoped to one pass. No callback runs between registration
++// and publication. Scratch slot 13 holds only this pass's readiness bits.
++fn tl_collect(s: Handle, rows: Handle, idle: i64) -> i64 {
++  let n = r6_get64(s,0u64)
++  let mut limit = r6_get64(s,2u64)
++  let mut count = 0
++  let mut i = 0
++  let mut helpers = 0
++  while i < n {
++    let f = tl_ref(s,6u64 + u64(i))
++    let state = r6_get64(f,5u64)
++    if state != 5 {
++      if r6_get64(f,6u64) < limit { limit = r6_get64(f,6u64) }
++      if state == 1 && r6_get64(f,7u64) < limit { limit = r6_get64(f,7u64) }
++      if state == 3 || state == 4 { helpers = 1 }
++      if state == 2 {
++        r6_set64(f,13u64,0)
++        let idx = u64(count) * 3u64
++        r6_set64(rows,idx,r6_get64(f,7u64))
++        r6_set64(rows,idx + 1u64,r6_get64(f,8u64))
++        count = count + 1
++      }
++    }
++    i = i + 1
++  }
++  if count == 0 {
++    if idle == 1 { r6_sleep_ms(1) }
++    return 0
++  }
++  if idle == 0 { limit = 0 }
++  if idle == 1 && helpers == 1 {
++    let now = tl_now()
++    if now == 0 { return -3 }
++    if limit > now + 1000000 { limit = now + 1000000 }
++  }
++  let ready = r6_net_wait_v1(rows,count,limit,tl_ref(s,1u64))
++  if ready <= 0 { return ready }
++  i = 0
++  let mut row = 0u64
++  while i < n {
++    let frame = tl_ref(s,6u64 + u64(i))
++    if r6_get64(frame,5u64) == 2 {
++      r6_set64(frame,13u64,r6_get64(rows,row + 2u64))
++      row = row + 3u64
++    }
++    i = i + 1
++  }
++  return ready
++}
++
+ // One owner arbitrates wake, cancellation and completion. Return 1 on progress.
+-fn tl_visit(s: Handle, f: Handle, wait_ms: i64) -> i64 {
++fn tl_visit(s: Handle, f: Handle, batch: i64) -> i64 {
+   let state = r6_get64(f,5u64)
+   if state == 4 {
+     // Even on timeout retain the frame until its helper has published.
+@@ -165,7 +216,10 @@ fn tl_visit(s: Handle, f: Handle, wait_ms: i64) -> i64 {
+     if tick < r6_get64(f,7u64) { return 0 }
+   }
+   if state == 2 {
+-    let events = r6_net_poll(tl_ref(f,7u64),r6_get64(f,8u64),wait_ms)
++    if batch < 0 { return tl_finish(s,f,batch) }
++    if r6_get64(f,13u64) == 0 { return 0 }
++    // Revalidate the generational token and readiness after intervening callbacks.
++    let events = r6_net_poll(tl_ref(f,7u64),r6_get64(f,8u64),0)
+     let after = tl_stop(s,f)
+     if after != 0 { return tl_finish(s,f,after) }
+     if events < 0 { return tl_finish(s,f,-3) }
+@@ -190,7 +244,7 @@ fn tl_visit(s: Handle, f: Handle, wait_ms: i64) -> i64 {
+ }
+
+ // Consumes scope and joins helpers. At most one callback per frame per pass.
+-// Only an idle pass can block on a socket, once for at most one millisecond.
++// Probe while runnable. Only an idle pass may block on the whole socket set.
+ export fn loop_run(s: Handle) -> i64 {
+   geis r6_get64(s,4u64) == 0
+   r6_set64(s,4u64,1)
+@@ -198,20 +252,16 @@ export fn loop_run(s: Handle) -> i64 {
+   let mut left = n
+   let mut start = 0
+   let mut idle = 0
++  let rows = r6_alloc(1536u64)
+   while left > 0 {
+     let mut progress = 0
+-    let mut waited = 0
++    let batch = tl_collect(s,rows,idle)
+     let mut i = 0
+     while i < n {
+       let f = tl_ref(s,6u64 + u64((start + i) % n))
+       let state = r6_get64(f,5u64)
+       if state != 5 {
+-        let mut ms = 0
+-        if idle == 1 && progress == 0 && waited == 0 && state == 2 {
+-          ms = 1
+-          waited = 1
+-        }
+-        progress = progress + tl_visit(s,f,ms)
++        progress = progress + tl_visit(s,f,batch)
+         if r6_get64(f,5u64) == 5 { left = left - 1 }
+       }
+       i = i + 1
+@@ -220,9 +270,9 @@ export fn loop_run(s: Handle) -> i64 {
+     idle = 0
+     if progress == 0 {
+       idle = 1
+-      if waited == 0 { r6_sleep_ms(1) }
+     }
+   }
++  r6_free(rows)
+   pool_shutdown(tl_ref(s,3u64))
+   let mut j = 0
+   while j < n {

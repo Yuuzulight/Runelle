@@ -1,0 +1,200 @@
+program
+import s6_taskloop
+import s6_reactor
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, i: u64) -> i64
+extern fn r6_set64(h: Handle, i: u64, v: i64) -> i64
+extern fn r6_clock_ns() -> u64
+extern fn r6_sleep_ms(ms: i64) -> i64
+extern fn r6_atomic_load(a: Handle) -> i64
+extern fn r6_atomic_store(a: Handle, v: i64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_net_begin(ms: i64, token: u64) -> i64
+extern fn r6_net_end() -> i64
+extern fn r6_udp_bind(host: Handle, port: i64) -> Handle
+extern fn r6_udp_send(sock: Handle, host: Handle, port: i64, data: Handle) -> i64
+extern fn r6_udp_recv(sock: Handle, n: i64) -> Handle
+extern fn r6_net_port(sock: Handle) -> i64
+extern fn r6_net_close(sock: Handle) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+
+extern fn r6_atomic_add(a: Handle, delta: i64) -> i64
+
+fn ctx(f: Handle) -> Handle { return Handle(u64(task_context(f))) }
+fn ref_at(h: Handle, n: u64) -> Handle { return Handle(u64(r6_get64(h,n))) }
+fn count(h: Handle, i: u64) -> i64 { return r6_set64(h,i,r6_get64(h,i) + 1) }
+
+fn cleanup(f: Handle) -> i64 {
+  let h = ctx(f)
+  count(h,0u64)
+  return r6_set64(h,1u64,task_status(f))
+}
+
+// Rotation visits the second task first on pass two, after the owner sampled
+// a writable socket. Exercise both cancellation and generation replacement
+// between poll return and callback dispatch. No old wake may run the step.
+fn park(f: Handle) -> i64 {
+  geis task_pc(f) == 0
+  let h = ctx(f)
+  return task_poll(f,1,ref_at(h,2u64),r6_get64(h,3u64))
+}
+
+fn interrupt(f: Handle) -> i64 {
+  if task_pc(f) == 0 { return task_yield(f,1) }
+  let h = ctx(f)
+  if r6_get64(h,4u64) == 0 {
+    cancel(ref_at(h,5u64))
+    return 0
+  }
+  let old = ref_at(h,2u64)
+  geis r6_net_close(old) == 0
+  let host = "127.0.0.1"
+  let replacement = r6_udp_bind(host,0)
+  geis u64(replacement) != 0u64 && u64(replacement) != u64(old)
+  r6_set64(h,2u64,i64(u64(replacement)))
+  r6_free(host)
+  return 0
+}
+
+fn wait_cases() -> i64 {
+  let host = "127.0.0.1"
+  let mut mode = 0
+  while mode < 3 {
+    let token = cancel_new()
+    let h = r6_alloc(48u64)
+    let sock = r6_udp_bind(host,0)
+    geis u64(sock) != 0u64
+    r6_set64(h,0u64,0)
+    r6_set64(h,2u64,i64(u64(sock)))
+    r6_set64(h,3u64,2)
+    r6_set64(h,4u64,mode)
+    r6_set64(h,5u64,i64(u64(token)))
+    let mut budget = 3000
+    if mode == 2 {
+      r6_set64(h,3u64,1)
+      budget = 50
+    }
+    let scope = loop_new(token,budget,1)
+    geis loop_add(scope,park,cleanup,i64(u64(h)),5000) == 0
+    if mode < 2 {
+      geis loop_add(scope,interrupt,cleanup,i64(u64(h)),5000) == 1
+    }
+    let status = loop_run(scope)
+    if mode == 0 { geis status == -1 && r6_get64(h,0u64) == 2 }
+    if mode == 1 { geis status == -3 && r6_get64(h,0u64) == 2 }
+    if mode == 2 { geis status == -2 && r6_get64(h,0u64) == 1 }
+    geis r6_get64(h,1u64) == status
+    geis r6_net_close(ref_at(h,2u64)) == 0
+    cancel_free(token)
+    r6_free(h)
+    mode = mode + 1
+  }
+  r6_free(host)
+  return 0
+}
+
+// The only helper waits for the socket consumer. The producer can run only
+// after the helper confirms it has started and both readers are parked.
+fn gate(arg: i64, token: Handle, deadline: i64) -> i64 {
+  let mark = Handle(u64(arg))
+  r6_atomic_store(mark,1)
+  while r6_atomic_load(mark) != 3 {
+    if cancel_is_cancelled(token) != 0 || i64(r6_clock_ns()) >= deadline { return -1 }
+    r6_sleep_ms(1)
+  }
+  return 42
+}
+
+fn busy(f: Handle) -> i64 {
+  if task_pc(f) == 0 { return task_block(f,1,gate,r6_get64(ctx(f),2u64)) }
+  geis task_value(f) == 42
+  return 0
+}
+
+fn reader(f: Handle) -> i64 {
+  let h = ctx(f)
+  let sock = ref_at(h,2u64)
+  let owner = ref_at(h,3u64)
+  if task_pc(f) == 0 {
+    count(owner,3u64)
+    return task_poll(f,1,sock,1)
+  }
+  geis task_value(f) == 1
+  geis r6_net_begin(1000,0u64) == 0
+  let got = r6_udp_recv(sock,1)
+  geis r6_net_end() == 0
+  let expected = "z"
+  geis r6_str_eq(got,expected) == 1
+  r6_free(expected)
+  r6_free(got)
+  r6_atomic_add(ref_at(owner,2u64),1)
+  return 0
+}
+
+fn producer(f: Handle) -> i64 {
+  let h = ctx(f)
+  geis r6_get64(h,3u64) == 2
+  if r6_atomic_load(ref_at(h,2u64)) == 0 { return task_sleep(f,1,1) }
+  let host = "127.0.0.1"
+  let data = "z"
+  geis r6_net_begin(1000,0u64) == 0
+  let mut i = 4u64
+  while i < 6u64 {
+    let sock = ref_at(h,i)
+    geis r6_udp_send(sock,host,r6_net_port(sock),data) == 1
+    i = i + 1u64
+  }
+  geis r6_net_end() == 0
+  r6_free(host)
+  r6_free(data)
+  return 0
+}
+
+fn progress() -> i64 {
+  let token = cancel_new()
+  let mark = cancel_new()
+  let scope = loop_new(token,3000,1)
+  let host = "127.0.0.1"
+  let h = r6_alloc(64u64)
+  r6_set64(h,0u64,0)
+  r6_set64(h,2u64,i64(u64(mark)))
+  r6_set64(h,3u64,0)
+  let mut i = 0u64
+  while i < 2u64 {
+    let sock = r6_udp_bind(host,0)
+    geis u64(sock) != 0u64
+    let row = r6_alloc(32u64)
+    r6_set64(row,0u64,0)
+    r6_set64(row,2u64,i64(u64(sock)))
+    r6_set64(row,3u64,i64(u64(h)))
+    r6_set64(h,4u64 + i,i64(u64(sock)))
+    r6_set64(h,6u64 + i,i64(u64(row)))
+    geis loop_add(scope,reader,cleanup,i64(u64(row)),5000) == i64(i)
+    i = i + 1u64
+  }
+  geis loop_add(scope,busy,cleanup,i64(u64(h)),5000) == 2
+  geis loop_add(scope,producer,cleanup,i64(u64(h)),5000) == 3
+  geis loop_run(scope) == 0 && r6_get64(h,0u64) == 2
+  i = 0u64
+  while i < 2u64 {
+    let saved = ref_at(h,6u64 + i)
+    geis r6_get64(saved,0u64) == 1 && r6_get64(saved,1u64) == 0
+    geis r6_net_close(ref_at(h,4u64 + i)) == 0
+    r6_free(saved)
+    i = i + 1u64
+  }
+  cancel_free(mark)
+  cancel_free(token)
+  r6_free(host)
+  r6_free(h)
+  return 0
+}
+
+fn main() -> i64 {
+  let before = r6_vheap_live_handles()
+  geis wait_cases() == 0
+  geis progress() == 0
+  geis r6_vheap_live_handles() == before
+  return 0
+}

@@ -1,0 +1,101 @@
+program
+import s6_taskloop
+import s6_reactor
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_get64(h: Handle, i: u64) -> i64
+extern fn r6_set64(h: Handle, i: u64, v: i64) -> i64
+extern fn r6_vheap_live_handles() -> u64
+extern fn r6_net_close(sock: Handle) -> i64
+extern fn r6_tcp_listen(host: Handle, port: i64) -> Handle
+extern fn r6_net_port(sock: Handle) -> i64
+extern fn r6_tcp_start_numeric_v1(host: Handle, port: i64) -> Handle
+extern fn r6_tcp_finish_v1(sock: Handle) -> i64
+
+fn ctx(f: Handle) -> Handle { return Handle(u64(task_context(f))) }
+fn ref_at(h: Handle, i: u64) -> Handle { return Handle(u64(r6_get64(h,i))) }
+
+// Row fields are port, pending or connected token, cleanup count, result.
+fn dial(f: Handle) -> i64 {
+  let h = ctx(f)
+  if task_pc(f) == 0 {
+    let host = "127.0.0.1"
+    let pending = r6_tcp_start_numeric_v1(host,r6_get64(h,0u64))
+    r6_free(host)
+    if u64(pending) == 0u64 { return 10 }
+    r6_set64(h,1u64,i64(u64(pending)))
+    return task_poll(f,1,pending,2)
+  }
+  let sock = ref_at(h,1u64)
+  let status = r6_tcp_finish_v1(sock)
+  if status < 0 { return 11 }
+  if status == 0 { return task_poll(f,1,sock,2) }
+  return 0
+}
+
+fn close_dial(f: Handle) -> i64 {
+  let h = ctx(f)
+  let sock = ref_at(h,1u64)
+  geis r6_get64(h,2u64) == 0
+  if u64(sock) != 0u64 {
+    geis r6_net_close(sock) == 0
+    geis r6_tcp_finish_v1(sock) == -1
+  }
+  r6_set64(h,2u64,1)
+  r6_set64(h,3u64,task_status(f))
+  return 0
+}
+
+fn stop(f: Handle) -> i64 {
+  cancel(ctx(f))
+  return 0
+}
+
+fn cancelled(f: Handle) -> i64 {
+  geis task_status(f) == -1
+  return 0
+}
+
+fn group(n: i64, abort: i64) -> i64 {
+  let host = "127.0.0.1"
+  let listener = r6_tcp_listen(host,0)
+  r6_free(host)
+  let port = r6_net_port(listener)
+  geis port > 0
+  let token = cancel_new()
+  let scope = loop_new(token,2000,1)
+  let rows = r6_alloc(u64(n) * 8u64)
+  let mut i = 0
+  while i < n {
+    let row = r6_alloc(32u64)
+    r6_set64(row,0u64,port)
+    r6_set64(row,1u64,0)
+    r6_set64(row,2u64,0)
+    r6_set64(rows,u64(i),i64(u64(row)))
+    geis loop_add(scope,dial,close_dial,i64(u64(row)),3000) == i
+    i = i + 1
+  }
+  if abort == 1 { geis loop_add(scope,stop,cancelled,i64(u64(token)),3000) == n }
+  let result = loop_run(scope)
+  geis result == 0 - abort
+  i = 0
+  while i < n {
+    let saved = ref_at(rows,u64(i))
+    geis r6_get64(saved,1u64) != 0
+    geis r6_get64(saved,2u64) == 1 && r6_get64(saved,3u64) == result
+    r6_free(saved)
+    i = i + 1
+  }
+  geis r6_net_close(listener) == 0
+  cancel_free(token)
+  r6_free(rows)
+  return 0
+}
+
+fn main() -> i64 {
+  let before = r6_vheap_live_handles()
+  geis group(16,0) == 0
+  geis group(4,1) == 0
+  geis r6_vheap_live_handles() == before
+  return 0
+}

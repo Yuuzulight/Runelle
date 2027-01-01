@@ -1,0 +1,49 @@
+{
+  "schema": "runelle.async-v1.checked.1",
+  "status": "declaration-only",
+  "provider_schema": "runelle.async-v1.provider.1",
+  "profile": "scalar-snapshot-v1",
+  "callback_identity": "local-definition-before-erasure",
+  "frame": "invocation-exclusive-loan",
+  "context": "copied-i64-without-handle-provenance",
+  "admission": {
+    "operation": "s6_async_v1.loop_add",
+    "arguments": ["scope", "step", "cleanup", "snapshot", "budget_ms"],
+    "negative": "caller-retains",
+    "nonnegative": "one-cleanup-obligation-to-scope",
+    "capacity": 64,
+    "max_ms": 60000
+  },
+  "roles": {
+    "step": {
+      "parameters": ["Handle"],
+      "result": "i64",
+      "reads": ["task_pc", "task_context"],
+      "tail_only": ["task_yield", "task_sleep"],
+      "terminal": "zero-or-at-least-two"
+    },
+    "cleanup": {
+      "parameters": ["Handle"],
+      "result": "i64",
+      "reads": ["task_status", "task_context"],
+      "tail_only": [],
+      "terminal": "zero"
+    },
+    "helper": {
+      "parameters": ["i64", "Handle", "i64"],
+      "result": "i64",
+      "enabled": false
+    }
+  },
+  "owner_calls": {
+    "s6_async_v1": ["loop_new", "loop_add", "loop_run"],
+    "s6_reactor": ["cancel_new", "cancel", "cancel_free"]
+  },
+  "unlisted_effects": "reject",
+  "wait": {
+    "model": "synchronous-disarm-v1",
+    "priority": ["latched", "cancel", "clock-error", "deadline", "ready"],
+    "retained_registration": false,
+    "allow_socket_admission": false
+  }
+}
