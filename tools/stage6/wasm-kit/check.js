@@ -113,6 +113,7 @@ function check(rc) {
   require('./check-axpy')(rc);
   require('./check-arena')(rc);
   require('./check-input')(rc);
+  require('./check-prefix')(rc);
 }
 module.exports = check;
 if (require.main === module) check(process.argv[2]);
