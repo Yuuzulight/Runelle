@@ -1,8 +1,8 @@
 # First program with the Runelle 2.0 draft SDK
 
-**Linux x64 · Stage 6 · R10 · `a3e2d2e0c7f7918c53c183744ba137c0ec2e03de`**
+**Linux x64 · Stage 6 · R10 · `52f02a39bdf8bdf17d79d3f9af66b088ca9521f2`**
 
-Linux x64 review kit SHA-256 `f86abe8f6c2ce0cb3142c05e0195d1790fe05b173c0b217e9548792a3d14afaa`. Verify this digest through an authenticated channel. This pin applies to one Linux build. Other hosts and toolchains require separate receipts.
+Linux x64 review kit SHA-256 `fdf838cb1e81e88d4a963ec1e4aec43bf62c642122241822a07f03fa433dca9c`. Verify this digest through an authenticated channel. This pin applies to one Linux build. Other hosts and toolchains require separate receipts.
 Use this guide with a trusted target-linked kit supplied for this review.
 The [stable v1.2.0 downloads](https://github.com/Yuuzulight/Runelle/releases/tag/v1.2.0)
 use a separate toolchain and edition. They do not supply this draft.
@@ -26,7 +26,7 @@ prefix and keep the whole installed tree together.
 
 ```sh
 set -eu
-test "${SDK_SHA256:?missing trusted kit digest}" = "f86abe8f6c2ce0cb3142c05e0195d1790fe05b173c0b217e9548792a3d14afaa"
+test "${SDK_SHA256:?missing trusted kit digest}" = "fdf838cb1e81e88d4a963ec1e4aec43bf62c642122241822a07f03fa433dca9c"
 printf '%s  kit.tar.gz\n' "${SDK_SHA256:?missing trusted kit digest}" | sha256sum -c -
 tar -xzf kit.tar.gz
 cd runelle-2.0.0-stage6-linux-x64
@@ -35,7 +35,7 @@ import json
 from pathlib import Path
 m = json.loads(Path("MANIFEST.json").read_bytes())
 if (m["gitSha"], m["version"], m["target"], m["compiler"]["kind"]) != (
-    "a3e2d2e0c7f7918c53c183744ba137c0ec2e03de", "2.0.0", "linux-x64", "executable"
+    "52f02a39bdf8bdf17d79d3f9af66b088ca9521f2", "2.0.0", "linux-x64", "executable"
 ):
     raise SystemExit("Wrong SDK revision, target or compiler kind")
 PY
