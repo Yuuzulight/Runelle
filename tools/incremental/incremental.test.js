@@ -57,17 +57,17 @@ function copyAllStdlib(destDir) {
   return { modeBFiles, stage4Files };
 }
 
-test('1. Real Runelle stdlib (all 9 Mode B + all 42 Stage-4 = 51 modules): cold check, comment invariance, exact leaf & SCC invalidation', () => {
+test('1. Real Runelle stdlib (all 9 Mode B + all 50 Stage-4 = 59 modules): cold check, comment invariance, exact leaf & SCC invalidation', () => {
   const tmp = makeTempDir('runelle-stdlib-inc-');
   try {
     const { modeBFiles, stage4Files } = copyAllStdlib(tmp);
     assert.equal(modeBFiles.length, 9);
-    assert.equal(stage4Files.length, 42);
+    assert.equal(stage4Files.length, 50);
 
-    // Cold full check of all 51 real stdlib modules
+    // Cold full check of all 59 real stdlib modules
     const cold = runIncrementalCheck([tmp]);
-    assert.equal(cold.ok, true, `Expected all 51 stdlib modules to pass: ${JSON.stringify(cold.diagnostics)}`);
-    assert.equal(cold.filesScanned, 51);
+    assert.equal(cold.ok, true, `Expected all 59 stdlib modules to pass: ${JSON.stringify(cold.diagnostics)}`);
+    assert.equal(cold.filesScanned, 59);
     assert.ok(cold.totalDefs >= 350, `Expected >= 350 stdlib defs, got ${cold.totalDefs}`);
     assert.equal(cold.checkedDefs, cold.totalDefs);
     assert.equal(cold.cachedDefs, 0);
@@ -140,12 +140,12 @@ test('1. Real Runelle stdlib (all 9 Mode B + all 42 Stage-4 = 51 modules): cold 
         `Expected ${id} to be transitively invalidated`,
       );
     }
-    // Unrelated modules (csv, json, math, scalar, utf8, and all 42 stage4 modules) MUST be skipped!
+    // Unrelated modules (csv, json, math, scalar, utf8, and all 50 stage4 modules) MUST be skipped!
     assert.ok(!boundsEdit.checkedDefIds.includes('bounds::validSpan'), 'Unrelated def in same file skipped');
     assert.ok(!boundsEdit.checkedDefIds.some(id => id.startsWith('math::')), 'Unrelated math module skipped');
     assert.ok(!boundsEdit.checkedDefIds.some(id => id.startsWith('json::')), 'Unrelated json module skipped');
     assert.ok(!boundsEdit.checkedDefIds.some(id => id.startsWith('vec::')), 'Unrelated stage4 module skipped');
-    // 51 real stdlib modules: keep 200ms ceiling unless shared-runner load requires adjustment.
+    // 59 real stdlib modules: keep 200ms ceiling unless shared-runner load requires adjustment.
     assert.ok(boundsEdit.elapsedMs < 200, `Expected < 200ms, got ${boundsEdit.elapsedMs}ms`);
 
     // 1-line semantic edit inside Stage-4 3-way mutual recursion SCC (`json_dom::jdom_i_parse_object`)
@@ -727,7 +727,7 @@ grant art test_double() -> Int {
     assert.equal(jb.synthetic.actualDefs, 120);
     assert.equal(jb.synthetic.commentEditCheck.checkedDefs, 0);
     assert.equal(jb.synthetic.leafEditCheck.under100ms, true);
-    assert.equal(jb.realStdlib.totalFiles, 51);
+    assert.equal(jb.realStdlib.totalFiles, 59);
     assert.equal(jb.realStdlib.commentEditCheck.checkedDefs, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

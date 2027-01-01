@@ -4,9 +4,10 @@
  * Kept separate from runtime-stage4-sys64.c so sys64 preserves its exact
  * historical 71-symbol ABI contract.
  *
- * Exports exactly 46 pure-C11, zero-libm primitives:
- *   - f64 (33): r4_f64_new, r4_f64_from_i32, r4_f64_to_i32, r4_f64_lo, r4_f64_hi,
- *               r4_f64_free, r4_f64_from_f32_bits, r4_f64_to_f32_bits,
+ * Exports exactly 50 pure-C11, zero-libm primitives:
+ *   - f64 (35): r4_f64_new, r4_f64_from_i32, r4_f64_to_i32, r4_f64_from_u64,
+ *               r4_f64_to_u64, r4_f64_lo, r4_f64_hi, r4_f64_free,
+ *               r4_f64_from_f32_bits, r4_f64_to_f32_bits,
  *               r4_f64_add, r4_f64_sub, r4_f64_mul, r4_f64_div, r4_f64_mod,
  *               r4_f64_neg, r4_f64_abs, r4_f64_floor, r4_f64_ceil, r4_f64_round,
  *               r4_f64_sqrt, r4_f64_exp, r4_f64_log, r4_f64_pow,
@@ -15,9 +16,9 @@
  *               r4_f64_format, r4_f64_to_fixed
  *   - u64 (6):  r4_u64_add_wrap, r4_u64_sub_wrap, r4_u64_mul_wrap,
  *               r4_u64_from_u32, r4_u64_parse, r4_u64_format
- *   - f32 (7):  r4_f32_parse_bits, r4_f32_format_bits, r4_f32_neg_bits,
+ *   - f32 (9):  r4_f32_parse_bits, r4_f32_format_bits, r4_f32_neg_bits,
  *               r4_f32_abs_bits, r4_f32_floor_bits, r4_f32_ceil_bits,
- *               r4_f32_round_bits
+ *               r4_f32_round_bits, r4_f32_from_u64_bits, r4_f32_to_u64
  *
  * Uses only public r4_alloc/r4_len/r4_get8/r4_set8/r4_abort from runtime-stage4.c
  * and public r4_i64_new/r4_i64_lo/r4_i64_hi from runtime-stage4-sys64.c.
@@ -614,4 +615,34 @@ int32_t r4_f32_round_bits(int32_t bits) {
     float r = (float)r4sc_f64_round_v((double)f);
     memcpy(&u, &r, sizeof(u));
     return (int32_t)u;
+}
+
+int32_t r4_f64_from_u64(int32_t u64_h) {
+    return r4sc_f64_alloc((double)r4sc_u64_bits(u64_h));
+}
+
+int32_t r4_f64_to_u64(int32_t f64_h) {
+    double v = r4sc_f64_get(f64_h);
+    if (r4sc_f64_is_nan(v) || v <= 0.0) return r4sc_u64_alloc(0ULL);
+    if (v >= r4sc_f64_from_bits(0x43F0000000000000ULL)) return r4sc_u64_alloc(0xFFFFFFFFFFFFFFFFULL);
+    return r4sc_u64_alloc((uint64_t)v);
+}
+
+int32_t r4_f32_from_u64_bits(int32_t u64_h) {
+    float f = (float)r4sc_u64_bits(u64_h);
+    uint32_t u = 0U;
+    memcpy(&u, &f, sizeof(u));
+    return (int32_t)u;
+}
+
+int32_t r4_f32_to_u64(int32_t f32_bits) {
+    float f = 0.0f;
+    uint32_t u = (uint32_t)f32_bits;
+    memcpy(&f, &u, sizeof(f));
+    if ((u & 0x7FFFFFFFU) > 0x7F800000U || f <= 0.0f) return r4sc_u64_alloc(0ULL);
+    float lim = 0.0f;
+    uint32_t lim_u = 0x5F800000U;
+    memcpy(&lim, &lim_u, sizeof(lim));
+    if (f >= lim) return r4sc_u64_alloc(0xFFFFFFFFFFFFFFFFULL);
+    return r4sc_u64_alloc((uint64_t)f);
 }

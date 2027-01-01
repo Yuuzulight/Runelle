@@ -187,7 +187,7 @@ test('Zero-Node native runelle CLI (rc4_3 & rc4opt_3) + reproducible release pac
     assert.equal(verBase.status, 0);
     assert.equal(verOpt.status, 0);
     assert.equal(verBase.stdout.toString(), verOpt.stdout.toString());
-    assert.match(verOpt.stdout.toString(), /runelle 1\.1\.0/);
+    assert.match(verOpt.stdout.toString(), /runelle 1\.2\.0/);
 
     const helpRes = runBounded(tc.cliBin, ['help'], { env: cliEnv });
     assert.equal(helpRes.status, 0);
@@ -200,7 +200,7 @@ test('Zero-Node native runelle CLI (rc4_3 & rc4opt_3) + reproducible release pac
     assert.equal(runBounded(tc.cliBin, ['init', spellProj, 'demo-spell', '--spell'], { env: cliEnv }).status, 0);
     const stdPkgText = fs.readFileSync(path.join(stdProj, 'runelle.pkg'), 'utf8');
     assert.match(stdPkgText, /edition = 2026/);
-    assert.match(stdPkgText, /min_runelle = 1\.1\.0/);
+    assert.match(stdPkgText, /min_runelle = 1\.2\.0/);
     assert.ok(fs.existsSync(path.join(spellProj, 'src/main.runelle')));
 
     // 5. fmt & fmt --check (idempotent)
@@ -404,7 +404,7 @@ test('Zero-Node native runelle CLI (rc4_3 & rc4opt_3) + reproducible release pac
 
     const installedVer = runBounded(path.join(installDir, 'bin/runelle'), ['version'], { env: cliEnv });
     assert.equal(installedVer.status, 0);
-    assert.match(installedVer.stdout.toString(), /runelle 1\.1\.0/);
+    assert.match(installedVer.stdout.toString(), /runelle 1\.2\.0/);
 
     const badSums = path.join(workDir, 'BAD_SHA256SUMS');
     fs.writeFileSync(badSums, `${'0'.repeat(64)}  runelle-1.2.3-linux-x64.tar.gz\n`);

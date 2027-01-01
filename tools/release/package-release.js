@@ -15,13 +15,13 @@ const zlib = require('node:zlib');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const DEFAULT_EPOCH = 1704067200; // 2024-01-01T00:00:00Z
-const DEFAULT_VERSION = '1.1.0';
+const DEFAULT_VERSION = '1.2.0';
 
 const TARGETS = Object.freeze({
   'linux-x64': {
     format: 'tar.gz',
     exeExt: '',
-    binaries: ['runelle', 'rc4_3', 'rc4opt_3', 'rc5opt_3', 'runellec5-unified', 'runelle-pkg', 'runelle-lsp', 'runelle-registry', 'runelle-bindgen', 'runelle-cdylib', 'runellec-ptx', 'runellec-spirv', 'runellec4-wasm', 'rc4-win64', 'rc4-arm64', 'rc4-dwarf'],
+    binaries: ['runelle', 'rc4_3', 'rc4opt_3', 'rc5opt_3', 'runellec5-unified', 'runellec4-front', 'runelle-pkg', 'runelle-lsp', 'runelle-registry', 'runelle-bindgen', 'runelle-cdylib', 'runellec-ptx', 'runellec-spirv', 'runellec4-wasm', 'rc4-win64', 'rc4-arm64', 'rc4-dwarf'],
   },
   'linux-arm64': {
     format: 'tar.gz',
@@ -193,10 +193,10 @@ function collectTargetEntries(target, version, binDir) {
   addFile(path.join(REPO_ROOT, 'README.md'), 'README.md');
   addFile(path.join(REPO_ROOT, 'LICENSE'), 'LICENSE');
 
-  // Stdlib: 9 core + 42 stage4 (51 total)
+  // Stdlib: 9 core + 50 stage4 (59 total)
   collectFilesRecursive(path.join(REPO_ROOT, 'stdlib'), `${rootPrefix}/stdlib`, entries);
 
-  // Runtime C sources (13 Stage-4/5 runtimes) and 23 compilers/tools/scripts
+  // Runtime C sources (16 Stage-4/5 runtimes) and 23 compilers/tools/scripts
   for (const rtFile of [
     'runtime-stage4.c',
     'runtime-stage4-portable.c',

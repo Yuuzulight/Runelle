@@ -10,10 +10,10 @@ const { spawnSync } = require('node:child_process');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const STAGE4_DIR = path.join(REPO_ROOT, 'bootstrap/linux/x64/stage4');
 const STDLIB4_DIR = path.join(REPO_ROOT, 'stdlib/stage4');
-const BIN_DIR = path.join(os.homedir(), '.local/runelle/bin');
-const RC4OPT = path.join(BIN_DIR, 'rc4opt_3');
-const RT4_OBJ = path.join(BIN_DIR, 'runtime-stage4.o');
-const RT4_CLI_OBJ = path.join(BIN_DIR, 'runtime-stage4-cli.o');
+const { bootstrapStage4Compilers } = require(path.join(REPO_ROOT, 'tools/ci/stage4-cross-verify.js'));
+
+const BIN_DIR = process.env.RUNELLE_BIN_DIR || path.join(os.homedir(), '.local/runelle/bin');
+const NATIVE_SKIP = process.platform !== 'linux' || process.arch !== 'x64';
 
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, {
@@ -54,11 +54,39 @@ function parseLspFrames(raw) {
 
 function buildToolchain(tmpDir) {
   const cc = process.env.RUNELLE_CC || 'cc';
+  let binDir = BIN_DIR;
+  let rc4Opt = path.join(binDir, 'rc4opt_3');
+  let rt4Obj = path.join(binDir, 'runtime-stage4.o');
+  let rt4CliObj = path.join(binDir, 'runtime-stage4-cli.o');
+
+  if (!fs.existsSync(rt4Obj)) {
+    rt4Obj = path.join(tmpDir, 'runtime-stage4.o');
+    const r = run(cc, ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(STAGE4_DIR, 'runtime-stage4.c'), '-o', rt4Obj]);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  if (!fs.existsSync(rt4CliObj)) {
+    rt4CliObj = path.join(tmpDir, 'runtime-stage4-cli.o');
+    const r = run(cc, ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(STAGE4_DIR, 'runtime-stage4-cli.c'), '-o', rt4CliObj]);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  if (!fs.existsSync(rc4Opt)) {
+    const boot = bootstrapStage4Compilers(path.join(tmpDir, 's4-boot'), ['linux-x64']);
+    const optSrc = fs.readFileSync(path.join(STAGE4_DIR, 'runellec4-opt.runelle'));
+    const optObj = path.join(tmpDir, 'rc4opt_3.o');
+    rc4Opt = path.join(tmpDir, 'rc4opt_3');
+    const comp = spawnSync(boot['linux-x64'], [], { input: optSrc, maxBuffer: 32 * 1024 * 1024, timeout: 60000 });
+    assert.equal(comp.status, 0, (comp.stderr || '').toString('utf8'));
+    fs.writeFileSync(optObj, comp.stdout);
+    const link = run(cc, ['-Wl,-z,noexecstack', rt4Obj, optObj, '-o', rc4Opt]);
+    assert.equal(link.status, 0, link.stderr);
+    binDir = tmpDir;
+  }
+
   const scalarObj = path.join(tmpDir, 'runtime-stage4-scalar.o');
   const sys64Obj = path.join(tmpDir, 'runtime-stage4-sys64.o');
-  let r = run(cc, ['-O2', '-c', path.join(STAGE4_DIR, 'runtime-stage4-scalar.c'), '-o', scalarObj]);
+  let r = run(cc, ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic', '-c', path.join(STAGE4_DIR, 'runtime-stage4-scalar.c'), '-o', scalarObj]);
   assert.equal(r.status, 0, r.stderr);
-  r = run(cc, ['-O2', '-c', path.join(STAGE4_DIR, 'runtime-stage4-sys64.c'), '-o', sys64Obj]);
+  r = run(cc, ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(STAGE4_DIR, 'runtime-stage4-sys64.c'), '-o', sys64Obj]);
   assert.equal(r.status, 0, r.stderr);
 
   const compileStage4 = (srcPath, extraObjs, outBin, libs = []) => {
@@ -72,10 +100,10 @@ function buildToolchain(tmpDir) {
       inputBuf = fs.readFileSync(srcPath);
     }
     const objPath = `${outBin}.o`;
-    const comp = spawnSync(RC4OPT, [], { input: inputBuf, maxBuffer: 32 * 1024 * 1024, timeout: 60000 });
-    assert.equal(comp.status, 0, comp.stderr.toString('utf8'));
+    const comp = spawnSync(rc4Opt, [], { input: inputBuf, maxBuffer: 32 * 1024 * 1024, timeout: 60000 });
+    assert.equal(comp.status, 0, (comp.stderr || '').toString('utf8'));
     fs.writeFileSync(objPath, comp.stdout);
-    const link = run(cc, ['-Wl,-z,noexecstack', RT4_OBJ, ...extraObjs, objPath, '-o', outBin, '-lm']);
+    const link = run(cc, ['-Wl,-z,noexecstack', rt4Obj, ...extraObjs, objPath, '-o', outBin, '-lm']);
     assert.equal(link.status, 0, link.stderr);
     return outBin;
   };
@@ -89,11 +117,11 @@ function buildToolchain(tmpDir) {
   );
   const cliBin = compileStage4(
     path.join(STAGE4_DIR, 'runelle-cli.runelle'),
-    [RT4_CLI_OBJ],
+    [rt4CliObj],
     path.join(tmpDir, 'runelle-cli'),
     ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash']
   );
-  return { cc, scalarObj, sys64Obj, frontBin, lspBin, cliBin };
+  return { cc, binDir, rc4Opt, rt4Obj, rt4CliObj, scalarObj, sys64Obj, frontBin, lspBin, cliBin };
 }
 
 function compileAndRunFront(tc, tmpDir, name, source, opts = {}) {
@@ -119,7 +147,7 @@ function compileAndRunFront(tc, tmpDir, name, source, opts = {}) {
   fs.writeFileSync(s4Path, combined);
   const objPath = path.join(tmpDir, `${name}.o`);
   const binPath = path.join(tmpDir, `${name}.bin`);
-  const comp = spawnSync(RC4OPT, [], { input: combined, maxBuffer: 16 * 1024 * 1024, timeout: 30000 });
+  const comp = spawnSync(tc.rc4Opt, [], { input: combined, maxBuffer: 16 * 1024 * 1024, timeout: 30000 });
   if (opts.expectCompileFail) {
     assert.notEqual(comp.status, 0, `${name}: expected rc4opt_3 failure\n--- lowered ---\n${lowered.stdout.toString('utf8')}`);
     return { status: comp.status, stderr: comp.stderr.toString('utf8'), lowered: lowered.stdout.toString('utf8') };
@@ -127,14 +155,14 @@ function compileAndRunFront(tc, tmpDir, name, source, opts = {}) {
   assert.equal(comp.status, 0, `${name} rc4opt_3 failed:\n${comp.stderr.toString('utf8')}\n--- lowered ---\n${lowered.stdout.toString('utf8')}`);
   fs.writeFileSync(objPath, comp.stdout);
   const extra = opts.withScalar ? [tc.sys64Obj, tc.scalarObj] : [];
-  const link = run(tc.cc, ['-Wl,-z,noexecstack', RT4_OBJ, ...extra, objPath, '-o', binPath, '-lm']);
+  const link = run(tc.cc, ['-Wl,-z,noexecstack', tc.rt4Obj, ...extra, objPath, '-o', binPath, '-lm']);
   assert.equal(link.status, 0, `${name} link failed:\n${link.stderr}`);
   const execRes = run(binPath, []);
   assert.equal(execRes.status, opts.expectExit ?? 0, `${name} exit=${execRes.status} stderr=${execRes.stderr}`);
   return { ...execRes, lowered: lowered.stdout.toString('utf8') };
 }
 
-test('Stage-4 Spell & Standard ergonomics, distinct Fate features, LSP, CLI, and grammar', async (t) => {
+test('Stage-4 Spell & Standard ergonomics, distinct Fate features, LSP, and CLI', { skip: NATIVE_SKIP }, async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-erg-'));
   let tc;
   try {
@@ -439,6 +467,73 @@ fn main() -> Int {
 `, { expectFrontFail: true, withScalar: true });
     });
 
+    await t.test('6b. Full 64-bit u64 <-> f64 / f32 conversions & edge clamping', () => {
+      const src = `
+system
+extern art r4_print_h(h: Int) -> Int
+extern art r4_write(b: Int) -> Int
+
+art main() -> Int {
+  // f64 <-> u64 full 64-bit range
+  bind f_5b: f64 = 5000000000u64 into f64
+  bind u_5b: u64 = 5000000000.0 into u64
+  geis f_5b == 5000000000.0
+  geis u_5b == 5000000000u64
+  bind f_max: f64 = 18446744073709551615u64 into f64
+  bind u_max_back: u64 = f_max into u64
+  geis f_max == 18446744073709551616.0
+  geis u_max_back == 18446744073709551615u64
+  bind u_neg: u64 = (-5.0) into u64
+  bind u_nan: u64 = (0.0 / 0.0) into u64
+  geis u_neg == 0u64
+  geis u_nan == 0u64
+
+  // f32 <-> u64 full 64-bit range
+  bind f32_5b: f32 = 5000000000u64 into f32
+  bind u_from_f32_5b: u64 = f32_5b into u64
+  geis u_from_f32_5b > 4999000000u64 && u_from_f32_5b < 5001000000u64
+  bind f32_max: f32 = 18446744073709551615u64 into f32
+  bind u_from_f32_max: u64 = f32_max into u64
+  geis u_from_f32_max == 18446744073709551615u64
+  bind u_f32_neg: u64 = (-5.0f32) into u64
+  bind u_f32_nan: u64 = (0.0f32 / 0.0f32) into u64
+  geis u_f32_neg == 0u64
+  geis u_f32_nan == 0u64
+
+  r4_print_h(aria"u5b={u_5b},fmax={f_max},umax={u_max_back},neg={u_neg},nan={u_nan},f32max={u_from_f32_max},f32neg={u_f32_neg},f32nan={u_f32_nan}")
+  r4_write(10)
+  return 0
+}
+`;
+      const res = compileAndRunFront(tc, tmpDir, 'u64_float64_32', src, { withScalar: true });
+      assert.equal(
+        res.stdout,
+        'u5b=5000000000,fmax=1.8446744073709552e+19,umax=18446744073709551615,neg=0,nan=0,f32max=18446744073709551615,f32neg=0,f32nan=0\n'
+      );
+
+      // Verify scalar64.runelle wrapper symbols compile cleanly alongside into casts (zero duplicate externs)
+      const wrapSrc = `
+program
+extern fn r4_print_h(h: Int) -> Int
+extern fn r4_write(b: Int) -> Int
+fn main() -> Int {
+  let u: u64 = 5000000000u64
+  let fh = f64_from_u64(u)
+  let ub = f64_to_u64(fh)
+  geis ub == 5000000000u64
+  let fb = f32_from_u64(18446744073709551615u64)
+  let ufb = f32_to_u64(fb)
+  geis ufb == 18446744073709551615u64
+  let _cast_back: u64 = (fh as f64) as u64
+  r4_print_h("SCALAR64_WRAP_OK")
+  r4_write(10)
+  return 0
+}
+`;
+      const wrapRes = compileAndRunFront(tc, tmpDir, 'u64_float_wrap', wrapSrc, { libs: ['scalar64'], withScalar: true });
+      assert.equal(wrapRes.stdout, 'SCALAR64_WRAP_OK\n');
+    });
+
     await t.test('7. sealed/seal encapsulation across module/domain boundaries + element/aspect parity', () => {
       const sealDir = path.join(tmpDir, 'seal');
       fs.mkdirSync(sealDir, { recursive: true });
@@ -580,7 +675,7 @@ art main() -> Int { return 0 }
     });
 
     await t.test('10. Native runelle-cli fmt, check, doc, and idempotent bidirectional migrate', () => {
-      const env = { ...process.env, RUNELLE_BIN_DIR: BIN_DIR };
+      const env = { ...process.env, RUNELLE_BIN_DIR: tc.binDir };
       const fmtFile = path.join(tmpDir, 'fmt_test.runelle');
       fs.writeFileSync(fmtFile, 'system\nart main() -> Int {\nbind s = aria"x={Foo::bar(1..=3)} {{ok}}"\nreturn 0\n}\n');
       assert.equal(run(tc.cliBin, ['fmt', fmtFile], { env }).status, 0);
@@ -671,17 +766,17 @@ art main() -> Int { return 0 }
       assert.equal(stdRound, stdOrig);
       assert.equal(run(tc.cliBin, ['migrate', migFile, '--check', '--to-standard'], { env }).status, 0, 'to-standard must be idempotent');
     });
-
-    await t.test('11. tmLanguage.json is valid JSON and excludes verse/crest', () => {
-      const raw = fs.readFileSync(path.join(REPO_ROOT, 'editors/vscode/syntaxes/runelle.tmLanguage.json'), 'utf8');
-      const g = JSON.parse(raw);
-      assert.ok(g.repository['interpolated-strings']);
-      assert.doesNotMatch(raw, /\b(verse|crest)\b/);
-      for (const tok of ['aria', 'trace', 'sigil', 'attune', 'with', 'access', 'project', 'from', 'cast', 'into', 'seal', 'sealed']) {
-        assert.ok(raw.includes(tok), `grammar missing ${tok}`);
-      }
-    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('tmLanguage.json is valid JSON and excludes verse/crest', () => {
+  const raw = fs.readFileSync(path.join(REPO_ROOT, 'editors/vscode/syntaxes/runelle.tmLanguage.json'), 'utf8');
+  const g = JSON.parse(raw);
+  assert.ok(g.repository['interpolated-strings']);
+  assert.doesNotMatch(raw, /\b(verse|crest)\b/);
+  for (const tok of ['aria', 'trace', 'sigil', 'attune', 'with', 'access', 'project', 'from', 'cast', 'into', 'seal', 'sealed']) {
+    assert.ok(raw.includes(tok), `grammar missing ${tok}`);
   }
 });

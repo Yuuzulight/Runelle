@@ -11,12 +11,14 @@ const path = require('node:path');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const STAGE4_DIR = path.join(REPO_ROOT, 'bootstrap', 'linux', 'x64', 'stage4');
 const RC5_SRC = path.join(STAGE4_DIR, 'runellec5-opt.runelle');
+const RC4_OPT_SRC = path.join(STAGE4_DIR, 'runellec4-opt.runelle');
 const RC5_WIN64_SRC = path.join(STAGE4_DIR, 'runellec5-win64-opt.runelle');
 const RC5_ARM64_SRC = path.join(STAGE4_DIR, 'runellec5-arm64-opt.runelle');
 const RT4_SRC = path.join(STAGE4_DIR, 'runtime-stage4.c');
 const RT5_FAST_SRC = path.join(STAGE4_DIR, 'runtime-stage4-fast.c');
 const RT4_SYS64_SRC = path.join(STAGE4_DIR, 'runtime-stage4-sys64.c');
 const RT4_SCALAR_SRC = path.join(STAGE4_DIR, 'runtime-stage4-scalar.c');
+const { bootstrapStage4Compilers } = require(path.join(REPO_ROOT, 'tools', 'ci', 'stage4-cross-verify.js'));
 
 const SEED_RC4OPT = path.join(os.homedir(), '.local', 'runelle', 'bin', 'rc4opt_3');
 const SKIP = process.platform !== 'linux' || process.arch !== 'x64';
@@ -365,7 +367,6 @@ int32_t runelle_stage4_entry(void) {
 }
 
 test('rc5opt fixed point, Runelle 1.2 upgrades, hardware f32/u32 parity, zero relocs, and benchmark', { skip: SKIP }, () => {
-  assert.ok(fs.existsSync(SEED_RC4OPT), `Missing seed compiler ${SEED_RC4OPT}`);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runelle-rc5-hw-scalar-'));
   try {
     const rt4O = path.join(tmp, 'rt4.o');
@@ -377,9 +378,18 @@ test('rc5opt fixed point, Runelle 1.2 upgrades, hardware f32/u32 parity, zero re
     execFileSync('gcc', ['-O2', '-c', '-o', rtSys64O, RT4_SYS64_SRC]);
     execFileSync('gcc', ['-O2', '-c', '-o', rtScalarO, RT4_SCALAR_SRC]);
 
+    let seedRc4Opt = SEED_RC4OPT;
+    if (!fs.existsSync(seedRc4Opt)) {
+      const boot = bootstrapStage4Compilers(tmp, ['linux-x64']);
+      const rc4OptO = path.join(tmp, 'rc4opt_3.o');
+      compileToObj(boot['linux-x64'], fs.readFileSync(RC4_OPT_SRC), rc4OptO);
+      seedRc4Opt = path.join(tmp, 'rc4opt_3');
+      execFileSync('gcc', ['-no-pie', '-o', seedRc4Opt, rc4OptO, boot.rt4Obj]);
+    }
+
     // 1. Fixed-point bootstrap: rc4opt_3 -> rc5opt_1 -> rc5opt_2 === rc5opt_3
     const rc5Src = fs.readFileSync(RC5_SRC);
-    compileToObj(SEED_RC4OPT, rc5Src, path.join(tmp, 'rc5opt_1.o'));
+    compileToObj(seedRc4Opt, rc5Src, path.join(tmp, 'rc5opt_1.o'));
     const rc5_1 = path.join(tmp, 'rc5opt_1');
     execFileSync('gcc', ['-no-pie', '-o', rc5_1, path.join(tmp, 'rc5opt_1.o'), rt4O]);
     const o2 = compileToObj(rc5_1, rc5Src, path.join(tmp, 'rc5opt_2.o'));
@@ -662,6 +672,138 @@ fn main() -> Int {
   return 0
 }
 `;
+    const benchSqrtSrc = `program
+${IO_HELPERS}
+${ALL18_DECLS}
+fn main() -> Int {
+  let n = 4000000
+  let half = 1056964608
+  let three = r4_f32_from_i32_bits(3)
+  let one = r4_f32_from_i32_bits(1)
+  let mut x = r4_f32_from_i32_bits(2)
+  let mut i = 0
+  while i < n {
+    x = r4_f32_sqrt_bits(r4_f32_abs_bits(r4_f32_sub_bits(r4_f32_add_bits(r4_f32_mul_bits(x, half), three), one)))
+    i = i + 1
+  }
+  wr32(x)
+  return 0
+}
+`;
+    const nestedSrc = `program
+${IO_HELPERS}
+${ALL18_DECLS}
+fn main() -> Int {
+  let a = r4_f32_from_i32_bits(3)
+  let b = r4_f32_from_i32_bits(5)
+  let c = r4_f32_from_i32_bits(7)
+  let d = 1056964608
+  let e = -1090519040
+  let qnan = 2143294004
+  let neg0 = -2147483648
+  // Deeply nested tree exercising dst_xmm 0..3 spill paths, floor/ceil/round, neg/abs, sqrt, cmp, to_i32
+  let r0 = r4_f32_add_bits(
+    r4_f32_mul_bits(r4_f32_sub_bits(a, b), r4_f32_add_bits(c, d)),
+    r4_f32_sqrt_bits(r4_f32_abs_bits(r4_f32_sub_bits(r4_f32_neg_bits(a), r4_f32_mul_bits(b, r4_f32_add_bits(c, r4_f32_sub_bits(d, e))))))
+  )
+  wr32(r0)
+  wr32(r4_f32_floor_bits(r4_f32_add_bits(e, r4_f32_mul_bits(a, d))))
+  wr32(r4_f32_ceil_bits(r4_f32_sub_bits(r4_f32_neg_bits(d), a)))
+  wr32(r4_f32_round_bits(r4_f32_add_bits(r4_f32_from_i32_bits(2), d)))
+  wr32(r4_f32_round_bits(r4_f32_neg_bits(1056964609))) // -0.50000006f
+  wr32(r4_f32_round_bits(r4_f32_abs_bits(neg0)))
+  wr32(r4_f32_to_i32_bits(r4_f32_add_bits(qnan, a)))
+  wr32(r4_f32_cmp_bits(r4_f32_add_bits(qnan, a), b))
+  wr32(r4_f32_cmp_bits(r4_f32_mul_bits(a, b), r4_f32_add_bits(c, r4_f32_from_i32_bits(8))))
+  wr32(r4_f32_cmp_bits(r4_f32_sub_bits(a, b), r4_f32_sub_bits(c, d)))
+  // Deeply nested floor/ceil/round on right-hand side (hits dst_xmm == 2 / 3 save/restore)
+  let r1 = r4_f32_add_bits(
+    r4_f32_mul_bits(a, b),
+    r4_f32_add_bits(
+      r4_f32_sub_bits(c, d),
+      r4_f32_round_bits(r4_f32_add_bits(r4_f32_floor_bits(r4_f32_add_bits(e, c)), r4_f32_ceil_bits(r4_f32_sub_bits(d, a))))
+    )
+  )
+  wr32(r1)
+  // Loop with break and continue verifying hoisted f32 writeback on break
+  let mut lx = r4_f32_from_i32_bits(1)
+  let mut ly = r4_f32_from_i32_bits(10)
+  let mut k = 0
+  while k < 20 {
+    k = k + 1
+    if k == 3 { continue }
+    lx = r4_f32_add_bits(lx, d)
+    ly = r4_f32_sub_bits(ly, lx)
+    if k == 7 { break }
+  }
+  wr32(lx)
+  wr32(ly)
+  // Reverse self-update (dst read in right operand: x = y + x)
+  let mut rx = r4_f32_from_i32_bits(2)
+  let mut ry = r4_f32_from_i32_bits(3)
+  let mut j = 0
+  while j < 5 {
+    rx = r4_f32_add_bits(ry, rx)
+    ry = r4_f32_add_bits(rx, ry)
+    j = j + 1
+  }
+  wr32(rx)
+  wr32(ry)
+  // Non-pure f32 args (mixed with u32 ops & nested calls)
+  let mut mix = r4_f32_from_i32_bits(1)
+  let mut m = 0
+  while m < 4 {
+    mix = r4_f32_add_bits(mix, r4_f32_from_i32_bits(r4_u32_add_wrap(m, 1)))
+    m = m + 1
+  }
+  wr32(mix)
+  return 0
+}
+`;
+    const nObj5 = compileToObj(rc5_3, nestedSrc, path.join(tmp, 'nested_rc5.o'));
+    const nObj4 = compileToObj(seedRc4Opt, nestedSrc, path.join(tmp, 'nested_rc4.o'));
+    const nWinObj = compileToObj(rc5win64, nestedSrc, path.join(tmp, 'nested_win64.o'));
+    const nArmElf = compileToObj(rc5arm64, nestedSrc, path.join(tmp, 'nested_arm64.o'));
+    const nArmMachO = compileToObj(rc5arm64, nestedSrc, path.join(tmp, 'nested_arm64_macho.o'), ['--format', 'macho']);
+    assert.deepEqual(parseElf64Undef(nObj5).undef, ['runelle_read', 'runelle_write']);
+    assert.deepEqual(parseCoffMeta(nWinObj).undef, ['runelle_read', 'runelle_write']);
+    assert.deepEqual(parseElf64Undef(nArmElf).undef, ['runelle_read', 'runelle_write']);
+    assert.deepEqual(parseMachO64Undef(nArmMachO).undef, ['_runelle_read', '_runelle_write']);
+
+    // Verify Win64 NEVER touches non-volatile xmm6..xmm15 and balances any saved rdi/rsi/r12/r13
+    for (const wObjPath of [path.join(tmp, 'all18_win64.o'), path.join(tmp, 'nested_win64.o')]) {
+      const dis = execFileSync('objdump', ['-d', '-M', 'intel', wObjPath], { encoding: 'utf8' });
+      assert.doesNotMatch(dis, /\bxmm(?:[6-9]|1[0-5])\b/, `Win64 clobbered non-volatile XMM in ${wObjPath}`);
+      for (const reg of ['rdi', 'rsi', 'r12', 'r13']) {
+        const pushes = (dis.match(new RegExp(`\\bpush\\s+${reg}\\b`, 'g')) || []).length;
+        const pops = (dis.match(new RegExp(`\\bpop\\s+${reg}\\b`, 'g')) || []).length;
+        assert.equal(pushes, pops, `Unbalanced Win64 save/restore of ${reg} in ${wObjPath}`);
+      }
+    }
+
+    // Verify nested f32 chain on x64 keeps values in XMM across sqrt(abs(sub(add(mul)))) without movd round-trips
+    const sqrtX64Obj = compileToObj(rc5_3, benchSqrtSrc, path.join(tmp, 'sqrtss_rc5.o'));
+    const sqrtDis = execFileSync('objdump', ['-d', '-M', 'intel', path.join(tmp, 'sqrtss_rc5.o')], { encoding: 'utf8' });
+    assert.match(sqrtDis, /mulss\s+xmm[45],/, 'Expected loop-resident xmm4/xmm5 mulss in sqrtss chain');
+    assert.match(sqrtDis, /sqrtss\s+xmm[45],xmm[45]/, 'Expected direct in-place sqrtss xmm4,xmm4');
+    assert.doesNotMatch(sqrtDis, /movd\s+eax,xmm[045]\s*\n[^\n]*\band\s+/, 'Unexpected GPR round-trip for abs inside sqrtss chain');
+    assert.deepEqual(parseElf64Undef(sqrtX64Obj).undef, ['runelle_read', 'runelle_write']);
+
+    // Verify nested f32 chain on ARM64 emits fneg/fabs/fsqrt in FP regs with zero fmov w0/s0 round-trips inside chain
+    const sqrtArmObj = compileToObj(rc5arm64, benchSqrtSrc, path.join(tmp, 'sqrtss_arm64.o'));
+    const sqrtArmInfo = parseElf64Undef(sqrtArmObj);
+    assert.deepEqual(sqrtArmInfo.undef, ['runelle_read', 'runelle_write']);
+    const sqrtArmWords = [];
+    for (let o = 0; o + 4 <= sqrtArmInfo.text.length; o += 4) sqrtArmWords.push(sqrtArmInfo.text.readUInt32LE(o));
+    assert.ok(sqrtArmWords.includes(0x1e20c000), 'Expected ARM64 fabs s0, s0 in nested sqrt chain');
+    assert.ok(sqrtArmWords.includes(0x1e21c000), 'Expected ARM64 fsqrt s0, s0 in nested sqrt chain');
+
+    const nBin5 = path.join(tmp, 'nested_rc5');
+    const nBin4 = path.join(tmp, 'nested_rc4');
+    execFileSync('gcc', ['-no-pie', '-o', nBin5, path.join(tmp, 'nested_rc5.o'), rt4O]);
+    execFileSync('gcc', ['-no-pie', '-o', nBin4, path.join(tmp, 'nested_rc4.o'), rt4O, rtSys64O, rtScalarO]);
+    assert.deepEqual(unpackI32s(execFileSync(nBin5)), unpackI32s(execFileSync(nBin4)));
+
     const timeMedian = bin => {
       const trials = [];
       let out;
@@ -676,7 +818,7 @@ fn main() -> Int {
 
     const runBench = (tag, src) => {
       const o5 = compileToObj(rc5_3, src, path.join(tmp, `${tag}_rc5.o`));
-      const o4 = compileToObj(SEED_RC4OPT, src, path.join(tmp, `${tag}_rc4.o`));
+      const o4 = compileToObj(seedRc4Opt, src, path.join(tmp, `${tag}_rc4.o`));
       assert.deepEqual(parseElf64Undef(o5).undef, ['runelle_read', 'runelle_write']);
       assert.ok(parseElf64Undef(o4).undef.some(s => s.startsWith('r4_f32_') || s.startsWith('r4_u32_')));
       const b5 = path.join(tmp, `${tag}_rc5`);
@@ -691,8 +833,10 @@ fn main() -> Int {
 
     const f32u32Bench = runBench('f32u32', benchSrc);
     const u32Bench = runBench('u32', benchU32Src);
+    const sqrtssBench = runBench('sqrtss', benchSqrtSrc);
     assert.ok(f32u32Bench.speedup_x > 1.15, `Expected f32+u32 speedup > 1.15x, got ${f32u32Bench.speedup_x}x`);
     assert.ok(u32Bench.speedup_x > 1.5, `Expected u32 speedup > 1.5x, got ${u32Bench.speedup_x}x`);
+    assert.ok(sqrtssBench.speedup_x > 1.05, `Expected sqrtss speedup > 1.05x, got ${sqrtssBench.speedup_x}x`);
 
     console.log(JSON.stringify({
       rc5opt_sha256: sha(o3),
@@ -701,6 +845,7 @@ fn main() -> Int {
       win64_ovfl_relocs: bigMeta.ovflCount,
       f32u32_bench: f32u32Bench,
       u32_bench: u32Bench,
+      sqrtss_bench: sqrtssBench,
     }));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

@@ -4,14 +4,15 @@ This guide covers upgrading Runelle projects, manifests, and Spell/Standard sour
 
 ## 1. Compiler & Runtime Changes
 
-- **Frozen `sys64` ABI preserved:** `runtime-stage4-sys64.c` retains its exact 71-export ABI. All 46 new pure-C11 zero-libm scalar functions now live in `runtime-stage4-scalar.c` (`stdlib/stage4/scalar64.runelle`). If you link `scalar64` directly without `runelle-pkg`, add `runtime-stage4-scalar.c` alongside `runtime-stage4-sys64.c`.
+- **Frozen `sys64` ABI preserved:** `runtime-stage4-sys64.c` retains its exact 71-export ABI. All 50 new pure-C11 zero-libm scalar functions — including full 64-bit `u64` ↔ `f64`/`f32` conversions (`f64_from_u64`, `f64_to_u64`, `f32_from_u64`, `f32_to_u64`) — now live in `runtime-stage4-scalar.c` (`stdlib/stage4/scalar64.runelle`). If you link `scalar64` directly without `runelle-pkg`, add `runtime-stage4-scalar.c` alongside `runtime-stage4-sys64.c`.
 - **New `ecosys` runtime:** Programs using `http_server`, `thread_pool`, `image_codec`, or `font_ttf` should link `runtime-stage4-ecosys.c` with `-pthread`.
-- **Stage-5 hardware scalar codegen (`rc5opt_3`):** Programs targeting `r4_f32_*_bits` (13 core ops) and `r4_u32_*` (5 wrap/rotate ops) gain inline SSE2 (`x64`/`win64`) or scalar FP/NEON + ALU (`arm64`) codegen automatically with bit-exact parity.
+- **Stage-5 hardware scalar codegen (`rc5opt_3`):** Programs targeting `r4_f32_*_bits` (13 core ops) and `r4_u32_*` (5 wrap/rotate ops) gain inline SSE2 (`x64`/`win64`) or scalar FP/NEON + ALU (`arm64`) codegen with **XMM `f32` register residency** automatically with bit-exact parity.
+- **Release binaries (`linux-x64`):** Runelle 1.2.0 ships **17** zero-Node ELF binaries, adding `runellec4-front` alongside the existing 16 toolchain binaries.
 - **Wrapping integer ops:** Checked `+`, `-`, `*` remain trapping. Use `+%`, `-%`, `*%` for explicit 32-bit or `u64` two's-complement wraparound.
 
 ## 2. Package Manifests (`runelle.pkg`)
 
-Native zero-shell `runelle-pkg build` now supports all ecosystem runtimes directly:
+Native zero-shell `runelle-pkg build` and `runelle-pkg test [--workspace]` now support all ecosystem runtimes directly:
 
 ```ini
 name = my_app
@@ -29,7 +30,7 @@ ldflags -ldl -lm
 
 - **`portable` replaces base `runtime-stage4`:** Listing `runtime portable` avoids duplicate `r4_*` symbols automatically.
 - **`synergy-shm`:** Compiles `runtime-stage4-synergy.c` with `-DR4_SYNERGY_SHM_ONLY` to avoid `r4_proc_*` collisions when paired with `agent` (`runtime-stage4-agent-portable.c`).
-- **Relative `-I` paths:** Resolved relative to the package directory, allowing multi-repo builds via `runelle-pkg build --workspace <dir>`.
+- **Relative `-I` paths:** Resolved relative to the package directory, allowing multi-repo builds and test runs via `runelle-pkg build --workspace <dir>` and `runelle-pkg test --workspace <dir>`.
 - **Workspace format (`runelle.workspace`):** Use `member = <relpath>` entries (optional double quotes).
 
 ## 3. Cohesive 4-Stage Spell Dialect & `runelle migrate`
@@ -65,7 +66,7 @@ runelle doc path/to/file.runelle
 > **Note:** `verse"..."` is not an active keyword (use `aria"..."`), and `crest` is reserved for future package facade semantics (keep using `domain`). `cast |...|` remains exclusively Runelle's anonymous Spell closure syntax; use `into` for scalar type conversions.
 
 ## 4. Known Scope Notes
-- `f64`/`f32` ↔ `u64` conversions bridge via 32-bit `i32`/`u32` through the Stage-4 scalar runtime intrinsics.
+- `f64`/`f32` ↔ `u64` conversions are now full 64-bit native conversions via `f64_from_u64`, `f64_to_u64`, `f32_from_u64`, and `f32_to_u64` in `runtime-stage4-scalar.c` / `stdlib/stage4/scalar64.runelle`.
 - `runelle check` verifies local `trait`/`sigil` completeness and arity; cross-file trait checking runs in `runellec4-front`.
 - `sealed`/`seal` checks `module`/`domain` boundaries within the lowered compilation unit (including recursively imported files).
 

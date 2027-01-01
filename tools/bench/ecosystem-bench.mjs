@@ -7,7 +7,7 @@
 //
 // Usage:
 //   node tools/bench/ecosystem-bench.mjs [--trials 15] [--out tools/bench/results-ecosystem-1.2.json]
-//                                        [--workspace /home/antigravity/Yuuzulight] [--sanitizers-only] [--skip-sanitizers]
+//                                        [--workspace ..] [--sanitizers-only] [--skip-sanitizers]
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';

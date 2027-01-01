@@ -121,7 +121,7 @@ fn cli_fail(msg: Int, detail: Int) -> Int {
 
 //@needs heap, io
 fn cli_cmd_version() -> Int {
-  io_println("runelle 1.1.0 (stage4 native)")
+  io_println("runelle 1.2.0 (stage4 native)")
   return 0
 }
 
@@ -383,7 +383,7 @@ fn cli_cmd_init(dir_arg: Int, name_arg: Int, use_spell: Int) -> Int {
   buf_push_str(mf, "# Runelle Stage-4 Package Manifest\n")
   buf_push_str(mf, "name = ")
   buf_push_str(mf, name_arg)
-  buf_push_str(mf, "\nversion = 0.1.0\nedition = 2026\nmin_runelle = 1.1.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
+  buf_push_str(mf, "\nversion = 0.1.0\nedition = 2026\nmin_runelle = 1.2.0\nentry = src/main.runelle\ntest tests/main_test.runelle\n")
   let mf_str = buf_to_str(mf)
   let mf_path = path_join(root, "runelle.pkg")
   if io_file_write(mf_path, mf_str) != 0 { cli_fail("failed to write manifest", mf_path) }

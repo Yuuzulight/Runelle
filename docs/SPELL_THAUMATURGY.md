@@ -116,8 +116,8 @@ Runelle's `trace` loop and Stage-4 lowering mirror the 7 steps of Structural Gra
 
 ## 4. Current Runtime Cast Notes & Honest Limits
 
-- Scalar conversions (`<expr> into <Type>` / `<expr> as <Type>`) lower to existing Stage-4 scalar runtime intrinsics (`r4_f64_from_i32`, `r4_f64_to_i32`, `r4_f64_from_f32_bits`, `r4_f64_to_f32_bits`, `r4_f32_from_i32_bits`, `r4_f32_to_i32_bits`, `r4_u64_from_u32`, `r4_i64_lo`).
-- **Known limitation:** `f64`/`f32` <-> `u64` conversions currently bridge through 32-bit `i32`/`u32` via the existing Stage-4 scalar runtime intrinsics.
+- Scalar conversions (`<expr> into <Type>` / `<expr> as <Type>`) lower directly to Stage-4 scalar runtime intrinsics (`r4_f64_from_i32`, `r4_f64_to_i32`, `r4_f64_from_u64`, `r4_f64_to_u64`, `r4_f64_from_f32_bits`, `r4_f64_to_f32_bits`, `r4_f32_from_i32_bits`, `r4_f32_to_i32_bits`, `r4_f32_from_u64_bits`, `r4_f32_to_u64`, `r4_u64_from_u32`, `r4_i64_lo`).
+- **Full 64-bit `u64` <-> `f64`/`f32` conversions:** `u64` -> `f64`/`f32` uses pure-C11 IEEE-754 round-to-nearest-even conversion with zero libm dependency. `f64`/`f32` -> `u64` clamps `NaN` and values `<= 0.0` to `0u64`, saturates values `>= 2^64` (`18446744073709551616.0`) to `UINT64_MAX` (`18446744073709551615u64`), and truncates in-range values directly to `uint64_t`.
 - **`sealed`/`seal` boundary scope:** Encapsulation is enforced across `module`/`domain` headers within the lowered compilation unit (including recursively imported files).
 - **`runelle migrate` scope:** Bidirectional `--to-spell` / `--to-standard` handles strict 1-to-1 rewrites across headers, declarations, `for`/`trace`, `trait`/`sigil`, `impl`/`attune`/`with`, `f"..."`/`aria"..."`, `Type { ..., ..base }` / `project Type from base { ... }`, `as`/`into` (scalar targets only), and `sealed`/`seal` (before type/trait declarations), while preserving comments, plain strings, `.field` accesses, and `cast |...|` closures.
 

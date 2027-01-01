@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Git tag to build and attach assets to (e.g. v1.1.0)'
+        description: 'Git tag to build and attach assets to (e.g. v1.2.0)'
         required: true
-        default: 'v1.1.0'
+        default: 'v1.2.0'
         type: string
       version:
-        description: 'Semantic version string for archives (e.g. 1.1.0)'
+        description: 'Semantic version string for archives (e.g. 1.2.0)'
         required: true
-        default: '1.1.0'
+        default: '1.2.0'
         type: string
       source_date_epoch:
         description: 'SOURCE_DATE_EPOCH for reproducible archives'
@@ -62,7 +62,7 @@ jobs:
           sha256sum --quiet -c tools/macos/SHA256SUMS
           test "$(wc -l < tools/macos/SHA256SUMS)" -eq 73
 
-      - name: Build and verify 16 zero-Node Linux x64 binaries + 4 runtime objects
+      - name: Build and verify 17 zero-Node Linux x64 binaries + 4 runtime objects
         run: |
           set -euo pipefail
           node - <<'EOF'
@@ -147,12 +147,13 @@ jobs:
           buildTool('runelle-bindgen', 'runelle-bindgen.runelle', [], []);
           buildTool('runelle-cdylib', 'runelle-cdylib.runelle', [], []);
           buildTool('runellec5-unified', 'runellec5-unified.runelle', [], [rtCliObj]);
+          buildTool('runellec4-front', 'runellec4-front.runelle', [], []);
           buildTool('runellec-ptx', 'runellec-ptx.runelle', [], []);
           buildTool('runellec-spirv', 'runellec-spirv.runelle', [], []);
           buildTool('runellec4-wasm', 'runellec4-wasm.runelle', [], []);
           buildTool('rc4-dwarf', 'runellec4-dwarf.runelle', [], []);
 
-          const bins = ['rc4_3', 'rc4opt_3', 'rc5opt_3', 'runelle', 'runelle-pkg', 'runelle-lsp', 'runelle-registry', 'runelle-bindgen', 'runelle-cdylib', 'runellec5-unified', 'runellec-ptx', 'runellec-spirv', 'runellec4-wasm', 'rc4-win64', 'rc4-arm64', 'rc4-dwarf'];
+          const bins = ['rc4_3', 'rc4opt_3', 'rc5opt_3', 'runelle', 'runelle-pkg', 'runelle-lsp', 'runelle-registry', 'runelle-bindgen', 'runelle-cdylib', 'runellec5-unified', 'runellec4-front', 'runellec-ptx', 'runellec-spirv', 'runellec4-wasm', 'rc4-win64', 'rc4-arm64', 'rc4-dwarf'];
           for (const name of bins) {
             const exe = path.join(outBin, name);
             const ph = execFileSync('readelf', ['-W', '-l', exe], { encoding: 'utf8' });
@@ -165,7 +166,7 @@ jobs:
           const ver = execFileSync(path.join(outBin, 'runelle'), ['version'], { encoding: 'utf8' }).trim();
           const wantVer = `runelle ${version} (stage4 native)`;
           if (ver !== wantVer) throw new Error(`unexpected version: ${ver} !== ${wantVer}`);
-          console.log('Verified 16/16 ELF binaries + 4 runtime objects:', ver);
+          console.log('Verified 17/17 ELF binaries + 4 runtime objects:', ver);
           EOF
 
       - name: Package reproducibly (dist-a === dist-b) and verify offline install

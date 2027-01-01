@@ -16,6 +16,7 @@ const {
   validateStage4Elf64,
   validateStage4Coff,
   validateStage4MachO,
+  bootstrapStage4Compilers,
 } = require(path.join(REPO_ROOT, 'tools', 'ci', 'stage4-cross-verify.js'));
 
 const SKIP = process.platform !== 'linux' || process.arch !== 'x64';
@@ -28,6 +29,7 @@ const RT_AGENT_C = path.join(STAGE4_DIR, 'runtime-stage4-agent-portable.c');
 const RT_CUDA_C = path.join(STAGE4_DIR, 'runtime-stage4-cuda.c');
 const PKG_SRC = path.join(STAGE4_DIR, 'runelle-pkg.runelle');
 const WASM_SRC = path.join(STAGE4_DIR, 'runellec4-wasm.runelle');
+const CLI_SRC = path.join(STAGE4_DIR, 'runelle-cli.runelle');
 
 const RC4_OPT = path.join(INSTALL_BIN, 'rc4opt_3');
 const RC4_WIN64 = path.join(INSTALL_BIN, 'rc4-win64');
@@ -67,6 +69,10 @@ test.describe('Runelle 1.2 Synergy Runtime, Stdlib, CUDA IPC, Workspace & 4-Targ
   let cudaObj;
   let pkgExe;
   let wasmExe;
+  let rc4OptBin;
+  let rc4Win64Bin;
+  let rc4Arm64Bin;
+  let runelleCliBin;
   const spawnedChildren = new Set();
 
   function trackChild(child) {
@@ -81,12 +87,12 @@ test.describe('Runelle 1.2 Synergy Runtime, Stdlib, CUDA IPC, Workspace & 4-Targ
     const objPath = path.join(tmp, `${name}.o`);
     const exePath = path.join(tmp, name);
     fs.writeFileSync(srcPath, combined);
-    const comp = spawnSync(opts.compiler || RC4_OPT, opts.compilerArgs || [], {
+    const comp = spawnSync(opts.compiler || rc4OptBin, opts.compilerArgs || [], {
       input: combined,
       maxBuffer: 32 << 20,
-      timeout: 20000,
+      timeout: opts.timeout || 20000,
     });
-    assert.equal(comp.status, 0, `compile ${name} failed (${comp.status}): ${comp.stderr.toString()}`);
+    assert.equal(comp.status, 0, `compile ${name} failed (${comp.status}): ${(comp.stderr || '').toString()}`);
     fs.writeFileSync(objPath, comp.stdout);
     if (opts.objOnly) return objPath;
     const linkObjs = [rt4Obj, ...(opts.extraObjs || []), objPath];
@@ -113,10 +119,35 @@ test.describe('Runelle 1.2 Synergy Runtime, Stdlib, CUDA IPC, Workspace & 4-Targ
     const cliObj = path.join(tmp, 'runtime-stage4-cli.o');
     execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', path.join(STAGE4_DIR, 'runtime-stage4-cli.c'), '-o', cliObj], { env: CLEAN_ENV, timeout: 15000 });
 
-    // Rebuild runelle-pkg and runellec4-wasm natively with rc4opt_3
+    rc4OptBin = RC4_OPT;
+    rc4Win64Bin = RC4_WIN64;
+    rc4Arm64Bin = RC4_ARM64;
+    runelleCliBin = RUNELLE_CLI;
+
+    if (!fs.existsSync(rc4OptBin)) {
+      const boot = bootstrapStage4Compilers(path.join(tmp, 's4-boot'), ['linux-x64', 'win64-coff', 'arm64-elf']);
+      rc4OptBin = compileRunelle('rc4opt_3', [], fs.readFileSync(path.join(STAGE4_DIR, 'runellec4-opt.runelle'), 'utf8'), {
+        compiler: boot['linux-x64'],
+        timeout: 60000,
+      });
+      rc4Win64Bin = boot['win64-coff'];
+      rc4Arm64Bin = boot['arm64-elf'];
+    } else {
+      if (!fs.existsSync(rc4Win64Bin)) {
+        rc4Win64Bin = compileRunelle('rc4-win64', [], fs.readFileSync(path.join(STAGE4_DIR, 'runellec4-win64.runelle'), 'utf8'), { timeout: 60000 });
+      }
+      if (!fs.existsSync(rc4Arm64Bin)) {
+        rc4Arm64Bin = compileRunelle('rc4-arm64', [], fs.readFileSync(path.join(STAGE4_DIR, 'runellec4-arm64.runelle'), 'utf8'), { timeout: 60000 });
+      }
+    }
+
+    // Rebuild runelle-pkg and runellec4-wasm natively with rc4opt_3 (and runelle CLI if absent)
     const pkgLibs = ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash'].map(stdlib);
     pkgExe = compileRunelle('runelle-pkg', pkgLibs, fs.readFileSync(PKG_SRC, 'utf8'), { extraObjs: [cliObj] });
     wasmExe = compileRunelle('runellec4-wasm', [], fs.readFileSync(WASM_SRC, 'utf8'));
+    if (!fs.existsSync(runelleCliBin)) {
+      runelleCliBin = compileRunelle('runelle', pkgLibs, fs.readFileSync(CLI_SRC, 'utf8'), { extraObjs: [cliObj], timeout: 60000 });
+    }
   });
 
   test.after(() => {
@@ -722,10 +753,10 @@ test.describe('Runelle 1.2 Synergy Runtime, Stdlib, CUDA IPC, Workspace & 4-Targ
       }
     `;
 
-    const x64Obj = compileRunelle('cross_x64', libs, prog, { compiler: RC4_OPT, objOnly: true });
-    const winObj = compileRunelle('cross_win64', libs, prog, { compiler: RC4_WIN64, objOnly: true });
-    const armElfObj = compileRunelle('cross_arm64_elf', libs, prog, { compiler: RC4_ARM64, objOnly: true });
-    const armMachoObj = compileRunelle('cross_arm64_macho', libs, prog, { compiler: RC4_ARM64, compilerArgs: ['--format', 'macho'], objOnly: true });
+    const x64Obj = compileRunelle('cross_x64', libs, prog, { compiler: rc4OptBin, objOnly: true });
+    const winObj = compileRunelle('cross_win64', libs, prog, { compiler: rc4Win64Bin, objOnly: true });
+    const armElfObj = compileRunelle('cross_arm64_elf', libs, prog, { compiler: rc4Arm64Bin, objOnly: true });
+    const armMachoObj = compileRunelle('cross_arm64_macho', libs, prog, { compiler: rc4Arm64Bin, compilerArgs: ['--format', 'macho'], objOnly: true });
 
     validateStage4Elf64(fs.readFileSync(x64Obj), 'x86_64');
     validateStage4Coff(fs.readFileSync(winObj));
@@ -734,7 +765,7 @@ test.describe('Runelle 1.2 Synergy Runtime, Stdlib, CUDA IPC, Workspace & 4-Targ
 
     // Confirm runelle check passes on all 3 new modules and gpu.runelle
     for (const m of ['json_raw', 'shm_ring', 'proc_ipc', 'gpu']) {
-      const r = runBounded(RUNELLE_CLI, ['check', stdlib(m)]);
+      const r = runBounded(runelleCliBin, ['check', stdlib(m)]);
       assert.equal(r.status, 0, `runelle check ${m} failed: ${r.stderr.toString()}`);
     }
   });

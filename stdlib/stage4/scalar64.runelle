@@ -51,10 +51,16 @@ extern fn r4_f32_abs_bits(bits: Int) -> Int
 extern fn r4_f32_floor_bits(bits: Int) -> Int
 extern fn r4_f32_ceil_bits(bits: Int) -> Int
 extern fn r4_f32_round_bits(bits: Int) -> Int
+extern fn r4_f64_from_u64(u64_h: Int) -> Int
+extern fn r4_f64_to_u64(f64_h: Int) -> Int
+extern fn r4_f32_from_u64_bits(u64_h: Int) -> Int
+extern fn r4_f32_to_u64(f32_bits: Int) -> Int
 
 export fn f64_new(lo: Int, hi: Int) -> Int { return r4_f64_new(lo, hi) }
 export fn f64_from_i32(v: Int) -> Int { return r4_f64_from_i32(v) }
 export fn f64_to_i32(h: Int) -> Int { return r4_f64_to_i32(h) }
+export fn f64_from_u64(u64_h: Int) -> Int { return r4_f64_from_u64(u64_h) }
+export fn f64_to_u64(f64_h: Int) -> Int { return r4_f64_to_u64(f64_h) }
 export fn f64_lo(h: Int) -> Int { return r4_f64_lo(h) }
 export fn f64_hi(h: Int) -> Int { return r4_f64_hi(h) }
 export fn f64_free(h: Int) -> Int { return r4_f64_free(h) }
@@ -100,3 +106,5 @@ export fn f32_abs_bits(bits: Int) -> Int { return r4_f32_abs_bits(bits) }
 export fn f32_floor_bits(bits: Int) -> Int { return r4_f32_floor_bits(bits) }
 export fn f32_ceil_bits(bits: Int) -> Int { return r4_f32_ceil_bits(bits) }
 export fn f32_round_bits(bits: Int) -> Int { return r4_f32_round_bits(bits) }
+export fn f32_from_u64(u64_h: Int) -> Int { return r4_f32_from_u64_bits(u64_h) }
+export fn f32_to_u64(f32_bits: Int) -> Int { return r4_f32_to_u64(f32_bits) }

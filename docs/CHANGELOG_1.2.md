@@ -1,6 +1,4 @@
-# Runelle 1.2.0 Changelog (Draft)
-
-> **Status:** Draft release documentation for `draft/runelle-1.2-synergy`. Do not tag or publish until final review and PR sign-off.
+# Runelle 1.2.0 Changelog
 
 ## Highlights
 
@@ -15,14 +13,14 @@ Runelle 1.2.0 completes full ecosystem synergy across `Elysia`, `Arcana`, `Sylph
   - Deterministic self-host fixed point preserved (`rc4opt_2.o === rc4opt_3.o`).
 - **Stage-5 Optimizer (`rc5opt`, `rc5win64`, `rc5arm64`):**
   - Ported all Runelle 1.2 upgrades (`+%`/`-%`/`*%`, 16-param ABI, qualified forward calls, Win64 COFF extended relocations).
-  - Inline hardware codegen for 13 `r4_f32_*_bits` and 5 `r4_u32_*` ops via SSE2 (x64 SysV & Win64) and scalar FP/NEON + 32-bit ALU (ARM64 ELF64 & Mach-O):
+  - Inline hardware codegen for 13 `r4_f32_*_bits` and 5 `r4_u32_*` ops via SSE2 (x64 SysV & Win64) and scalar FP/NEON + 32-bit ALU (ARM64 ELF64 & Mach-O), plus **XMM `f32` register residency** eliminating redundant GPR↔XMM round-trips inside hot floating-point loops:
     - `1,718` bit-exact parity checks vs C11 runtime oracle (incl. `422` NaN pairs, subnormals, `-0.0`/`+0.0`, `±Inf`, `cmp_bits` NaN→`-2`, `to_i32_bits` bounds/saturation).
     - Zero undefined `r4_f32_*_bits` / `r4_u32_*` relocations in emitted `x64`, `win64`, `arm64` ELF, and `arm64` Mach-O objects.
-    - Verified `1.30x` (`f32+u32` loop) and `2.82x` (`u32` loop) speedup vs `rc4opt_3` + C runtime calls.
-    - Deterministic fixed point: `rc5opt_2.o === rc5opt_3.o` (`7b0349aae009024a6239ec4a4ac2c4124f8a6243182fe83d5f93858d434d81ba`).
+    - Verified `2.10x` (`f32+u32` loop; `1.71x` under concurrent load), `2.86x` (`u32` loop; `2.76x` concurrent), and `1.45x` (serial `sqrtss` chain; `2.57x` concurrent) speedup vs `rc4opt_3` + C runtime calls.
+    - Deterministic fixed point: `rc5opt_2.o === rc5opt_3.o` (`aa06d20900cd7ca482ba2a42c742bb760f779645dae17bd0f7758b9a936037`).
 
 ### Front-End (`runellec4-front`) & Cohesive 4-Stage Spell Dialect
-- First-class `u64`, `f32`, and `f64` scalar types with automatic non-duplicate extern emission.
+- First-class `u64`, `f32`, and `f64` scalar types with automatic non-duplicate extern emission and **full 64-bit `u64` ↔ `f64`/`f32` conversions** (`f64_from_u64`, `f64_to_u64`, `f32_from_u64`, `f32_to_u64` — replacing the earlier 32-bit bridge).
 - **Strict 1-to-1 Standard ↔ Spell ergonomics** (see [SPELL_THAUMATURGY.md](SPELL_THAUMATURGY.md)):
   - Loops: `for i in 0..n` / `0..=n` / `for x in items` ↔ `trace i in 0..n` / `0..=n` / `trace x in items`.
   - Traits & methods: `trait` / `impl Type` / `impl T for Type` ↔ `sigil` / `attune Type` / `attune Type with T` (completeness, arity, receiver checks, `self`/`Self`, `T::assoc`, `x.method`).
@@ -33,15 +31,18 @@ Runelle 1.2.0 completes full ecosystem synergy across `Elysia`, `Arcana`, `Sylph
   - Module encapsulation: `sealed struct` / `sealed trait` ↔ `seal form` / `seal sigil`.
   - Contextual `element` accepted alongside `aspect` for v1 Pure Core enum compatibility.
 
-### Runtimes & Standard Library
-- **`runtime-stage4-scalar.c` + `stdlib/stage4/scalar64.runelle`:** 46 pure-C11 zero-libm scalar exports extracted cleanly without altering the frozen 71-export `runtime-stage4-sys64.c` ABI.
+### Runtimes & Standard Library (50 Stage-4 / 59 Total Modules)
+- **`runtime-stage4-scalar.c` + `stdlib/stage4/scalar64.runelle`:** 50 pure-C11 zero-libm scalar exports (incl. full 64-bit `f64_from_u64`, `f64_to_u64`, `f32_from_u64`, `f32_to_u64`) extracted cleanly without altering the frozen 71-export `runtime-stage4-sys64.c` ABI.
+- **`runtime-stage4-synergy.c` + stdlib (`shm_ring`, `proc_ipc`) & `json_raw`:** Zero-copy shared-memory frame ring, subprocess pipes, parent watchdog, dir lock, fsync atomic write, monotonic clock, ecosystem JSON helpers, and zero-dependency RFC 8259 JSON DOM.
 - **`runtime-stage4-ecosys.c` + stdlib (`http_server`, `thread_pool`, `image_codec`, `font_ttf`):** Portable HTTP server, pthread thread pool & parallel GEMM, PNG/image decode-encode, and TTF rasterizer. Fixed MSVC C4267 `recv()` casts on Windows x64.
+- **`runtime-stage4-cuda.c` + `stdlib/stage4/gpu.runelle`:** Expanded from `25` to **`31`** `r4_cuda_*` externs (`r4_cuda_ipc_export`, `r4_cuda_ipc_import`, `r4_cuda_ipc_close`, `r4_cuda_d2d_async`, `r4_cuda_dev_ptr_lo`, `r4_cuda_dev_ptr_hi`).
 - **Cross-OS portability:** Zero-error compilation under GCC, Apple Clang (`-Wall -Wextra -Werror`), and MSVC (`cl.exe /std:c11 /O2 /W3`) across all 13 C11 runtimes.
 
-### Tooling, Package Manager & Editor Support
-- **`runelle-pkg`:** Added `portable`, `durable`, `eventloop`, `sandbox`, `gui`, `cuda`, and `synergy-shm` (`-DR4_SYNERGY_SHM_ONLY`) runtime targets, automatic base-runtime selection (avoiding duplicate `r4_*` symbols), relative `-I` resolution, and zero-shell native `runelle-pkg build --workspace`.
-- **`tools/ecosystem/runelle.workspace`:** Builds all 6 sibling ecosystem apps (`elysia`, `arcana`, `sylphira`, `aether`, `folio`, `mana`) natively without shell scripts.
-- **`runelle-lsp`:** Completions, hover docs, `documentSymbol`, and diagnostics for all Runelle 1.2 Standard & Spell constructs (`cast` closures vs `as`/`into` casts, `geis` vs `ward`).
+### Tooling, Package Manager, Release Packaging & Editor Support
+- **`runelle-pkg`:** Added `portable`, `durable`, `eventloop`, `sandbox`, `gui`, `cuda`, and `synergy-shm` (`-DR4_SYNERGY_SHM_ONLY`) runtime targets, automatic base-runtime selection (avoiding duplicate `r4_*` symbols), relative `-I` resolution, zero-shell native **`runelle-pkg build --workspace`**, and **`runelle-pkg test [--workspace]`**.
+- **Release packaging (`tools/release/package-release.js` & `.github/workflows/release-publish.yml`):** Updated to **v1.2.0** with **17** zero-Node Linux x64 binaries (adding **`runellec4-front`** alongside the existing 16 toolchain binaries).
+- **`tools/ecosystem/runelle.workspace`:** Builds and tests all 6 sibling ecosystem apps (`elysia`, `arcana`, `sylphira`, `aether`, `folio`, `mana`) natively without shell scripts.
+- **`runelle-lsp`:** Auto-indexes all 50 Stage-4 / 59 total stdlib modules (`tools/lsp/stdlib-catalog.js`); completions, hover docs, `documentSymbol`, and diagnostics for all Runelle 1.2 Standard & Spell constructs (`cast` closures vs `as`/`into` casts, `geis` vs `ward`).
 - **`runelle-cli`:** Updated `fmt`, `check` (local trait completeness/arity, import cycle DFS, interpolation validation), `doc`, and strict 1-to-1 idempotent bidirectional `migrate` (`--to-spell` / `--to-standard`).
 - **VS Code Grammar (`editors/vscode/syntaxes/runelle.tmLanguage.json`):** Updated syntax highlighting for `aria"..."`/`f"..."`, `trace`, `sigil`, `attune`/`with`, `project`/`from`, `into`, `cast`, `seal`/`sealed`, `..`, and `..=`.
 

@@ -11,20 +11,16 @@ const { execFile, execFileSync, spawnSync } = require('node:child_process');
 const STAGE4_DIR = __dirname;
 const REPO_ROOT = path.resolve(STAGE4_DIR, '../../../..');
 const STDLIB_S4 = path.join(REPO_ROOT, 'stdlib/stage4');
-const PREFIX = '/home/antigravity/.local/runelle';
-const RC4_OPT = path.join(PREFIX, 'bin/rc4opt_3');
-const RC4_WIN64 = path.join(PREFIX, 'bin/rc4-win64');
-const RC4_ARM64 = path.join(PREFIX, 'bin/rc4-arm64');
-const RC4_WASM = path.join(PREFIX, 'bin/runellec4-wasm');
-const RC4_FRONT = path.join(PREFIX, 'bin/runellec4-front');
-const PKG_BIN = path.join(PREFIX, 'bin/runelle-pkg');
+const { bootstrapStage4Compilers } = require(path.join(REPO_ROOT, 'tools', 'ci', 'stage4-cross-verify.js'));
+const PREFIX = process.env.RUNELLE_HOME || path.join(os.homedir(), '.local', 'runelle');
+const BIN_DIR = process.env.RUNELLE_BIN_DIR || path.join(PREFIX, 'bin');
 
 const RT4_C = path.join(STAGE4_DIR, 'runtime-stage4.c');
 const RT_SYS64_C = path.join(STAGE4_DIR, 'runtime-stage4-sys64.c');
 const RT_SCALAR_C = path.join(STAGE4_DIR, 'runtime-stage4-scalar.c');
 const RT_ECOSYS_C = path.join(STAGE4_DIR, 'runtime-stage4-ecosys.c');
 const RT_CLI_C = path.join(STAGE4_DIR, 'runtime-stage4-cli.c');
-const SKIP = process.platform !== 'linux' || process.arch !== 'x64' || !fs.existsSync(RC4_OPT);
+const SKIP = process.platform !== 'linux' || process.arch !== 'x64';
 const CLEAN_ENV = { PATH: '/usr/bin:/bin:/usr/local/bin', LC_ALL: 'C', TZ: 'UTC' };
 
 function stdlib(name) {
@@ -47,9 +43,15 @@ test.describe('Runelle 1.2 Ecosystem, Scalar Types, 16-Param ABI, Wrapping Ops &
   let scalarObj;
   let ecosysObj;
   let cliObj;
+  let rc4OptBin;
+  let rc4Win64Bin;
+  let rc4Arm64Bin;
+  let rc4WasmBin;
+  let rc4FrontBin;
+  let pkgBin;
 
   function compileFront(src) {
-    return spawnSync(RC4_FRONT, [], { input: src, maxBuffer: 16 << 20, timeout: 15000 });
+    return spawnSync(rc4FrontBin, [], { input: src, maxBuffer: 16 << 20, timeout: 15000 });
   }
 
   function buildExe(name, libs, entrySrc, opts = {}) {
@@ -57,15 +59,15 @@ test.describe('Runelle 1.2 Ecosystem, Scalar Types, 16-Param ABI, Wrapping Ops &
     let s4Src = combined;
     if (opts.front) {
       const fr = compileFront(combined);
-      assert.equal(fr.status, 0, `front ${name} failed: ${fr.stderr.toString()}`);
+      assert.equal(fr.status, 0, `front ${name} failed: ${(fr.stderr || '').toString()}`);
       s4Src = fr.stdout.toString('utf8');
     }
-    const comp = spawnSync(opts.compiler || RC4_OPT, opts.compilerArgs || [], {
+    const comp = spawnSync(opts.compiler || rc4OptBin, opts.compilerArgs || [], {
       input: s4Src,
       maxBuffer: 32 << 20,
       timeout: 20000,
     });
-    assert.equal(comp.status, 0, `compile ${name} failed: ${comp.stderr.toString()}`);
+    assert.equal(comp.status, 0, `compile ${name} failed: ${(comp.stderr || '').toString()}`);
     const objPath = path.join(tmp, `${name}.o`);
     fs.writeFileSync(objPath, comp.stdout);
     if (opts.objOnly) return { objPath, buf: comp.stdout };
@@ -97,6 +99,74 @@ test.describe('Runelle 1.2 Ecosystem, Scalar Types, 16-Param ABI, Wrapping Ops &
     execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', RT_SCALAR_C, '-o', scalarObj], { env: CLEAN_ENV });
     execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', '-c', RT_ECOSYS_C, '-o', ecosysObj], { env: CLEAN_ENV });
     execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-c', RT_CLI_C, '-o', cliObj], { env: CLEAN_ENV });
+
+    rc4OptBin = path.join(BIN_DIR, 'rc4opt_3');
+    rc4Win64Bin = path.join(BIN_DIR, 'rc4-win64');
+    rc4Arm64Bin = path.join(BIN_DIR, 'rc4-arm64');
+    rc4WasmBin = path.join(BIN_DIR, 'runellec4-wasm');
+    rc4FrontBin = path.join(BIN_DIR, 'runellec4-front');
+    pkgBin = path.join(BIN_DIR, 'runelle-pkg');
+
+    const bootPrefix = path.join(tmp, 'boot');
+    const bootBin = path.join(bootPrefix, 'bin');
+    const compileTool = (compiler, srcPath, outPath, extraObjs = [], libs = []) => {
+      const inputBuf = Buffer.concat([
+        ...libs.map(l => Buffer.concat([fs.readFileSync(path.join(STDLIB_S4, `${l}.runelle`)), Buffer.from('\n')])),
+        fs.readFileSync(srcPath),
+      ]);
+      const comp = spawnSync(compiler, [], { input: inputBuf, maxBuffer: 32 << 20, timeout: 60000 });
+      assert.equal(comp.status, 0, `compile ${path.basename(srcPath)} failed: ${(comp.stderr || '').toString()}`);
+      const objPath = `${outPath}.o`;
+      fs.writeFileSync(objPath, comp.stdout);
+      execFileSync('cc', [rt4Obj, ...extraObjs, objPath, '-Wl,-z,noexecstack', '-o', outPath], { env: CLEAN_ENV, timeout: 30000 });
+      fs.unlinkSync(objPath);
+      return outPath;
+    };
+    const pkgLibs = ['mem', 'vec', 'str', 'hashmap', 'io', 'buf', 'path', 'hash'];
+    const stageBootRuntimes = () => {
+      fs.copyFileSync(rt4Obj, path.join(bootBin, 'runtime-stage4.o'));
+      fs.copyFileSync(sys64Obj, path.join(bootBin, 'runtime-stage4-sys64.o'));
+      fs.copyFileSync(scalarObj, path.join(bootBin, 'runtime-stage4-scalar.o'));
+      fs.copyFileSync(ecosysObj, path.join(bootBin, 'runtime-stage4-ecosys.o'));
+      fs.copyFileSync(cliObj, path.join(bootBin, 'runtime-stage4-cli.o'));
+      fs.mkdirSync(path.join(bootPrefix, 'stdlib'), { recursive: true });
+      const stdLink = path.join(bootPrefix, 'stdlib', 'stage4');
+      if (!fs.existsSync(stdLink)) fs.symlinkSync(STDLIB_S4, stdLink);
+    };
+
+    if (!fs.existsSync(rc4OptBin)) {
+      fs.mkdirSync(bootBin, { recursive: true });
+      const boot = bootstrapStage4Compilers(path.join(tmp, 's4-boot'), ['linux-x64', 'win64-coff', 'arm64-elf']);
+      rc4OptBin = compileTool(boot['linux-x64'], path.join(STAGE4_DIR, 'runellec4-opt.runelle'), path.join(bootBin, 'rc4opt_3'));
+      rc4Win64Bin = path.join(bootBin, 'rc4-win64');
+      fs.copyFileSync(boot['win64-coff'], rc4Win64Bin);
+      rc4Arm64Bin = path.join(bootBin, 'rc4-arm64');
+      fs.copyFileSync(boot['arm64-elf'], rc4Arm64Bin);
+      rc4WasmBin = compileTool(rc4OptBin, path.join(STAGE4_DIR, 'runellec4-wasm.runelle'), path.join(bootBin, 'runellec4-wasm'));
+      rc4FrontBin = compileTool(rc4OptBin, path.join(STAGE4_DIR, 'runellec4-front.runelle'), path.join(bootBin, 'runellec4-front'));
+      pkgBin = compileTool(rc4OptBin, path.join(STAGE4_DIR, 'runelle-pkg.runelle'), path.join(bootBin, 'runelle-pkg'), [cliObj], pkgLibs);
+      stageBootRuntimes();
+    } else if (!fs.existsSync(rc4Win64Bin) || !fs.existsSync(rc4Arm64Bin) || !fs.existsSync(rc4WasmBin) || !fs.existsSync(rc4FrontBin) || !fs.existsSync(pkgBin)) {
+      fs.mkdirSync(bootBin, { recursive: true });
+      if (!fs.existsSync(rc4Win64Bin)) {
+        rc4Win64Bin = compileTool(rc4OptBin, path.join(STAGE4_DIR, 'runellec4-win64.runelle'), path.join(bootBin, 'rc4-win64'));
+      }
+      if (!fs.existsSync(rc4Arm64Bin)) {
+        rc4Arm64Bin = compileTool(rc4OptBin, path.join(STAGE4_DIR, 'runellec4-arm64.runelle'), path.join(bootBin, 'rc4-arm64'));
+      }
+      if (!fs.existsSync(rc4WasmBin)) {
+        rc4WasmBin = compileTool(rc4OptBin, path.join(STAGE4_DIR, 'runellec4-wasm.runelle'), path.join(bootBin, 'runellec4-wasm'));
+      }
+      if (!fs.existsSync(rc4FrontBin)) {
+        rc4FrontBin = compileTool(rc4OptBin, path.join(STAGE4_DIR, 'runellec4-front.runelle'), path.join(bootBin, 'runellec4-front'));
+      }
+      if (!fs.existsSync(pkgBin)) {
+        pkgBin = compileTool(rc4OptBin, path.join(STAGE4_DIR, 'runelle-pkg.runelle'), path.join(bootBin, 'runelle-pkg'), [cliObj], pkgLibs);
+        fs.copyFileSync(rc4OptBin, path.join(bootBin, 'rc4opt_3'));
+        fs.copyFileSync(rc4FrontBin, path.join(bootBin, 'runellec4-front'));
+        stageBootRuntimes();
+      }
+    }
   });
 
   test.after(() => {
@@ -160,11 +230,11 @@ test.describe('Runelle 1.2 Ecosystem, Scalar Types, 16-Param ABI, Wrapping Ops &
     assert.equal(res.stdout.trim(), '1496');
 
     // Also verify Win64 COFF and ARM64 ELF/Mach-O emit cleanly for 16-param + forward module calls
-    const winObj = compileAndRun('test_16param_win64', [stdlib('str'), stdlib('io')], src, { compiler: RC4_WIN64, objOnly: true });
+    const winObj = compileAndRun('test_16param_win64', [stdlib('str'), stdlib('io')], src, { compiler: rc4Win64Bin, objOnly: true });
     assert.equal(winObj.buf.readUInt16LE(0), 0x8664, 'Win64 COFF magic x64');
-    const armElf = compileAndRun('test_16param_arm64_elf', [stdlib('str'), stdlib('io')], src, { compiler: RC4_ARM64, objOnly: true });
+    const armElf = compileAndRun('test_16param_arm64_elf', [stdlib('str'), stdlib('io')], src, { compiler: rc4Arm64Bin, objOnly: true });
     assert.equal(armElf.buf.readUInt16LE(18), 0x00b7, 'ARM64 ELF e_machine');
-    const armMac = compileAndRun('test_16param_arm64_macho', [stdlib('str'), stdlib('io')], src, { compiler: RC4_ARM64, compilerArgs: ['--format', 'macho'], objOnly: true });
+    const armMac = compileAndRun('test_16param_arm64_macho', [stdlib('str'), stdlib('io')], src, { compiler: rc4Arm64Bin, compilerArgs: ['--format', 'macho'], objOnly: true });
     assert.equal(armMac.buf.readUInt32LE(0), 0xfeedfacf, 'ARM64 Mach-O magic');
   });
 
@@ -189,14 +259,14 @@ test.describe('Runelle 1.2 Ecosystem, Scalar Types, 16-Param ABI, Wrapping Ops &
     `;
     compileAndRun('test_wrap_x64', [], src);
 
-    const winObj = compileAndRun('test_wrap_win64', [], src, { compiler: RC4_WIN64, objOnly: true });
+    const winObj = compileAndRun('test_wrap_win64', [], src, { compiler: rc4Win64Bin, objOnly: true });
     assert.equal(winObj.buf.readUInt16LE(0), 0x8664);
-    const armElf = compileAndRun('test_wrap_arm64_elf', [], src, { compiler: RC4_ARM64, objOnly: true });
+    const armElf = compileAndRun('test_wrap_arm64_elf', [], src, { compiler: rc4Arm64Bin, objOnly: true });
     assert.equal(armElf.buf.readUInt16LE(18), 0x00b7);
-    const armMac = compileAndRun('test_wrap_arm64_macho', [], src, { compiler: RC4_ARM64, compilerArgs: ['--format', 'macho'], objOnly: true });
+    const armMac = compileAndRun('test_wrap_arm64_macho', [], src, { compiler: rc4Arm64Bin, compilerArgs: ['--format', 'macho'], objOnly: true });
     assert.equal(armMac.buf.readUInt32LE(0), 0xfeedfacf);
 
-    const wasmComp = spawnSync(RC4_WASM, [], { input: src, maxBuffer: 8 << 20, timeout: 15000 });
+    const wasmComp = spawnSync(rc4WasmBin, [], { input: src, maxBuffer: 8 << 20, timeout: 15000 });
     assert.equal(wasmComp.status, 0, `wasm compile failed: ${wasmComp.stderr.toString()}`);
     assert.deepEqual([...wasmComp.stdout.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d]);
     const { instance } = await WebAssembly.instantiate(wasmComp.stdout, {
@@ -552,13 +622,13 @@ test.describe('Runelle 1.2 Ecosystem, Scalar Types, 16-Param ABI, Wrapping Ops &
 
     fs.writeFileSync(path.join(wsDir, 'runelle.workspace'), 'member = app_front\nmember = app_c\n');
 
-    const bSingle = spawnSync(PKG_BIN, ['build', appDir], { env: CLEAN_ENV, encoding: 'utf8', timeout: 30000 });
+    const bSingle = spawnSync(pkgBin, ['build', appDir], { env: CLEAN_ENV, encoding: 'utf8', timeout: 30000 });
     assert.equal(bSingle.status, 0, `pkg build failed: ${bSingle.stderr}`);
     assert.match(bSingle.stdout, /BUILT app_front/);
     const out1 = execFileSync(path.join(appDir, 'bin/app_front'), [], { env: CLEAN_ENV, encoding: 'utf8' });
     assert.equal(out1.trim(), '4.25');
 
-    const bWs = spawnSync(PKG_BIN, ['build', '--workspace', wsDir], { env: CLEAN_ENV, encoding: 'utf8', timeout: 45000 });
+    const bWs = spawnSync(pkgBin, ['build', '--workspace', wsDir], { env: CLEAN_ENV, encoding: 'utf8', timeout: 45000 });
     assert.equal(bWs.status, 0, `pkg build --workspace failed: ${bWs.stderr}`);
     assert.match(bWs.stdout, /workspace built \(2 members OK\)/);
     const out2 = execFileSync(path.join(appC, 'bin/app_c'), [], { env: CLEAN_ENV, encoding: 'utf8' });

@@ -5318,17 +5318,17 @@ fn lower_expr(ctx: Int, e: Int, tmap: Int, stmt_b: Int, ctx_ty: Int) -> Int {
       cs(ctx, 189, cm | 128)
       b_push(eb, "r4_i64_lo(") b_push_take(eb, sub_s) b_push(eb, ")")
     } else if sk == 9 && dk == 7 { // f64 -> u64
-      cs(ctx, 189, cm | 66)
-      b_push(eb, "r4_u64_from_u32(r4_f64_to_i32(") b_push_take(eb, sub_s) b_push(eb, "))")
+      cs(ctx, 189, cm | 2048)
+      b_push(eb, "r4_f64_to_u64(") b_push_take(eb, sub_s) b_push(eb, ")")
     } else if sk == 7 && dk == 9 { // u64 -> f64
-      cs(ctx, 189, cm | 129)
-      b_push(eb, "r4_f64_from_i32(r4_i64_lo(") b_push_take(eb, sub_s) b_push(eb, "))")
+      cs(ctx, 189, cm | 4096)
+      b_push(eb, "r4_f64_from_u64(") b_push_take(eb, sub_s) b_push(eb, ")")
     } else if sk == 8 && dk == 7 { // f32 -> u64
-      cs(ctx, 189, cm | 72)
-      b_push(eb, "r4_u64_from_u32(r4_f32_to_i32_bits(") b_push_take(eb, sub_s) b_push(eb, "))")
+      cs(ctx, 189, cm | 8192)
+      b_push(eb, "r4_f32_to_u64(") b_push_take(eb, sub_s) b_push(eb, ")")
     } else if sk == 7 && dk == 8 { // u64 -> f32
-      cs(ctx, 189, cm | 132)
-      b_push(eb, "r4_f32_from_i32_bits(r4_i64_lo(") b_push_take(eb, sub_s) b_push(eb, "))")
+      cs(ctx, 189, cm | 16384)
+      b_push(eb, "r4_f32_from_u64_bits(") b_push_take(eb, sub_s) b_push(eb, ")")
     } else if sk == 3 && dk == 1 { // Bool -> Int
       b_push(eb, "(if ") b_push_take(eb, sub_s) b_push(eb, " { 1 } else { 0 })")
     } else if sk == 3 && dk == 7 { // Bool -> u64
@@ -6153,6 +6153,10 @@ fn compile_front(src: Int, entry_path: Int, exe_dir: Int) -> Int {
     if (cm & 256) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_i64_hi")) == 0 { b_push(out, "extern fn r4_i64_hi(h: Int) -> Int\n") }
     if (cm & 512) != 0 && (fm & 128) == 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_eq")) == 0 { b_push(out, "extern fn r4_f64_eq(a: Int, b: Int) -> Int\n") }
     if (cm & 1024) != 0 && (sm & 64) == 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_cmp_bits")) == 0 { b_push(out, "extern fn r4_f32_cmp_bits(a: Int, b: Int) -> Int\n") }
+    if (cm & 2048) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_to_u64")) == 0 { b_push(out, "extern fn r4_f64_to_u64(h: Int) -> Int\n") }
+    if (cm & 4096) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_from_u64")) == 0 { b_push(out, "extern fn r4_f64_from_u64(u: Int) -> Int\n") }
+    if (cm & 8192) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_to_u64")) == 0 { b_push(out, "extern fn r4_f32_to_u64(bits: Int) -> Int\n") }
+    if (cm & 16384) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f32_from_u64_bits")) == 0 { b_push(out, "extern fn r4_f32_from_u64_bits(u: Int) -> Int\n") }
   }
   if fm != 0 {
     if (fm & 1) != 0 && find_extern_decl(ctx, intern_lit(ctx, "r4_f64_parse")) == 0 { b_push(out, "extern fn r4_f64_parse(s: String) -> Int\n") }

@@ -4214,7 +4214,222 @@ fn emit_f32_u32_intrinsic_arm64(intr: Int) -> Int {
   ew(0x1e212800)                          // fadd s0, s0, s1 (-0.0 -> +0.0)
   return ew(0x1e260000)                   // fmov w0, s0
 }
+fn is_f32_pure_int_arg_arm64(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_INT || k == NK_LOCAL { return 1 }
+  if k == NK_UNOP { return is_f32_pure_int_arg_arm64(ast_b(n)) }
+  if k == NK_BINOP {
+    return is_f32_pure_int_arg_arm64(ast_b(n)) != 0 && is_f32_pure_int_arg_arm64(ast_c(n)) != 0
+  }
+  return 0
+}
+fn is_f32_pure_fp_arm64(n: Int) -> Int {
+  if n < 0 { return 0 }
+  let k = ast_k(n)
+  if k == NK_INT || k == NK_LOCAL { return 1 }
+  if k == NK_CALL && ast_a(n) == 1 {
+    let intr = match_r4_intrinsic(ast_b(n))
+    let ls = ast_c(n)
+    if intr >= 20 && intr <= 23 {
+      return is_f32_pure_fp_arm64(get(LIST_BASE + ls)) != 0 && is_f32_pure_fp_arm64(get(LIST_BASE + ls + 1)) != 0
+    }
+    if intr == 25 { return is_f32_pure_int_arg_arm64(get(LIST_BASE + ls)) }
+    if intr == 24 || (intr >= 28 && intr <= 32) {
+      return is_f32_pure_fp_arm64(get(LIST_BASE + ls))
+    }
+  }
+  return 0
+}
+fn is_f32_nested_arg_arm64(n: Int) -> Int {
+  if n < 0 || ast_k(n) != NK_CALL || ast_a(n) != 1 { return 0 }
+  let intr = match_r4_intrinsic(ast_b(n))
+  return (intr >= 20 && intr <= 25) || (intr >= 28 && intr <= 32)
+}
+fn emit_fmov_s_from_w(dst_s: Int, src_w: Int) -> Int {
+  return ew(0x1e270000 | ((src_w & 31) << 5) | (dst_s & 31))
+}
+fn emit_fmov_w_from_s(dst_w: Int, src_s: Int) -> Int {
+  return ew(0x1e260000 | ((src_s & 31) << 5) | (dst_w & 31))
+}
+fn emit_fmov_s_s(dst_s: Int, src_s: Int) -> Int {
+  if dst_s == src_s { return 0 }
+  return ew(0x1e204000 | ((src_s & 31) << 5) | (dst_s & 31))
+}
+fn emit_f32_load_s_simple(dst_s: Int, n: Int) -> Int {
+  if ast_k(n) == NK_INT {
+    emit_mov_imm(9, ast_a(n))
+    return emit_fmov_s_from_w(dst_s, 9)
+  }
+  let s = ast_a(n)
+  let r = loc_reg(s)
+  if r >= 0 { return emit_fmov_s_from_w(dst_s, r) }
+  emit_load_fp(9, loc_disp(s))
+  return emit_fmov_s_from_w(dst_s, 9)
+}
+// Direct floor/ceil/round on s(d) using d/dt (d in 0..2, dt=d+1); preserves NaN/Inf/|x|>=2^23 and -0.0 -> +0.0.
+fn emit_f32_fcr_fp(intr: Int, d: Int) -> Int {
+  let dt = d + 1
+  ew(0x1e260009 | ((d & 31) << 5))        // fmov w9, s(d)
+  ew(0x12007929)                          // and w9, w9, #0x7fffffff
+  ew(0x52a9600a)                          // movz w10, #0x4b00, lsl #16 (8388608.0f)
+  ew(0x6b0a013f)                          // cmp w9, w10
+  if intr == 32 { // round: (float)floor((double)f + 0.5)
+    ew(0x54000102)                        // b.hs +32 (skip 7 insns)
+    ew(0x1e22c000 | (d << 5) | d)         // fcvt d(d), s(d)
+    ew(0x1e6c1000 | dt)                   // fmov d(dt), #0.5
+    ew(0x1e602800 | (dt << 16) | (d << 5) | d) // fadd d(d), d(d), d(dt)
+    ew(0x1e654000 | (d << 5) | d)         // frintm d(d), d(d)
+    ew(0x9e6703e0 | dt)                   // fmov d(dt), xzr
+    ew(0x1e602800 | (dt << 16) | (d << 5) | d) // fadd d(d), d(d), d(dt)
+    return ew(0x1e624000 | (d << 5) | d)  // fcvt s(d), d(d)
+  }
+  ew(0x54000082)                          // b.hs +16 (skip 3 insns)
+  if intr == 30 { ew(0x1e254000 | (d << 5) | d) } // frintm s(d), s(d)
+  else { ew(0x1e24c000 | (d << 5) | d) }          // frintp s(d), s(d)
+  ew(0x1e2703e0 | dt)                             // fmov s(dt), wzr
+  return ew(0x1e202800 | (dt << 16) | (d << 5) | d) // fadd s(d), s(d), s(dt)
+}
+// Evaluates f32 expression directly into s(dst_s) using volatile s0..s3 (no fmov w0/s0 round-trips).
+fn emit_f32_fp_call(intr: Int, ls: Int, dst_s: Int) -> Int {
+  let a = get(LIST_BASE + ls)
+  if intr >= 20 && intr <= 23 {
+    let b = get(LIST_BASE + ls + 1)
+    let mut opw = 0x1e202800               // fadd
+    if intr == 21 { opw = 0x1e203800 }     // fsub
+    else if intr == 22 { opw = 0x1e200800 } // fmul
+    else if intr == 23 { opw = 0x1e201800 } // fdiv
+    if is_f32_pure_fp_arm64(b) != 0 {
+      if dst_s < 3 {
+        emit_f32_fp(a, dst_s)
+        emit_f32_fp(b, dst_s + 1)
+        return ew(opw | ((dst_s + 1) << 16) | (dst_s << 5) | dst_s)
+      }
+      // dst_s == 3: preserve s0..s2 on 16B-aligned stack while evaluating b into s0
+      emit_f32_fp(a, 3)
+      ew(0x1e260009)                       // fmov w9, s0
+      ew(0x1e26002a)                       // fmov w10, s1
+      ew(0xa9bf2be9)                       // stp x9, x10, [sp, #-16]!
+      ew(0x1e26004b)                       // fmov w11, s2
+      ew(0xa9bf7feb)                       // stp x11, xzr, [sp, #-16]!
+      emit_f32_fp(b, 0)
+      ew(opw | (0 << 16) | (3 << 5) | 3)   // <op> s3, s3, s0
+      ew(0xa8c17feb)                       // ldp x11, xzr, [sp], #16
+      ew(0x1e270162)                       // fmov s2, w11
+      ew(0xa8c12be9)                       // ldp x9, x10, [sp], #16
+      ew(0x1e270120)                       // fmov s0, w9
+      return ew(0x1e270141)                // fmov s1, w10
+    }
+    // Non-pure b (called only at top-level dst_s == 0): preserve a across b
+    emit_f32_fp(a, 0)
+    emit_fmov_w_from_s(0, 0)
+    emit_push_w0()
+    emit_f32_fp(b, 0)
+    emit_fmov_s_s(1, 0)
+    emit_pop_to_reg(0)
+    emit_fmov_s_from_w(0, 0)
+    return ew(opw | (1 << 16) | (0 << 5) | 0)
+  }
+  if intr == 24 { // r4_f32_sqrt_bits(a)
+    emit_f32_fp(a, dst_s)
+    return ew(0x1e21c000 | (dst_s << 5) | dst_s) // fsqrt s(dst_s), s(dst_s)
+  }
+  if intr == 25 { // r4_f32_from_i32_bits(v)
+    if ast_k(a) == NK_INT {
+      emit_mov_imm(9, ast_a(a))
+      return ew(0x1e220120 | dst_s)        // scvtf s(dst_s), w9
+    }
+    if ast_k(a) == NK_LOCAL {
+      let s = ast_a(a)
+      let r = loc_reg(s)
+      if r >= 0 { return ew(0x1e220000 | (r << 5) | dst_s) }
+      emit_load_fp(9, loc_disp(s))
+      return ew(0x1e220120 | dst_s)
+    }
+    emit_expr(a)
+    peep_reset()
+    return ew(0x1e220000 | dst_s)          // scvtf s(dst_s), w0
+  }
+  if intr == 28 { // r4_f32_neg_bits(a)
+    emit_f32_fp(a, dst_s)
+    return ew(0x1e214000 | (dst_s << 5) | dst_s) // fneg s(dst_s), s(dst_s)
+  }
+  if intr == 29 { // r4_f32_abs_bits(a)
+    emit_f32_fp(a, dst_s)
+    return ew(0x1e20c000 | (dst_s << 5) | dst_s) // fabs s(dst_s), s(dst_s)
+  }
+  // r4_f32_floor_bits (30), ceil_bits (31), round_bits (32)
+  emit_f32_fp(a, dst_s)
+  if dst_s <= 2 { return emit_f32_fcr_fp(intr, dst_s) }
+  // dst_s == 3: save s0, s1 (d0, d1 alias), run in s0/s1, restore
+  ew(0x1e260009)                           // fmov w9, s0
+  ew(0x1e26002a)                           // fmov w10, s1
+  ew(0xa9bf2be9)                           // stp x9, x10, [sp, #-16]!
+  emit_fmov_s_s(0, 3)
+  emit_f32_fcr_fp(intr, 0)
+  emit_fmov_s_s(3, 0)
+  ew(0xa8c12be9)                           // ldp x9, x10, [sp], #16
+  ew(0x1e270120)                           // fmov s0, w9
+  return ew(0x1e270141)                    // fmov s1, w10
+}
+fn emit_f32_fp(expr: Int, dst_s: Int) -> Int {
+  let k = ast_k(expr)
+  if k == NK_INT || k == NK_LOCAL {
+    return emit_f32_load_s_simple(dst_s, expr)
+  }
+  if k == NK_CALL && ast_a(expr) == 1 {
+    let intr = match_r4_intrinsic(ast_b(expr))
+    if (intr >= 20 && intr <= 25) || (intr >= 28 && intr <= 32) {
+      return emit_f32_fp_call(intr, ast_c(expr), dst_s)
+    }
+  }
+  emit_expr(expr)
+  peep_reset()
+  return emit_fmov_s_from_w(dst_s, 0)
+}
+fn emit_f32_cmp_fp_arm64(a: Int, b: Int) -> Int {
+  if is_f32_pure_fp_arm64(b) != 0 {
+    emit_f32_fp(a, 0)
+    emit_f32_fp(b, 1)
+  } else if ast_k(a) == NK_INT || (ast_k(a) == NK_LOCAL && expr_mutates_local(b, ast_a(a)) == 0) {
+    emit_f32_fp(b, 0)
+    emit_fmov_s_s(1, 0)
+    emit_f32_fp(a, 0)
+  } else {
+    emit_f32_fp(a, 0)
+    emit_fmov_w_from_s(0, 0)
+    emit_push_w0()
+    emit_f32_fp(b, 0)
+    emit_fmov_s_s(1, 0)
+    emit_pop_to_reg(0)
+    emit_fmov_s_from_w(0, 0)
+  }
+  peep_reset()
+  ew(0x1e212000)                           // fcmp s0, s1
+  ew(0x1a9fd7e0)                           // cset w0, gt
+  ew(0x5a9f5000)                           // csinv w0, w0, wzr, pl
+  ew(0x12800029)                           // movn w9, #1 (-2)
+  return ew(0x1a806120)                    // csel w0, w9, w0, vs
+}
+
 fn emit_r4_intrinsic_arm64(intr: Int, ls: Int, argc: Int) -> Int {
+  if intr >= 20 && intr <= 32 {
+    let a0 = get(LIST_BASE + ls)
+    let has_nested = is_f32_nested_arg_arm64(a0) != 0 || (argc >= 2 && is_f32_nested_arg_arm64(get(LIST_BASE + ls + 1)) != 0)
+    if has_nested {
+      if intr == 26 {
+        emit_f32_fp(a0, 0)
+        peep_reset()
+        return ew(0x1e380000)              // fcvtzs w0, s0
+      }
+      if intr == 27 {
+        return emit_f32_cmp_fp_arm64(a0, get(LIST_BASE + ls + 1))
+      }
+      emit_f32_fp_call(intr, ls, 0)
+      peep_reset()
+      return emit_fmov_w_from_s(0, 0)
+    }
+  }
   let mut complex_cnt = 0
   let mut complex_idx = -1
   let mut i = 0
