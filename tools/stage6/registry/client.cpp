@@ -169,6 +169,7 @@ void execute(int64_t mode,const string& name,const string& range,const fs::path&
     check(mode>=1 && mode<=8 && rn::bundle_v1::valid_name(name),"invalid request");
     const bool test=(mode-1)%4>=2, locked=(mode%2)==0;
     validate_origin(origin,test);
+    if (!locked) rn::begin_downloads();
     check(range=="*" || rn::valid_version(range.substr(range.find_first_of("^~=")==0 ? 1 : 0)),
           "invalid version constraint");
     if (mode>4) return graph(name,range,root,key,origin,test,locked);
