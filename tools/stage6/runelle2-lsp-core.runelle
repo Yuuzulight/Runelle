@@ -1,0 +1,575 @@
+program
+import s6_json
+import s6_utf8
+import lsp_text
+import lsp_symbols
+
+extern fn r6_read_byte() -> i64
+extern fn r6_write_handle(h: Handle) -> i64
+extern fn r6_argc() -> i64
+extern fn r6_argv(i: i64) -> Handle
+extern fn r6_lsp_binary() -> i64
+extern fn r6_lsp_snapshot(path: Handle, row: Handle) -> i64
+extern fn r6_alloc(n: u64) -> Handle
+extern fn r6_realloc(h: Handle, n: u64) -> Handle
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_len(h: Handle) -> u64
+extern fn r6_copy(dst: Handle, off: u64, src: Handle, start: u64, n: u64) -> i64
+extern fn r6_get8(h: Handle, idx: u64) -> i64
+extern fn r6_set8(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_get64(h: Handle, idx: u64) -> i64
+extern fn r6_set64(h: Handle, idx: u64, v: i64) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_str_concat(a: str, b: str) -> String
+
+// Protocol variant of the graph manifest index. Retain raw scalar tokens
+// for JSON-RPC ids and strict version/position checks, including nulls.
+// Validate once with the standard library. Then walk the validated tokens in
+// document order. Each row owns its decoded key/string and records the row
+// after its subtree. Row zero represents an absent field, and owns no strings.
+const MAX_VALUES: i64 = 4096
+const MAX_BYTES: u64 = 1048576u64
+
+fn ref_at(table: Handle, idx: i64) -> Handle {
+  return Handle(u64(r6_get64(table, u64(idx))))
+}
+
+fn skip_ws(src: Handle, pos: u64) -> u64 {
+  let mut i = pos
+  while i < r6_len(src) && r6_get8(src,i) <= 32 { i = i+1u64 }
+  return i
+}
+
+fn read_string(src: Handle, pos: u64, tree: Handle, slot: i64) -> u64 {
+  let mut i = pos+1u64
+  let mut escaped = 0
+  while r6_get8(src,i) != 34 {
+    if r6_get8(src,i) == 92 {
+      escaped = 1
+      i = i+1u64
+    }
+    i = i+1u64
+  }
+  let mut value = Handle(0u64)
+  if escaped == 0 {
+    value = r6_alloc(i-pos-1u64)
+    r6_copy(value,0u64,src,pos+1u64,i-pos-1u64)
+  } else {
+    // json_get_str expects an object. Wrap just this validated token.
+    let field = "{\"s\":"
+    let key = "s"
+    let buf = r6_alloc(i-pos+7u64)
+    r6_copy(buf,0u64,field,0u64,5u64)
+    r6_copy(buf,5u64,src,pos,i-pos+1u64)
+    r6_set8(buf,i-pos+6u64,125)
+    value = json_get_str(buf,key)
+    r6_free(field)
+    r6_free(key)
+    r6_free(buf)
+    // Nonempty escaped input decoding to empty signals an unpaired surrogate.
+    if r6_len(value) == 0u64 { r6_free(value) return 0u64 }
+    let mut j = 0u64
+    while j < r6_len(value) {
+      if r6_get8(value,j) == 0 { r6_free(value) return 0u64 }
+      j = j+1u64
+    }
+  }
+  r6_set64(tree,u64(slot),i64(u64(value)))
+  return i+1u64
+}
+
+fn after(tree: Handle, idx: i64) -> i64 { return r6_get64(tree,u64(idx*4)) }
+fn kind(tree: Handle, idx: i64) -> i64 { return r6_get64(tree,u64(idx*4+1)) }
+fn value_at(tree: Handle, idx: i64) -> Handle { return ref_at(tree,idx*4+3) }
+
+fn index_value(src: Handle, pos: u64, tree: Handle, row: i64) -> u64 {
+  let tag = r6_get8(src,pos)
+  r6_set64(tree,u64(row*4+1),tag)
+  let mut i = pos
+  if tag == 34 {
+    i = read_string(src,i,tree,row*4+3)
+  } else if tag == 123 || tag == 91 {
+    i = skip_ws(src,i+1u64)
+    let mut children = 0
+    while r6_get8(src,i) != tag+2 {
+      let child = r6_get64(tree,0u64)+1
+      if child > MAX_VALUES { return 0u64 }
+      r6_set64(tree,0u64,child)
+      if tag == 123 {
+        // Limit per-object duplicate checking, including ignored metadata.
+        if children >= 256 { return 0u64 }
+        i = read_string(src,i,tree,child*4+2)
+        if i == 0u64 { return 0u64 }
+        let mut prev = row+1
+        while prev < child {
+          if r6_str_eq(ref_at(tree,prev*4+2),ref_at(tree,child*4+2)) != 0 { return 0u64 }
+          prev = after(tree,prev)
+        }
+        i = skip_ws(src,skip_ws(src,i)+1u64)
+      }
+      i = index_value(src,i,tree,child)
+      if i == 0u64 { return 0u64 }
+      children = children+1
+      i = skip_ws(src,i)
+      if r6_get8(src,i) == 44 { i = skip_ws(src,i+1u64) }
+    }
+    i = i+1u64
+  } else {
+    while i < r6_len(src) {
+      let c = r6_get8(src,i)
+      if c <= 32 || c == 44 || c == 93 || c == 125 { break }
+      i = i+1u64
+    }
+  }
+  if tag != 34 && tag != 123 && tag != 91 {
+    let raw = r6_alloc(i-pos)
+    r6_copy(raw,0u64,src,pos,i-pos)
+    r6_set64(tree,u64(row*4+3),i64(u64(raw)))
+  }
+  r6_set64(tree,u64(row*4),r6_get64(tree,0u64)+1)
+  return i
+}
+
+fn lookup(tree: Handle, row: i64, key: str) -> i64 {
+  if kind(tree,row) != 123 { r6_free(key) return 0 }
+  let mut idx = row+1
+  let mut found = 0
+  while idx < after(tree,row) {
+    if r6_str_eq(ref_at(tree,idx*4+2),key) != 0 {
+      found = idx
+      break
+    }
+    idx = after(tree,idx)
+  }
+  r6_free(key)
+  return found
+}
+
+fn equals_lit(value: Handle, lit: str) -> i64 {
+  let result = r6_str_eq(value,lit)
+  r6_free(lit)
+  return result
+}
+
+fn slice(s: Handle,start: i64,end: i64) -> Handle {
+  let out = r6_alloc(u64(end-start))
+  r6_copy(out,0u64,s,u64(start),u64(end-start))
+  return out
+}
+
+fn clone(s: Handle) -> Handle { return slice(s,0,i64(r6_len(s))) }
+
+fn drop(h: Handle) -> i64 {
+  if u64(h) != 0u64 { r6_free(h) }
+  return 0
+}
+
+fn unsigned(s: Handle) -> i64 {
+  if r6_len(s) == 0u64 || r6_len(s) > 10u64 { return -1 }
+  let mut n = 0
+  let mut i = 0u64
+  while i < r6_len(s) {
+    let d = r6_get8(s,i)-48
+    if d < 0 || d > 9 { return -1 }
+    n = n*10+d
+    if n > 2147483647 { return -1 }
+    i = i+1u64
+  }
+  return n
+}
+
+fn number(t: Handle,i: i64) -> i64 {
+  if kind(t,i) < 48 || kind(t,i) > 57 { return -1 }
+  return unsigned(value_at(t,i))
+}
+
+fn string_at(t: Handle,i: i64) -> Handle {
+  if kind(t,i) != 34 { return Handle(0u64) }
+  return value_at(t,i)
+}
+
+fn named(t: Handle,i: i64,lit: Handle) -> i64 {
+  if kind(t,i) != 34 { r6_free(lit) return 0 }
+  return equals_lit(value_at(t,i),lit)
+}
+
+// Reject malformed framing instead of trying to resynchronize on source text.
+fn length_field(line: Handle,n: i64) -> i64 {
+  let mut i = 0
+  while i < n && r6_get8(line,u64(i)) != 58 {
+    let c = r6_get8(line,u64(i))
+    if c >= 65 && c <= 90 { r6_set8(line,u64(i),c+32) }
+    i = i+1
+  }
+  if i == n || i == 0 { return -1 }
+  if equals_lit_owned(slice(line,0,i),"content-length") == 0 { return 0 }
+  i = i+1
+  while i < n && r6_get8(line,u64(i)) == 32 { i = i+1 }
+  let digits = slice(line,i,n)
+  let len = unsigned(digits)
+  r6_free(digits)
+  if len <= 0 || len > 1048576 { return -1 }
+  return len
+}
+
+fn equals_lit_owned(a: Handle,b: Handle) -> i64 {
+  let ok = equals_lit(a,b)
+  r6_free(a)
+  return ok
+}
+
+fn read_length(line: Handle) -> i64 {
+  let mut length = 0
+  let mut n = 0
+  let mut total = 0
+  while total < 8192 {
+    let c = r6_read_byte()
+    if c < 0 && total == 0 { return 0 }
+    total = total+1
+    if c == 13 {
+      if r6_read_byte() != 10 { return -1 }
+      if n == 0 {
+        if length == 0 { return -1 }
+        return length
+      }
+      let size = length_field(line,n)
+      if size < 0 || (size > 0 && length != 0) { return -1 }
+      if size > 0 { length = size }
+      n = 0
+    } else {
+      if c < 32 || c > 126 { return -1 }
+      r6_set8(line,u64(n),c)
+      n = n+1
+    }
+  }
+  return -1
+}
+
+fn send(body: Handle) -> i64 {
+  let h = lsp_append("Content-Length: ",lsp_num(i64(r6_len(body))))
+  let packet = lsp_append(lsp_append(h,"\r\n\r\n"),body)
+  r6_write_handle(packet)
+  return r6_free(packet)
+}
+
+fn reply(id: Handle,field: Handle) -> i64 {
+  let prefix = lsp_append("{\"jsonrpc\":\"2.0\",\"id\":",clone(id))
+  return send(lsp_append(prefix,lsp_append(field,"}")))
+}
+
+fn fail(id: Handle,code: i64) -> i64 {
+  let mut msg = "Invalid params"
+  if code != 32602 {
+    r6_free(msg)
+    msg = if code == 32801 { "Content modified" } else if code == 32601 { "Method not found" } else if code == 32700 { "Parse error" } else if code == 32002 { "Server not initialized" } else { "Invalid request" }
+  }
+  let left = lsp_append(",\"error\":{\"code\":-",lsp_num(code))
+  return reply(id,lsp_append(left,lsp_append(",\"message\":\"",lsp_append(msg,"\"}"))))
+}
+
+fn result(id: Handle,res: Handle) -> i64 { return reply(id,lsp_append(",\"result\":",res)) }
+
+// State words followed by 16 open rows and eight immutable startup rows.
+// Each row owns uri, source and version. Null source means out of sync.
+const PHASE: u64 = 0u64
+const RENAME: u64 = 1u64
+const COUNT: u64 = 2u64
+const SNAP: u64 = 3u64
+const UNSAFE: u64 = 4u64
+const BASE: i64 = 5
+const DISK: i64 = 53
+
+fn locate(s: Handle,start: i64,n: i64,uri: Handle) -> i64 {
+  let mut i = 0
+  while i < n {
+    if r6_str_eq(ref_at(s,start+3*i),uri) != 0 { return start+3*i }
+    i = i+1
+  }
+  return -1
+}
+
+fn offset(t: Handle,pos: i64,text: Handle) -> i64 {
+  if kind(t,pos) != 123 { return -1 }
+  let line = number(t,lookup(t,pos,"line"))
+  let ch = number(t,lookup(t,pos,"character"))
+  if line < 0 || ch < 0 { return -1 }
+  return lsp_offset(text,line,ch)
+}
+
+fn replace(t: Handle,row: i64,old: Handle) -> Handle {
+  let text = string_at(t,lookup(t,row,"text"))
+  let nil = Handle(0u64)
+  if u64(text) == 0u64 || r6_len(text) > 65536u64 { return nil }
+  let range = lookup(t,row,"range")
+  if range == 0 { return clone(text) }
+  if u64(old) == 0u64 { return nil }
+  let a = offset(t,lookup(t,range,"start"),old)
+  let b = offset(t,lookup(t,range,"end"),old)
+  let n = i64(r6_len(old))
+  if a < 0 || b < a || n-b+a+i64(r6_len(text)) > 65536 { return nil }
+  let length = lookup(t,row,"rangeLength")
+  if length != 0 {
+    let mut units = 0
+    let mut i = a
+    while i < b {
+      let c = r6_get8(old,u64(i))
+      if c < 128 || c >= 192 { units = units+1 }
+      if c >= 240 { units = units+1 }
+      i = i+1
+    }
+    if units != number(t,length) { return nil }
+  }
+  return lsp_append(slice(old,0,a),lsp_append(clone(text),slice(old,b,n)))
+}
+
+fn notify(s: Handle,t: Handle,method: i64,p: i64) -> i64 {
+  let opening = named(t,method,"textDocument/didOpen")
+  let closing = named(t,method,"textDocument/didClose")
+  if opening == 0 && closing == 0 && named(t,method,"textDocument/didChange") == 0 { return 0 }
+  let d = lookup(t,p,"textDocument")
+  let uri = string_at(t,lookup(t,d,"uri"))
+  if u64(uri) == 0u64 || r6_len(uri) == 0u64 || r6_len(uri) > 4096u64 {
+    r6_set64(s,UNSAFE,1)
+    return 0
+  }
+  let count = r6_get64(s,COUNT)
+  let mut k = locate(s,BASE,count,uri)
+  if closing != 0 {
+    if k >= 0 {
+      r6_free(ref_at(s,k))
+      drop(ref_at(s,k+1))
+      let last = BASE+(count-1)*3
+      if k != last { r6_copy(s,u64(k)*8u64,s,u64(last)*8u64,24u64) }
+      r6_set64(s,COUNT,count-1)
+    }
+    return 0
+  }
+  let v = number(t,lookup(t,d,"version"))
+  if v < 0 { r6_set64(s,UNSAFE,1) return 0 }
+  if k >= 0 && v <= r6_get64(s,u64(k+2)) { return 0 }
+  let mut text = Handle(0u64)
+  if k < 0 {
+    if count >= 16 || opening == 0 { r6_set64(s,UNSAFE,1) return 0 }
+    k = BASE+count*3
+    r6_set64(s,u64(k),i64(u64(clone(uri))))
+    r6_set64(s,COUNT,count+1)
+  } else { text = ref_at(s,k+1) }
+  if opening != 0 {
+    drop(text)
+    text = replace(t,d,Handle(0u64))
+  } else {
+    let changes = lookup(t,p,"contentChanges")
+    let mut j = changes+1
+    let mut steps = 0
+    if kind(t,changes) == 91 {
+      while j < after(t,changes) && steps < 64 {
+        let next = replace(t,j,text)
+        drop(text)
+        text = next
+        steps = steps+1
+        if u64(text) == 0u64 { break }
+        j = after(t,j)
+      }
+    }
+    if steps == 0 || j != after(t,changes) { drop(text) text = Handle(0u64) }
+  }
+  // Never answer using a partially applied or rejected newer version.
+  r6_set64(s,u64(k+1),i64(u64(text)))
+  r6_set64(s,u64(k+2),v)
+  return 0
+}
+
+fn synchronized(s: Handle,t: Handle,versions: i64) -> i64 {
+  let n = r6_get64(s,COUNT)
+  if versions != 0 && kind(t,versions) != 123 { return 0 }
+  let mut i = 0
+  while i < n {
+    let k = BASE+3*i
+    if u64(ref_at(s,k+1)) == 0u64 { return 0 }
+    if versions != 0 {
+      let v = lookup(t,versions,clone(ref_at(s,k)))
+      if number(t,v) != r6_get64(s,u64(k+2)) { return 0 }
+    }
+    i = i+1
+  }
+  if versions != 0 {
+    let mut j = versions+1
+    while j < after(t,versions) { i = i-1 j = after(t,j) }
+  }
+  return i == 0 || versions == 0
+}
+
+fn query(s: Handle,t: Handle,id: Handle,mode: i64,p: i64) -> i64 {
+  let d = lookup(t,p,"textDocument")
+  let uri = string_at(t,lookup(t,d,"uri"))
+  if u64(uri) == 0u64 { return fail(id,32602) }
+  let n = r6_get64(s,COUNT)
+  let k = locate(s,BASE,n,uri)
+  if k < 0 {
+    if mode == 1 { return result(id,"null") }
+    return fail(id,32602)
+  }
+  let v = lookup(t,d,"version")
+  if r6_get64(s,UNSAFE) != 0 || (v != 0 && number(t,v) != r6_get64(s,u64(k+2))) || synchronized(s,t,lookup(t,p,"openVersions")) == 0 { return fail(id,32801) }
+  let pos = offset(t,lookup(t,p,"position"),ref_at(s,k+1))
+  if pos < 0 { return fail(id,32602) }
+  let name = string_at(t,lookup(t,p,"newName"))
+  if mode > 1 && (r6_get64(s,RENAME) == 0 || r6_get64(s,SNAP) != 0) { return fail(id,32602) }
+  if mode == 3 && (u64(name) == 0u64 || r6_len(name) > 128u64) { return fail(id,32602) }
+  let docs = r6_alloc(576u64)
+  r6_copy(docs,0u64,s,u64(BASE)*8u64,u64(n)*24u64)
+  let mut count = n
+  let mut i = 0
+  while i < r6_get64(s,SNAP) {
+    let slot = DISK+i*3
+    if locate(s,BASE,n,ref_at(s,slot)) < 0 {
+      r6_copy(docs,u64(count)*24u64,s,u64(slot)*8u64,24u64)
+      count = count+1
+    }
+    i = i+1
+  }
+  let answer = symbol_query(docs,count,(k-BASE)/3,pos,mode,name)
+  r6_free(docs)
+  if u64(answer) == 0u64 { return fail(id,32602) }
+  return result(id,answer)
+}
+
+fn dispatch(s: Handle,t: Handle,id: Handle) -> i64 {
+  let method = lookup(t,1,"method")
+  let p = lookup(t,1,"params")
+  let phase = r6_get64(s,PHASE)
+  if kind(t,method) != 34 || named(t,lookup(t,1,"jsonrpc"),"2.0") == 0 {
+    if u64(id) != 0u64 { fail(id,32600) }
+    return 0
+  }
+  if u64(id) == 0u64 {
+    if named(t,method,"exit") != 0 { return if phase == 2 { 1 } else { 2 } }
+    if phase == 1 { notify(s,t,method,p) }
+    return 0
+  }
+  if named(t,method,"initialize") != 0 && phase == 0 {
+    let caps = lookup(t,p,"capabilities")
+    let edit = lookup(t,lookup(t,caps,"workspace"),"workspaceEdit")
+    if kind(t,lookup(t,edit,"documentChanges")) != 116 || r6_get64(s,SNAP) != 0 { r6_set64(s,RENAME,0) }
+    let enabled = if r6_get64(s,RENAME) != 0 { "{\"prepareProvider\":true}" } else { "false" }
+    let prefix = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":2,\"definitionProvider\":true,\"renameProvider\":"
+    result(id,lsp_append(prefix,lsp_append(enabled,"}}")))
+    r6_set64(s,PHASE,1)
+  } else if phase == 0 { fail(id,32002) }
+  else if phase == 2 || named(t,method,"initialize") != 0 { fail(id,32600) }
+  else if named(t,method,"shutdown") != 0 {
+    r6_set64(s,PHASE,2)
+    result(id,"null")
+  } else if named(t,method,"textDocument/definition") != 0 { query(s,t,id,1,p) }
+  else if named(t,method,"textDocument/prepareRename") != 0 { query(s,t,id,2,p) }
+  else if named(t,method,"textDocument/rename") != 0 { query(s,t,id,3,p) }
+  else { fail(id,32601) }
+  return 0
+}
+
+fn frame(s: Handle,src: Handle) -> i64 {
+  let t = r6_alloc(u64(MAX_VALUES+1)*32u64)
+  r6_set64(t,0u64,1)
+  let mut rc = 0
+  if utf8_valid(src) == 0 || json_validate(src) == 0 || index_value(src,skip_ws(src,0u64),t,1) == 0u64 {
+    let invalid = "null"
+    fail(invalid,32700)
+    r6_free(invalid)
+    // A discarded notification could have changed the open set.
+    r6_set64(s,UNSAFE,1)
+  } else {
+    let slot = lookup(t,1,"id")
+    let mut id = Handle(0u64)
+    if slot != 0 {
+      if kind(t,slot) == 34 { id = lsp_quote(value_at(t,slot)) }
+      else if number(t,slot) >= 0 { id = clone(value_at(t,slot)) }
+    }
+    if kind(t,1) != 123 || (slot != 0 && u64(id) == 0u64) {
+      let invalid = "null"
+      fail(invalid,32600)
+      r6_free(invalid)
+    } else { rc = dispatch(s,t,id) }
+    drop(id)
+  }
+  let mut i = 1
+  while i <= r6_get64(t,0u64) {
+    drop(ref_at(t,i*4+2))
+    drop(value_at(t,i))
+    i = i+1
+  }
+  r6_free(t)
+  return rc
+}
+
+fn serve(s: Handle,line: Handle) -> i64 {
+  while 1 {
+    let n = read_length(line)
+    if n == 0 { return 0 }
+    if n < 0 { return 1 }
+    let src = r6_alloc(u64(n))
+    let mut i = 0
+    while i < n {
+      let c = r6_read_byte()
+      if c < 0 { r6_free(src) return 1 }
+      r6_set8(src,u64(i),c)
+      i = i+1
+    }
+    let rc = frame(s,src)
+    r6_free(src)
+    if rc != 0 { return rc-1 }
+  }
+  return 0
+}
+
+fn startup(s: Handle) -> i64 {
+  if r6_lsp_binary() == 0 { return 0 }
+  let mut i = 1
+  while i < r6_argc() {
+    let opt = r6_argv(i)
+    i = i+1
+    if equals_lit(opt,"--open-module-rename") != 0 { r6_set64(s,RENAME,1) }
+    else if equals_lit(opt,"--module") != 0 && i < r6_argc() && r6_get64(s,SNAP) < 8 {
+      let path = r6_argv(i)
+      i = i+1
+      let row = r6_alloc(16u64)
+      let ok = r6_lsp_snapshot(path,row)
+      r6_free(path)
+      let n = r6_get64(s,SNAP)
+      let k = DISK+n*3
+      r6_copy(s,u64(k)*8u64,row,0u64,16u64)
+      r6_free(row)
+      r6_set64(s,u64(k+2),-1)
+      r6_set64(s,SNAP,n+1)
+      if ok == 0 || utf8_valid(ref_at(s,k+1)) == 0 || locate(s,DISK,n,ref_at(s,k)) >= 0 {
+        r6_free(opt)
+        return 0
+      }
+    } else if equals_lit(opt,"--stdio") == 0 { r6_free(opt) return 0 }
+    r6_free(opt)
+  }
+  return 1
+}
+
+fn cleanup(s: Handle,start: i64,n: i64) -> i64 {
+  let mut i = 0
+  while i < n {
+    drop(ref_at(s,start+3*i))
+    drop(ref_at(s,start+3*i+1))
+    i = i+1
+  }
+  return 0
+}
+
+fn main() -> i64 {
+  let s = r6_alloc(616u64)
+  let mut status = 2
+  if startup(s) != 0 {
+    let line = r6_alloc(8192u64)
+    status = serve(s,line)
+    r6_free(line)
+  }
+  cleanup(s,BASE,r6_get64(s,COUNT))
+  cleanup(s,DISK,r6_get64(s,SNAP))
+  r6_free(s)
+  return status
+}

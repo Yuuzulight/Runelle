@@ -50,7 +50,7 @@ def filesystem(tar, kit):
             tar.addfile(entry, io.BytesIO(data))
 
 
-def exercise(image):
+def exercise(image, cores):
     session = ['docker', 'run', '--pull=never', '--rm', '-i', '--read-only', '--network=none',
                '--user=1000:1000', '--cap-drop=ALL', '--security-opt=no-new-privileges',
                '--tmpfs=/tmp:exec,nosuid,nodev,mode=1777', '-e', 'PATH=/tools/bin:/usr/bin:/bin', image]
@@ -119,6 +119,20 @@ test "$(./build/demo)" = 'Hello from hello!'
     reply = subprocess.check_output([*session, 'runelle2-lsp', '--stdio'], input=stream, timeout=30)
     if b'"capabilities"' not in reply or b'"error"' in reply:
         raise ValueError('LSP initialization failed')
+    if cores:
+        import runpy
+        protocol = runpy.run_path(str(Path(__file__).with_name('native-lsp.py')))
+        rpc = protocol['rpc']
+        source = 'program\nfn price() -> i64 { return 7i64 }\nfn main() -> i64 { return price() }\n'
+        doc = dict(uri='file:///tmp/consumer.runelle', version=1)
+        messages = (rpc('initialize', 0) +
+                    rpc('textDocument/didOpen', textDocument=dict(doc, text=source)) +
+                    rpc('textDocument/definition', 1, textDocument=doc, position=dict(line=2, character=27)) +
+                    rpc('shutdown', 2) + rpc('exit'))
+        raw = subprocess.check_output([*session, 'runelle2-lsp-core', '--stdio'], input=messages, timeout=30)
+        match = protocol['decode'](raw)[1]['result']
+        if match['uri'] != doc['uri'] or match['range']['start'] != dict(line=1, character=3):
+            raise ValueError('Runelle server failed definition lookup')
 
 
 if __name__ == '__main__':
@@ -131,7 +145,8 @@ if __name__ == '__main__':
         rootfs.seek(0)
         image = subprocess.check_output(['docker', 'import', '-'], stdin=rootfs, text=True).strip()
     try:
-        exercise(image)
+        with tarfile.open(kit) as installed:
+            exercise(image, 'bin/runelle2-lsp-core' in installed.getnames())
         print('PASS offline Linux x64 consumer', sys.argv[2])
     finally:
         subprocess.run(['docker', 'image', 'rm', image], check=True)
