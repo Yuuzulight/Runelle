@@ -8,8 +8,10 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const verifyFrames = require('./stage6-win-frames');
 const modes = ['optimized', 'unoptimized'];
 const sources = {
+  'frames.runelle': fs.readFileSync(path.join(__dirname, '../../tests/fixtures/stage6-debug-windows.runelle'), 'utf8'),
   'loops.runelle': fs.readFileSync(path.join(__dirname, '../../tests/fixtures/stage6-debug-loop.runelle'), 'utf8'),
   'calc.runelle': [
     'module calc', 'export fn combine(x: i64) -> i64 {', '  let value = x + 6',
@@ -71,21 +73,52 @@ function emit(rc6, target, cwd, env, folder) {
   const hashes = {};
   for (const mode of modes) {
     const flags = ['--target', target, '-g', ...(mode === 'optimized' ? [] : ['-O0'])];
-    for (const stem of ['calc', 'caller', 'loops']) {
+    for (const stem of ['calc', 'caller', 'loops', ...(target === 'win64-coff' ? ['frames'] : [])]) {
       const name = mode + '-' + stem + '.obj';
       const out = path.resolve(folder, name);
-      const args = stem === 'loops' ? [] : stem === 'calc' ? ['--lib', '--emit-rmi', 'calc.rmi'] : ['--import-rmi', 'calc.rmi'];
+      const args = stem === 'loops' || stem === 'frames' ? [] : stem === 'calc' ? ['--lib', '--emit-rmi', 'calc.rmi'] : ['--import-rmi', 'calc.rmi'];
       execFileSync(rc6, [stem + '.runelle', ...flags, ...args, '-o', out], { cwd, env, timeout: 30000 });
       const data = fs.readFileSync(out);
       assert.ok(data.includes(stem + '.runelle') && !data.includes(cwd));
       if (target === 'win64-coff') {
-        const stops = { calc: [['combine', 3], ['combine', 6]], caller: [['main', 3]], loops: [['walk', 13], ['cleanup', 6]] };
+        const frames = verifyFrames(data);
+        if (stem === 'frames') frameStops(frames);
+        const stops = { frames: [], calc: [['combine', 3], ['combine', 6]], caller: [['main', 3]], loops: [['walk', 13], ['cleanup', 6]] };
         for (const [symbol, line] of stops[stem]) statement(data, symbol, line);
       }
       hashes[name] = sha(data);
     }
   }
   return hashes;
+}
+
+// Numeric calls only, derived from the independently checked fixed fixture.
+// PC after each save, a body instruction, then add/pop/ret at every exit.
+function frameStops(frames) {
+  assert.deepEqual(frames.map(f => f.exits.length), [1, 2, 1]);
+  const stops = [];
+  for (const [i, {start, end, frame, stores, exits}] of frames.entries()) {
+    assert.ok(frame <= 512 && end <= 1024);
+    assert.deepEqual(stores.map(s => [s.xmm, s.reg]),
+      [[[true, 14], [true, 15]], [[false, 3], [true, 14], [true, 15]], []][i]);
+    const stop = (pc, mask = 0, released = 0, popped = 0) => {
+      assert.ok(pc >= 0 && pc < end - start);
+      stops.push('check_frame(' + [start, end, pc, frame, mask, released, popped].join(',') + ');');
+    };
+    for (const pc of [0, 1, 4, 11]) stop(pc);
+    let mask = 0;
+    for (const save of stores) {
+      mask |= save.xmm ? (save.reg === 14 ? 2 : 4) : 1;
+      stop(save.pc, mask);
+    }
+    for (const exit of exits) {
+      const ret = exit - start;
+      stop(ret - 8);
+      stop(ret - 1, 0, 1);
+      stop(ret, 0, 1, 1);
+    }
+  }
+  return stops;
 }
 
 function verify(target, folder, cwd, hashes) {
@@ -102,6 +135,19 @@ function verify(target, folder, cwd, hashes) {
       fs.writeFileSync(path.join(cwd, name), data);
       return name;
     });
+    if (windows) {
+      const name = mode + '-frames.obj';
+      const data = fs.readFileSync(path.join(folder, name));
+      assert.equal(sha(data), hashes[name]);
+      const stops = frameStops(verifyFrames(data));
+      fs.writeFileSync(path.join(cwd, name), data);
+      fs.copyFileSync(path.join(__dirname, 'stage6-win-unwind.c'), path.join(cwd, 'probe.c'));
+      fs.writeFileSync(path.join(cwd, 'frame-stops.inc'), stops.join('\n') + '\n');
+      run('cl.exe', '/nologo', '/Feprobe.exe', 'probe.c', name, 'kernel32.lib', '/link', '/INCREMENTAL:NO');
+      const result = run(path.join(cwd, 'probe.exe')).trim();
+      assert.equal(result, 'Windows unwind checks ' + stops.length);
+      console.error('[stage6-debugger]', mode, result);
+    }
     const link = (stem, objects) => {
       const exe = stem + (windows ? '.exe' : '');
       if (windows) {

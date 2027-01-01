@@ -1,0 +1,8 @@
+program
+fn scale(x:f64) -> f64 { return x * 2.0 }
+fn select(n:i64) -> i64 {
+  let v = scale(f64(n))
+  if n < 0 { return n }
+  return i64(v) + n
+}
+fn main() -> i64 { return select(4) - 12 }
