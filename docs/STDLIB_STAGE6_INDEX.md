@@ -87,6 +87,7 @@ node --test tests/stage6-stdlib-catalog.test.js
 | `pool.runelle` | `s6_pool` | `pool_{new,submit,wait_all,workers,pending,completed,shutdown}`, `parallel_for_chunks` | Fixed-size worker thread pool & parallel chunked iteration |
 | `actor.runelle` | `s6_actor` | `actor_{spawn,send,ask,processed,stop}` | OS-threaded stateful actor runtime with async send & sync request/reply |
 | `reactor.runelle` | `s6_reactor` | `reactor_{new,free,now,pending,schedule_at,schedule_after,tick}`, `cancel_*`, `limiter_*`, `cb_*` | Deterministic timer-wheel event loop, cancellation tokens, rate limiter & circuit breaker |
+| `taskloop.runelle` | `s6_taskloop` | `loop_{new,add,run}`, `task_*` | [Opt-in bounded resumable callbacks](STAGE6_TASKLOOP.md), timers, socket readiness and pool helpers |
 | `pubsub.runelle` | `s6_pubsub` | `enum PubSubRecv`, `pubsub_{topic_match,new,free,sub_count,published_total,subscribe,unsubscribe,publish,try_recv,sub_len}` | Thread-safe hierarchical Pub/Sub broker with `*`/`#` wildcards & bounded subscriber queues |
 | `retry.runelle` | `s6_retry` | `deadline_*`, `retry_policy_{new,free}`, `retry_{next_delay_ms,run}`, counting Semaphore / Bulkhead | Exponential backoff w/ jitter, deadline budgets & lock-free concurrency bulkhead |
 | `nursery.runelle` | `s6_nursery` | `nursery_{new,cancel_flag,is_cancelled,cancel,spawn,task_count,completed_count,first_error,join_all,result,free}` | Structured concurrency TaskGroup with shared error cancellation & guaranteed join-all |
