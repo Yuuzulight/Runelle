@@ -1,0 +1,992 @@
+{
+  "builds": {
+    "GCCfast": {
+      "source": "656f305200ce2fad5e860072efcf11390694e27e684e0b43c12f153f556f4d43",
+      "obj": "4f72bd70613609c615d1bdda6d1f027dd9c61c9b3a0478a390d4fc8198e0ae70",
+      "symbols": [
+        {
+          "bytes": 798,
+          "instructions": 203,
+          "calls": 10,
+          "branches": 25,
+          "stack_mem": 18
+        },
+        {
+          "bytes": 1182,
+          "instructions": 285,
+          "calls": 11,
+          "branches": 33,
+          "stack_mem": 63
+        }
+      ]
+    },
+    "GCCforced": {
+      "source": "52aad55da850fa2023e6d410ed5310f8db39cb8f91f448a708e28bf7064223e2",
+      "obj": "abb4f96db5e9a90c5fdc21f11e6169649e6e3708f1b8af13c687b5b4cba5f0d5",
+      "symbols": [
+        {
+          "bytes": 821,
+          "instructions": 209,
+          "calls": 10,
+          "branches": 29,
+          "stack_mem": 19
+        },
+        {
+          "bytes": 1332,
+          "instructions": 319,
+          "calls": 11,
+          "branches": 39,
+          "stack_mem": 84
+        }
+      ]
+    },
+    "Rustfast": {
+      "source": "aa04151e36622c28c65c65cdd949b1cdb61ef2f6a5c163be6ce8447d4ff14eee",
+      "obj": "d423c51aced5745043bd183a19053266fa33108dc4e904b81660f5dc077f1a4d",
+      "symbols": [
+        {
+          "bytes": 1243,
+          "instructions": 303,
+          "calls": 10,
+          "branches": 40,
+          "stack_mem": 28
+        },
+        {
+          "bytes": 1255,
+          "instructions": 307,
+          "calls": 11,
+          "branches": 40,
+          "stack_mem": 44
+        }
+      ]
+    },
+    "Rustforced": {
+      "source": "13415f45c87af200b225adb33783071f5bb021ffa0f30a130070e455609df32b",
+      "obj": "b91626e514b7194b92d5350b4b2d73a0f68092ba731a6d4d8d2d8fb0ff48d7fa",
+      "symbols": [
+        {
+          "bytes": 258,
+          "instructions": 77,
+          "calls": 11,
+          "branches": 4,
+          "stack_mem": 8
+        },
+        {
+          "bytes": 350,
+          "instructions": 97,
+          "calls": 12,
+          "branches": 4,
+          "stack_mem": 17
+        }
+      ]
+    }
+  },
+  "rows": [
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 0,
+      "mode": "fast",
+      "seed": "1476160808",
+      "ns": 3167995,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 0,
+      "mode": "forced",
+      "seed": "1476160808",
+      "ns": 4818828,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 0,
+      "mode": "fast",
+      "seed": "1476160808",
+      "ns": 3230397,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 0,
+      "mode": "forced",
+      "seed": "1476160808",
+      "ns": 4974819,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 1,
+      "mode": "fast",
+      "seed": "2390994682",
+      "ns": 2686739,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 1,
+      "mode": "forced",
+      "seed": "2390994682",
+      "ns": 4559211,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 1,
+      "mode": "fast",
+      "seed": "2390994682",
+      "ns": 3040721,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 1,
+      "mode": "forced",
+      "seed": "2390994682",
+      "ns": 4157599,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 2,
+      "mode": "fast",
+      "seed": "3516121373",
+      "ns": 2941180,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 2,
+      "mode": "forced",
+      "seed": "3516121373",
+      "ns": 4127224,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 2,
+      "mode": "fast",
+      "seed": "3516121373",
+      "ns": 3493283,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 2,
+      "mode": "forced",
+      "seed": "3516121373",
+      "ns": 4514661,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 3,
+      "mode": "forced",
+      "seed": "1625016052",
+      "ns": 4769653,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 3,
+      "mode": "fast",
+      "seed": "1625016052",
+      "ns": 2993591,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 3,
+      "mode": "forced",
+      "seed": "1625016052",
+      "ns": 4048840,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 3,
+      "mode": "fast",
+      "seed": "1625016052",
+      "ns": 2808578,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 4,
+      "mode": "forced",
+      "seed": "1324561037",
+      "ns": 5071627,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 4,
+      "mode": "fast",
+      "seed": "1324561037",
+      "ns": 3091242,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 4,
+      "mode": "forced",
+      "seed": "1324561037",
+      "ns": 4519618,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 4,
+      "mode": "fast",
+      "seed": "1324561037",
+      "ns": 3157045,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 5,
+      "mode": "forced",
+      "seed": "2338655201",
+      "ns": 4982355,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "Rust",
+      "trial": 5,
+      "mode": "fast",
+      "seed": "2338655201",
+      "ns": 2745099,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 5,
+      "mode": "forced",
+      "seed": "2338655201",
+      "ns": 4006202,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_odd",
+      "peer": "GCC",
+      "trial": 5,
+      "mode": "fast",
+      "seed": "2338655201",
+      "ns": 2820036,
+      "units": 8380416
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 0,
+      "mode": "forced",
+      "seed": "1676078878",
+      "ns": 4274122,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 0,
+      "mode": "fast",
+      "seed": "1676078878",
+      "ns": 3175851,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 0,
+      "mode": "forced",
+      "seed": "1676078878",
+      "ns": 5035952,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 0,
+      "mode": "fast",
+      "seed": "1676078878",
+      "ns": 2962045,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 1,
+      "mode": "fast",
+      "seed": "376787038",
+      "ns": 3233153,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 1,
+      "mode": "forced",
+      "seed": "376787038",
+      "ns": 4164488,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 1,
+      "mode": "fast",
+      "seed": "376787038",
+      "ns": 3633244,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 1,
+      "mode": "forced",
+      "seed": "376787038",
+      "ns": 4724262,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 2,
+      "mode": "fast",
+      "seed": "1537622980",
+      "ns": 2950525,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 2,
+      "mode": "forced",
+      "seed": "1537622980",
+      "ns": 4990277,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 2,
+      "mode": "fast",
+      "seed": "1537622980",
+      "ns": 3341218,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 2,
+      "mode": "forced",
+      "seed": "1537622980",
+      "ns": 4519823,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 3,
+      "mode": "forced",
+      "seed": "2906805682",
+      "ns": 4568778,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 3,
+      "mode": "fast",
+      "seed": "2906805682",
+      "ns": 2951666,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 3,
+      "mode": "forced",
+      "seed": "2906805682",
+      "ns": 4637768,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 3,
+      "mode": "fast",
+      "seed": "2906805682",
+      "ns": 2936109,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 4,
+      "mode": "forced",
+      "seed": "3244420444",
+      "ns": 4335680,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 4,
+      "mode": "fast",
+      "seed": "3244420444",
+      "ns": 3104286,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 4,
+      "mode": "forced",
+      "seed": "3244420444",
+      "ns": 5278233,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 4,
+      "mode": "fast",
+      "seed": "3244420444",
+      "ns": 2844177,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 5,
+      "mode": "fast",
+      "seed": "1322624694",
+      "ns": 3403068,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "GCC",
+      "trial": 5,
+      "mode": "forced",
+      "seed": "1322624694",
+      "ns": 4149200,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 5,
+      "mode": "fast",
+      "seed": "1322624694",
+      "ns": 3242897,
+      "units": 8388608
+    },
+    {
+      "case": "matvec_even",
+      "peer": "Rust",
+      "trial": 5,
+      "mode": "forced",
+      "seed": "1322624694",
+      "ns": 4569954,
+      "units": 8388608
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 0,
+      "mode": "forced",
+      "seed": "567260326",
+      "ns": 3463100,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 0,
+      "mode": "fast",
+      "seed": "567260326",
+      "ns": 1478024,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 0,
+      "mode": "forced",
+      "seed": "567260326",
+      "ns": 3644222,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 0,
+      "mode": "fast",
+      "seed": "567260326",
+      "ns": 2716231,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 1,
+      "mode": "forced",
+      "seed": "2295762065",
+      "ns": 3388471,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 1,
+      "mode": "fast",
+      "seed": "2295762065",
+      "ns": 1982082,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 1,
+      "mode": "forced",
+      "seed": "2295762065",
+      "ns": 4330882,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 1,
+      "mode": "fast",
+      "seed": "2295762065",
+      "ns": 1556030,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 2,
+      "mode": "fast",
+      "seed": "34336918",
+      "ns": 1525077,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 2,
+      "mode": "forced",
+      "seed": "34336918",
+      "ns": 3196317,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 2,
+      "mode": "fast",
+      "seed": "34336918",
+      "ns": 1914452,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 2,
+      "mode": "forced",
+      "seed": "34336918",
+      "ns": 3216349,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 3,
+      "mode": "fast",
+      "seed": "1838813000",
+      "ns": 1780146,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 3,
+      "mode": "forced",
+      "seed": "1838813000",
+      "ns": 3334903,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 3,
+      "mode": "fast",
+      "seed": "1838813000",
+      "ns": 1574425,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 3,
+      "mode": "forced",
+      "seed": "1838813000",
+      "ns": 3381431,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 4,
+      "mode": "fast",
+      "seed": "4230728535",
+      "ns": 1796824,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 4,
+      "mode": "forced",
+      "seed": "4230728535",
+      "ns": 3514818,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 4,
+      "mode": "fast",
+      "seed": "4230728535",
+      "ns": 1572252,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 4,
+      "mode": "forced",
+      "seed": "4230728535",
+      "ns": 3108202,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 5,
+      "mode": "forced",
+      "seed": "2022104537",
+      "ns": 3412894,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "GCC",
+      "trial": 5,
+      "mode": "fast",
+      "seed": "2022104537",
+      "ns": 1732487,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 5,
+      "mode": "forced",
+      "seed": "2022104537",
+      "ns": 3553031,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_odd",
+      "peer": "Rust",
+      "trial": 5,
+      "mode": "fast",
+      "seed": "2022104537",
+      "ns": 1807997,
+      "units": 6242304
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 0,
+      "mode": "forced",
+      "seed": "3548142721",
+      "ns": 3379779,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 0,
+      "mode": "fast",
+      "seed": "3548142721",
+      "ns": 2036701,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 0,
+      "mode": "forced",
+      "seed": "3548142721",
+      "ns": 2976838,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 0,
+      "mode": "fast",
+      "seed": "3548142721",
+      "ns": 1596476,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 1,
+      "mode": "fast",
+      "seed": "3525963630",
+      "ns": 1995706,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 1,
+      "mode": "forced",
+      "seed": "3525963630",
+      "ns": 3431095,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 1,
+      "mode": "fast",
+      "seed": "3525963630",
+      "ns": 1522407,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 1,
+      "mode": "forced",
+      "seed": "3525963630",
+      "ns": 4077099,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 2,
+      "mode": "forced",
+      "seed": "2213230350",
+      "ns": 3424222,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 2,
+      "mode": "fast",
+      "seed": "2213230350",
+      "ns": 1901725,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 2,
+      "mode": "forced",
+      "seed": "2213230350",
+      "ns": 3348365,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 2,
+      "mode": "fast",
+      "seed": "2213230350",
+      "ns": 1982031,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 3,
+      "mode": "forced",
+      "seed": "1912107320",
+      "ns": 3265078,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 3,
+      "mode": "fast",
+      "seed": "1912107320",
+      "ns": 1660627,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 3,
+      "mode": "forced",
+      "seed": "1912107320",
+      "ns": 3573509,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 3,
+      "mode": "fast",
+      "seed": "1912107320",
+      "ns": 1953908,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 4,
+      "mode": "fast",
+      "seed": "768559733",
+      "ns": 1997081,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 4,
+      "mode": "forced",
+      "seed": "768559733",
+      "ns": 3796760,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 4,
+      "mode": "fast",
+      "seed": "768559733",
+      "ns": 2060434,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 4,
+      "mode": "forced",
+      "seed": "768559733",
+      "ns": 3246460,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 5,
+      "mode": "fast",
+      "seed": "3646303165",
+      "ns": 1466278,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "GCC",
+      "trial": 5,
+      "mode": "forced",
+      "seed": "3646303165",
+      "ns": 3251973,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 5,
+      "mode": "fast",
+      "seed": "3646303165",
+      "ns": 2237611,
+      "units": 6291456
+    },
+    {
+      "case": "matmul_even",
+      "peer": "Rust",
+      "trial": 5,
+      "mode": "forced",
+      "seed": "3646303165",
+      "ns": 3291756,
+      "units": 6291456
+    }
+  ],
+  "summary": {
+    "matvec_oddGCC": [
+      0.3568976170156708,
+      0.4942966435079118,
+      1.4261092286118142
+    ],
+    "matvec_oddRust": [
+      0.3630388395993707,
+      0.581383549456256,
+      1.616965960441577
+    ],
+    "matvec_evenGCC": [
+      0.3820064067840576,
+      0.5131841897964478,
+      1.3492832737324556
+    ],
+    "matvec_evenRust": [
+      0.35241663455963135,
+      0.5790316462516785,
+      1.635440468155483
+    ],
+    "matmul_oddGCC": [
+      0.2505711032336778,
+      0.544216125968873,
+      2.121782079182694
+    ],
+    "matmul_oddRust": [
+      0.29816306607303966,
+      0.5529439931153626,
+      1.7914693610524617
+    ],
+    "matmul_evenGCC": [
+      0.2588512897491455,
+      0.5255892276763916,
+      1.9336632743768427
+    ],
+    "matmul_evenRust": [
+      0.32046691576639813,
+      0.5407334168752034,
+      1.6893383443941947
+    ]
+  }
+}
