@@ -2641,7 +2641,7 @@ fn load_imported_file(ctx: Int, canon_path: Int, line: Int) -> Int {
     return existing
   }
   let depth = cg(ctx, 179)
-  if depth >= 32 {
+  if depth >= 64 {
     fail_msg_sym(ctx, line, "import depth limit exceeded:", psym)
   }
   let fsrc = r4_file_read(canon_path)
@@ -3285,7 +3285,7 @@ fn ensure_mono_struct(ctx: Int, sd: Int, targs: Int, line: Int) -> Int {
   let existing = find_mono_struct(ctx, msym)
   if existing != 0 { return existing }
   let depth = cg(ctx, 34)
-  if depth > 16 { fail_msg_sym(ctx, line, "generic instantiation depth limit exceeded for struct", ag(ctx, sd, 1)) }
+  if depth > 24 { fail_msg_sym(ctx, line, "generic instantiation depth limit exceeded for struct", ag(ctx, sd, 1)) }
   let ms = anew(ctx, 4)
   a_set(ctx, ms, 0, sd)
   a_set(ctx, ms, 1, msym)
@@ -3313,7 +3313,7 @@ fn ensure_mono_enum(ctx: Int, ed: Int, targs: Int, line: Int) -> Int {
   let existing = find_mono_enum(ctx, msym)
   if existing != 0 { return existing }
   let depth = cg(ctx, 34)
-  if depth > 16 { fail_msg_sym(ctx, line, "generic instantiation depth limit exceeded for enum", ag(ctx, ed, 1)) }
+  if depth > 24 { fail_msg_sym(ctx, line, "generic instantiation depth limit exceeded for enum", ag(ctx, ed, 1)) }
   let me = anew(ctx, 4)
   a_set(ctx, me, 0, ed)
   a_set(ctx, me, 1, msym)
@@ -3373,7 +3373,7 @@ fn ty_nesting_depth(ctx: Int, t: Int) -> Int {
 fn ensure_mono_fn(ctx: Int, fd: Int, targs: Int, line: Int) -> Int {
   let mut tp_chk = targs
   while tp_chk != 0 {
-    if ty_nesting_depth(ctx, ag(ctx, tp_chk, 0)) > 12 {
+    if ty_nesting_depth(ctx, ag(ctx, tp_chk, 0)) > 24 {
       fail_msg_sym(ctx, line, "generic instantiation depth limit exceeded for", ag(ctx, fd, 1))
     }
     tp_chk = ag(ctx, tp_chk, 1)
@@ -3383,7 +3383,7 @@ fn ensure_mono_fn(ctx: Int, fd: Int, targs: Int, line: Int) -> Int {
   let msym = name_targs_mangle(ctx, ag(ctx, fd, 1), targs)
   let existing = find_mono_fn(ctx, msym)
   if existing != 0 { return existing }
-  if list_len(ctx, cg(ctx, 24)) > 256 {
+  if list_len(ctx, cg(ctx, 24)) > 2048 {
     fail_msg_sym(ctx, line, "generic function instantiation limit exceeded for", ag(ctx, fd, 1))
   }
   let plb = lbuf_new(ctx)

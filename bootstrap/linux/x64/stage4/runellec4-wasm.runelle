@@ -5,7 +5,7 @@
 // with:
 //   - Magic header `\0asm\x01\0\0\0`
 //   - ZERO imports (no Wasm Import section emitted)
-//   - Exported linear `memory` (min 16 pages = 1 MiB, max 256 pages = 16 MiB)
+//   - Exported linear `memory` (min 16 pages = 1 MiB, max 4096 pages = 256 MiB)
 //   - Exported functions for every `export fn` / `grant art` (and `main`)
 //   - Checked signed Int32 arithmetic (+, -, *, /, %, unary -), div0,
 //     INT_MIN / -1, INT_MIN % -1, geis, abort, non-exhaustive match,
@@ -79,12 +79,12 @@ const USER_FN_BASE: Int = 17
 
 // Linear memory layout:
 //   0..1023     : reserved null guard
-//   1024..50175 : 4096-slot generational handle table (stride 12: ptr, len, gen_alive)
-//   50176..     : .rodata string literals, then 4-byte-aligned bump heap (global 1)
+//   1024..787455: 65536-slot generational handle table (stride 12: ptr, len, gen_alive)
+//   787456..    : .rodata string literals, then 4-byte-aligned bump heap (global 1)
 const HANDLE_TBL_BASE: Int = 1024
-const MAX_HANDLES: Int = 4096
-const RODATA_BASE: Int = 50176
-const MAX_ARITY: Int = 16
+const MAX_HANDLES: Int = 65536
+const RODATA_BASE: Int = 787456
+const MAX_ARITY: Int = 32
 
 // Context slots (64 x i32)
 const C_SRC: Int = 0
@@ -816,67 +816,63 @@ fn emit_internal_helpers(sec: Int) -> Int {
   emit_fn_body_wrap(sec, 4, b6) sb_free(b6)
 
   // 7: __alloc(bytes) -> handle
-  // Locals: 0=bytes, 1=aligned, 2=slot, 3=i, 4=entry, 5=ptr, 6=end, 7=need_pages, 8=cur_pages, 9=gen
+  // Locals: 0=bytes, 1=aligned, 2=slot, 3=entry, 4=ptr, 5=end, 6=need_pages, 7=cur_pages, 8=gen
   let b7 = sb_new(256)
   op_lget(b7, 0) op_i32_const(b7, 0) sb_b(b7, 0x48)
   op_lget(b7, 0) op_i32_const(b7, 0x0fffffff) sb_b(b7, 0x4a) sb_b(b7, 0x72)
   sb_b(b7, 0x04) sb_b(b7, 0x40) sb_b(b7, 0x00) sb_b(b7, 0x0b)
   // aligned = (bytes + 3) & ~3
   op_lget(b7, 0) op_i32_const(b7, 3) sb_b(b7, 0x6a) op_i32_const(b7, -4) sb_b(b7, 0x71) op_lset(b7, 1)
-  // find dead slot in 1..next_slot-1
-  op_i32_const(b7, 0) op_lset(b7, 2)
-  op_i32_const(b7, 1) op_lset(b7, 3)
-  sb_b(b7, 0x02) sb_b(b7, 0x40)
-  sb_b(b7, 0x03) sb_b(b7, 0x40)
-  op_lget(b7, 3) op_gget(b7, 2) sb_b(b7, 0x4f) op_br_if(b7, 1)
-  op_i32_const(b7, HANDLE_TBL_BASE) op_lget(b7, 3) op_i32_const(b7, 12) sb_b(b7, 0x6c) sb_b(b7, 0x6a)
-  op_load32(b7, 8) op_i32_const(b7, 1) sb_b(b7, 0x71) sb_b(b7, 0x45)
-  sb_b(b7, 0x04) sb_b(b7, 0x40) op_lget(b7, 3) op_lset(b7, 2) op_br(b7, 2) sb_b(b7, 0x0b)
-  op_lget(b7, 3) op_i32_const(b7, 1) sb_b(b7, 0x6a) op_lset(b7, 3) op_br(b7, 0)
-  sb_b(b7, 0x0b) sb_b(b7, 0x0b)
-  // if slot == 0: bump next_slot
-  op_lget(b7, 2) sb_b(b7, 0x45)
+  // O(1) reuse from free_head (g3), else bump next_slot (g2)
+  op_gget(b7, 3)
   sb_b(b7, 0x04) sb_b(b7, 0x40)
+  op_gget(b7, 3) op_ltee(b7, 2)
+  op_i32_const(b7, 12) sb_b(b7, 0x6c)
+  op_i32_const(b7, HANDLE_TBL_BASE) sb_b(b7, 0x6a)
+  op_load32(b7, 0) op_gset(b7, 3)
+  sb_b(b7, 0x05)
   op_gget(b7, 2) op_i32_const(b7, MAX_HANDLES) sb_b(b7, 0x4f)
   sb_b(b7, 0x04) sb_b(b7, 0x40) sb_b(b7, 0x00) sb_b(b7, 0x0b)
   op_gget(b7, 2) op_ltee(b7, 2) op_i32_const(b7, 1) sb_b(b7, 0x6a) op_gset(b7, 2)
   sb_b(b7, 0x0b)
-  // ptr = g1, end = ptr + aligned (trap if > 16777216 or wraps)
-  op_gget(b7, 1) op_ltee(b7, 5)
-  op_lget(b7, 1) sb_b(b7, 0x6a) op_ltee(b7, 6)
-  op_i32_const(b7, 16777216) sb_b(b7, 0x4b)
-  op_lget(b7, 6) op_lget(b7, 5) sb_b(b7, 0x49) sb_b(b7, 0x72)
+  // ptr = g1, end = ptr + aligned (trap if > 268435456 or wraps)
+  op_gget(b7, 1) op_ltee(b7, 4)
+  op_lget(b7, 1) sb_b(b7, 0x6a) op_ltee(b7, 5)
+  op_i32_const(b7, 268435456) sb_b(b7, 0x4b)
+  op_lget(b7, 5) op_lget(b7, 4) sb_b(b7, 0x49) sb_b(b7, 0x72)
   sb_b(b7, 0x04) sb_b(b7, 0x40) sb_b(b7, 0x00) sb_b(b7, 0x0b)
   // grow memory if needed
-  op_lget(b7, 6) op_i32_const(b7, 65535) sb_b(b7, 0x6a) op_i32_const(b7, 16) sb_b(b7, 0x76) op_lset(b7, 7)
-  sb_b(b7, 0x3f) sb_b(b7, 0x00) op_lset(b7, 8)
-  op_lget(b7, 7) op_lget(b7, 8) sb_b(b7, 0x4a)
+  op_lget(b7, 5) op_i32_const(b7, 65535) sb_b(b7, 0x6a) op_i32_const(b7, 16) sb_b(b7, 0x76) op_lset(b7, 6)
+  sb_b(b7, 0x3f) sb_b(b7, 0x00) op_lset(b7, 7)
+  op_lget(b7, 6) op_lget(b7, 7) sb_b(b7, 0x4a)
   sb_b(b7, 0x04) sb_b(b7, 0x40)
-  op_lget(b7, 7) op_lget(b7, 8) sb_b(b7, 0x6b) sb_b(b7, 0x40) sb_b(b7, 0x00)
+  op_lget(b7, 6) op_lget(b7, 7) sb_b(b7, 0x6b) sb_b(b7, 0x40) sb_b(b7, 0x00)
   op_i32_const(b7, -1) sb_b(b7, 0x46)
   sb_b(b7, 0x04) sb_b(b7, 0x40) sb_b(b7, 0x00) sb_b(b7, 0x0b)
   sb_b(b7, 0x0b)
-  op_lget(b7, 6) op_gset(b7, 1)
+  op_lget(b7, 5) op_gset(b7, 1)
   // entry = 1024 + slot * 12
-  op_i32_const(b7, HANDLE_TBL_BASE) op_lget(b7, 2) op_i32_const(b7, 12) sb_b(b7, 0x6c) sb_b(b7, 0x6a) op_ltee(b7, 4)
-  op_load32(b7, 8) op_i32_const(b7, 1) sb_b(b7, 0x76) op_ltee(b7, 9)
-  sb_b(b7, 0x45) sb_b(b7, 0x04) sb_b(b7, 0x40) op_i32_const(b7, 1) op_lset(b7, 9) sb_b(b7, 0x0b)
-  op_lget(b7, 4) op_lget(b7, 5) op_store32(b7, 0)
-  op_lget(b7, 4) op_lget(b7, 0) op_store32(b7, 4)
-  op_lget(b7, 4) op_lget(b7, 9) op_i32_const(b7, 1) sb_b(b7, 0x74) op_i32_const(b7, 1) sb_b(b7, 0x72) op_store32(b7, 8)
+  op_i32_const(b7, HANDLE_TBL_BASE) op_lget(b7, 2) op_i32_const(b7, 12) sb_b(b7, 0x6c) sb_b(b7, 0x6a) op_ltee(b7, 3)
+  op_load32(b7, 8) op_i32_const(b7, 1) sb_b(b7, 0x76) op_ltee(b7, 8)
+  sb_b(b7, 0x45) sb_b(b7, 0x04) sb_b(b7, 0x40) op_i32_const(b7, 1) op_lset(b7, 8) sb_b(b7, 0x0b)
+  op_lget(b7, 3) op_lget(b7, 4) op_store32(b7, 0)
+  op_lget(b7, 3) op_lget(b7, 0) op_store32(b7, 4)
+  op_lget(b7, 3) op_lget(b7, 8) op_i32_const(b7, 1) sb_b(b7, 0x74) op_i32_const(b7, 1) sb_b(b7, 0x72) op_store32(b7, 8)
   // return (gen << 17) | slot
-  op_lget(b7, 9) op_i32_const(b7, 17) sb_b(b7, 0x74) op_lget(b7, 2) sb_b(b7, 0x72)
-  emit_fn_body_wrap(sec, 9, b7) sb_free(b7)
+  op_lget(b7, 8) op_i32_const(b7, 17) sb_b(b7, 0x74) op_lget(b7, 2) sb_b(b7, 0x72)
+  emit_fn_body_wrap(sec, 8, b7) sb_free(b7)
 
   // 8: __free(h) -> 0
-  let b8 = sb_new(64)
+  // Locals: 0=h, 1=entry, 2=gen
+  let b8 = sb_new(96)
   op_lget(b8, 0) op_call(b8, FN_RESOLVE) op_ltee(b8, 1)
   op_load32(b8, 8) op_i32_const(b8, 1) sb_b(b8, 0x76) op_i32_const(b8, 1) sb_b(b8, 0x6a) op_ltee(b8, 2)
   op_i32_const(b8, 16383) sb_b(b8, 0x4a)
   sb_b(b8, 0x04) sb_b(b8, 0x40) op_i32_const(b8, 1) op_lset(b8, 2) sb_b(b8, 0x0b)
   op_lget(b8, 1) op_lget(b8, 2) op_i32_const(b8, 1) sb_b(b8, 0x74) op_store32(b8, 8)
-  op_lget(b8, 1) op_i32_const(b8, 0) op_store32(b8, 0)
+  op_lget(b8, 1) op_gget(b8, 3) op_store32(b8, 0)
   op_lget(b8, 1) op_i32_const(b8, 0) op_store32(b8, 4)
+  op_lget(b8, 0) op_i32_const(b8, 131071) sb_b(b8, 0x71) op_gset(b8, 3)
   op_i32_const(b8, 0)
   emit_fn_body_wrap(sec, 2, b8) sb_free(b8)
 
@@ -1127,7 +1123,7 @@ fn pass1_collect(ctx: Int) -> Int {
         if tk_cur(ctx) == 44 { adv(ctx) }
       }
       expect(ctx, 41)
-      if pc > MAX_ARITY { die_msg("runellec4-wasm: function exceeds 16 parameters\n") }
+      if pc > MAX_ARITY { die_msg("runellec4-wasm: function exceeds 32 parameters\n") }
       if tk_cur(ctx) == TK_ARROW { adv(ctx) skip_type(ctx) }
       let fns = tbl_ensure(ctx, C_FNS, C_FN_CNT, C_FN_CAP, 5)
       let fi = r4_get32(ctx, C_FN_CNT)
@@ -1786,7 +1782,7 @@ fn assemble_wasm(ctx: Int) -> Int {
   sb_b(out, 0x00) sb_b(out, 0x61) sb_b(out, 0x73) sb_b(out, 0x6d)
   sb_b(out, 0x01) sb_b(out, 0x00) sb_b(out, 0x00) sb_b(out, 0x00)
 
-  // Section 1: Type section (types 0..8 = (i32 * k) -> i32)
+  // Section 1: Type section (types 0..MAX_ARITY = (i32 * k) -> i32)
   let tsec = sb_new(64)
   eb_u(tsec, MAX_ARITY + 1)
   let mut ar = 0
@@ -1834,23 +1830,27 @@ fn assemble_wasm(ctx: Int) -> Int {
   eb_section(out, 3, fsec)
   sb_free(fsec)
 
-  // Section 5: Memory section (1 memory, min 16 pages, max 256 pages)
+  // Section 5: Memory section (1 memory, min_pages >= 16, max 4096 pages = 256 MiB)
+  let ro = r4_get32(ctx, C_RODATA)
+  let heap_base = (RODATA_BASE + sb_len(ro) + 3) & -4
+  let mut min_pages = (heap_base + 65535) / 65536
+  if min_pages < 16 { min_pages = 16 }
+  if min_pages > 4096 { die_msg("runellec4-wasm: static data exceeds 256 MiB linear memory limit\n") }
   let msec = sb_new(16)
   eb_u(msec, 1)
   sb_b(msec, 0x01)
-  eb_u(msec, 16)
-  eb_u(msec, 256)
+  eb_u(msec, min_pages)
+  eb_u(msec, 4096)
   eb_section(out, 5, msec)
   sb_free(msec)
 
-  // Section 6: Global section (depth=4096, heap_ptr=align4(RODATA_BASE+ro_len), next_slot=1)
-  let ro = r4_get32(ctx, C_RODATA)
-  let heap_base = (RODATA_BASE + sb_len(ro) + 3) & -4
-  let gsec = sb_new(32)
-  eb_u(gsec, 3)
+  // Section 6: Global section (depth=4096, heap_ptr=align4(RODATA_BASE+ro_len), next_slot=1, free_head=0)
+  let gsec = sb_new(48)
+  eb_u(gsec, 4)
   sb_b(gsec, 0x7f) sb_b(gsec, 0x01) op_i32_const(gsec, 4096) sb_b(gsec, 0x0b)
   sb_b(gsec, 0x7f) sb_b(gsec, 0x01) op_i32_const(gsec, heap_base) sb_b(gsec, 0x0b)
   sb_b(gsec, 0x7f) sb_b(gsec, 0x01) op_i32_const(gsec, 1) sb_b(gsec, 0x0b)
+  sb_b(gsec, 0x7f) sb_b(gsec, 0x01) op_i32_const(gsec, 0) sb_b(gsec, 0x0b)
   eb_section(out, 6, gsec)
   sb_free(gsec)
 
