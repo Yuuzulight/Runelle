@@ -52,8 +52,16 @@ across all loops. A true condition requesting another entry yields
 faults retain priority. The test includes exhaustion followed by a zero
 divisor, zero iterations, both arithmetic branches, signed overflow and
 geis before division. This profile supports structured statements with
-comparison conditions and one final return. It rejects early returns,
-break, continue and short-circuit control flow.
+comparison conditions and a required final return. An if arm may end in
+a return, including inside a loop. A bare return as the loop body, break,
+continue and short-circuit control flow are refused.
+
+Use `--early` for a 10-row test of zero iterations, early return inside
+a loop, skipped division, faults and the loop budget boundary. Use
+`--mixed` for the shared 257-row mixed-precision fixture from the PTX
+kit. It requires shaderFloat64 and shaderInt64. The reference rounds
+the product to binary32 before widening and compares binary64 bits. Each
+mode also checks the unchanged sentinel. Rebuild the verifier per header.
 
 ## Floating-point fixtures
 

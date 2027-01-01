@@ -41,8 +41,8 @@ operations. Unused declarations or folded expressions may disappear.
 | Target | Accepted computation | Limits |
 | --- | --- | --- |
 | wasm32 | Scalar i32, i64, u64, Bool, f32, f64, direct calls, recursion, branches, loops, mutable locals, checked integer operations, geis and bounded ptr_* memory | Import-free module. No heap, host I/O, SIMD, indirect calls, multi-value aggregate ABI, float-to-integer or u64-to-float conversion |
-| ptx | One exported homogeneous function with 1–16 arguments. i64 arithmetic, comparisons, bits, shifts, geis, branches and loops. Straight-line f32 or f64 arithmetic | PTX 8.7 sm_120, up to 4096 virtual registers. No helper calls or general runtime |
-| spirv | One homogeneous export with 1–16 inputs. Straight-line f32 or f64 add/subtract/multiply. For i64, signed arithmetic, bitwise AND/OR/XOR/complement, negation, comparison-based geis, structured if/else and while | Vulkan 1.0 SPIR-V, shaderInt64 required. One final return. No break, continue, early returns, short-circuit conditions, shifts, floating division, float control flow or calls |
+| ptx | One exported function with 1–16 arguments. i64 arithmetic, comparisons, bits, shifts, geis, branches and loops. Straight-line floating arithmetic with explicit f32 and f64 casts | PTX 8.7 sm_120, up to 4096 virtual registers. No helper calls or general runtime |
+| spirv | One export with 1–16 inputs. Straight-line f32 or f64 add/subtract/multiply and explicit widening. For i64, signed arithmetic, bitwise AND/OR/XOR/complement, negation, comparison-based geis, structured if/else and while | Vulkan 1.0 SPIR-V, shaderInt64 required. Final return required. An i64 if arm can return early. No break, continue, short-circuit conditions, shifts, floating division, float control flow or calls |
 
 Wasm exports main when defined and explicitly exported functions. It has
 no automatic start. Pass BigInt for 64-bit integers and 0 or 1 for Bool.
@@ -64,7 +64,10 @@ export named memory conflicts with this export and is refused. Scalar-only
 modules omit memory. Run `node tools/stage6/wasm-kit/check.js "$RC"`.
 
 See the [Wasm capability tests](../tools/stage6/wasm-kit/README.md) for
-host access refusals and known source validation limits. The runelle2
+host access refusals and the optional binary64 AXPY grant. A grant permits
+only the pinned function with three disjoint buffers of 1–2730 elements.
+The adapter checks all staged results before copying to the caller.
+No host imports or allocator are enabled. The runelle2
 wrapper rejects runtime objects, link objects and RMI for compute builds.
 On compiler exit 2 it prints a profile reminder for the selected target.
 The reminder does not identify a particular failing token.
@@ -91,13 +94,13 @@ indexing into adjacent rows, scatter writes or shared mutable arrays.
 - PTX entry runelle_map takes input address, output address and u32 row
   count. Launch in one dimension. The caller must enforce allocation sizes
   and terminating loops. See the [RTX 5080 kit](../tools/stage6/ptx-kit/README.md).
-- For PTX homogeneous f32/f64 parameters and result, use raw IEEE bits.
+- For PTX f32/f64 parameters and result, use raw IEEE bits.
   f32 occupies the low half of each word with zero high output bits.
   Supported operations include add, subtract, multiply, divide and negation.
   Rounding is nearest-even without contraction. Division by zero follows
   IEEE floating arithmetic. Status remains zero. The kit checks exact bits
   (zero ULP tolerance) including signed zeros, subnormals and infinities.
-  NaN payloads are unspecified. Float comparisons, branches and mixed types
+  NaN payloads are unspecified. Float comparisons, branches and implicit casts
   remain unsupported.
 - Vulkan entry main uses local size (1,1,1), descriptor set zero, storage
   bindings 0 and 1 for input and output. Dispatch X equal to the row count
@@ -114,6 +117,18 @@ indexing into adjacent rows, scatter writes or shared mutable arrays.
   The fixtures check exact finite normal results, including a case sensitive
   to contraction. Vulkan 1.0 offers no portable guarantee here for denormal
   preservation, signed zeros, NaN payloads or a uniform rounding mode.
+
+### Explicit mixed precision
+
+Compile `tools/stage6/ptx-kit/mixed.runelle` on all three targets.
+The first two words hold f32 operands. The product rounds at f32 before
+the explicit `f64(...)` conversion. Bias, correction and output are f64.
+Both GPU profiles require an explicit conversion for each width change.
+They reject mixed signatures with no surviving conversion. PTX uses
+`cvt.rn.f32.f64` for narrowing. Vulkan 1.0 rejects narrowing because
+this profile cannot enforce round-to-nearest across implementations.
+A conversion diagnostic refers to the lowering location, which may fall
+at the end of the function. A profile hint alone cannot locate a token.
 
 Offline assembly and validation require CUDA 12.8+ ptxas and Khronos tools.
 

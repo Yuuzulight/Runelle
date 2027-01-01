@@ -61,7 +61,7 @@ def exercise(kit, work, cores, output):
     else:
         tools = work / 'toolchain'
         tools.mkdir()
-        for name in ('cc', 'c++', 'as', 'ld', 'xcrun', 'dsymutil', 'codesign'):
+        for name in ('cc', 'c++', 'as', 'ld', 'false', 'xcrun', 'dsymutil', 'codesign'):
             src = shutil.which(name)
             if src:
                 (tools / name).symlink_to(src)
@@ -148,6 +148,15 @@ def exercise(kit, work, cores, output):
     run(sys.executable, '-I', TESTS / 'native-migrate.py', tool('-migrate'), '--preview-only')
     if cores:
         run(sys.executable, '-I', TESTS / 'native-graph-core.py', binaries)
+        if manifest['target'] == 'linux-x64':
+            run(sys.executable, '-I', TESTS / 'native-graph-build.py', binaries, timeout=180)
+        if not WIN:
+            # Simulate modifications between the Runelle preflight and commit.
+            probe = work / 'replace probe'
+            run('cc', '-std=c11', '-O2', TESTS / 'native-replace.c',
+                kit / 'tools/stage6/native/migrate-replace.c', binaries / 'runtime-stage6-vheap.o',
+                '-o', probe)
+            run(probe)
         run(sys.executable, '-I', TESTS / 'native-migrate-core.py', tool('-migrate-core'), tool('-migrate'),
             timeout=120)
     assert files == inventory(stage)

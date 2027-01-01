@@ -1,0 +1,34 @@
+program
+extern fn r6_file_open(path: Handle, mode: i64) -> Handle
+extern fn r6_file_close(file: Handle) -> i64
+extern fn r6_stream_write(file: Handle, data: Handle) -> i64
+extern fn r6_fsync(file: Handle) -> i64
+extern fn r6_mmap(file: Handle, off: u64, n: u64) -> Handle
+extern fn r6_seek(file: Handle, off: i64, whence: i64) -> i64
+extern fn r6_free(h: Handle) -> i64
+extern fn r6_remove(path: Handle) -> i64
+extern fn r6_str_eq(a: str, b: str) -> i64
+extern fn r6_vheap_live_handles() -> u64
+fn main() -> i64 {
+  let path = "fixture"
+  let data = "owned"
+  let out = r6_file_open(path, 5)
+  if u64(out) == 0u64 { return 1 }
+  if r6_stream_write(out, data) != 5 { return 2 }
+  if r6_fsync(out) != 0 { return 3 }
+  if r6_file_close(out) != 0 { return 4 }
+  if u64(r6_file_open(path, 5)) != 0u64 { return 5 }
+  let reader = r6_file_open(path, 0)
+  if u64(reader) == 0u64 { return 6 }
+  let snapshot = r6_mmap(reader, 0u64, 5u64)
+  if u64(snapshot) == 0u64 { return 7 }
+  if r6_seek(reader, 0, 1) != 0 { return 8 }
+  if r6_file_close(reader) != 0 { return 9 }
+  if r6_remove(path) != 0 { return 10 }
+  if r6_str_eq(snapshot, data) != 1 { return 11 }
+  r6_free(snapshot)
+  r6_free(data)
+  r6_free(path)
+  if r6_vheap_live_handles() != 0u64 { return 12 }
+  return 0
+}

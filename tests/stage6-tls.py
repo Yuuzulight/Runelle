@@ -82,6 +82,15 @@ def serve(listener, context, mode):
     raw, _ = listener.accept()
     with raw:
         raw.settimeout(5)
+        if mode == "stall":
+            # Drain the ClientHello but never answer. The client must close.
+            assert raw.recv(4096)
+            try:
+                while raw.recv(4096):
+                    pass
+            except ConnectionResetError:
+                pass
+            return
         try:
             conn = context.wrap_socket(raw, server_side=True)
         except ssl.SSLError:
@@ -93,6 +102,26 @@ def serve(listener, context, mode):
                 raise AssertionError("unexpected TLS acceptance")
             message = conn.recv(3)
             assert message == b"a\0b"
+            if mode == "cancel":
+                try:
+                    assert conn.recv(1) == b""
+                except (ConnectionResetError, ssl.SSLEOFError):
+                    pass
+                return
+            if mode == "trickle":
+                # Each gap fits comfortably inside the deadline. The entire
+                # exchange cannot, even if every TLS record makes progress.
+                conn.settimeout(0.15)
+                for _ in range(16):
+                    try:
+                        conn.sendall(b"x")
+                        assert conn.recv(1) == b""
+                        return
+                    except socket.timeout:
+                        continue
+                    except (ConnectionResetError, BrokenPipeError, ssl.SSLEOFError):
+                        return
+                raise AssertionError("TLS deadline restarted on progress")
             if mode != "truncated":
                 conn.sendall(message)
                 conn.unwrap().close()
@@ -113,7 +142,8 @@ def case(tmp, cert, host, authority, mode):
         subprocess.run([tmp / CLIENT, host, str(listener.getsockname()[1]), mode],
                        check=True, timeout=10, env=env)
         task.result()
-    assert names == [None if host == "127.0.0.1" else "localhost"]
+    expected = [None if host == "127.0.0.1" else "localhost"]
+    assert names == ([] if mode == "stall" else expected)
     print("PASS", cert, host, authority, mode)
 
 
@@ -136,3 +166,6 @@ with tempfile.TemporaryDirectory() as folder:
     case(root, "dns", "127.0.0.1", "dns", "reject")
     case(root, "dns", "localhost", "ip", "reject")
     case(root, "dns", "localhost", "dns", "truncated")
+    case(root, "dns", "localhost", "dns", "scoped")
+    for mode in ("stall", "trickle", "cancel"):
+        case(root, "ip", "127.0.0.1", "ip", mode)

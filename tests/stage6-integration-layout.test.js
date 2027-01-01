@@ -20,7 +20,7 @@ test('Stage 6 shared compiler arena separates debugger, optimizer, Wasm and reco
   // Sizes are counts of arena cells, with an exclusive upper bound.
   const ranges = [
     ['G_SAVED_SUF', 1], ['G_WASM_MEMORY', 1], ['G_FMT_FID', 1], ['FMT_ARGS', 8],
-    ['G_FMT8_FID', 1], ['F_GUARD_ARITH', 1], ['CLOS_CAP_BASE', 2048 * 20],
+    ['G_FMT8_FID', 1], ['FMT_RHS', 8], ['FMT_OP', 8], ['OBJ_FN', functions], ['F_GUARD_ARITH', 1], ['CLOS_CAP_BASE', 2048 * 20],
     ['TYSUB_SYM_BASE', 16], ['TYSUB_TY_BASE', 16], ['VR_MIN_BASE', 8192],
     ['VR_MAX_BASE', 8192], ['VR_HAS_RNG_BASE', 8192], ['VR_LOOP_LIM_BASE', 8192],
     ['ESC_H_BASE', 256 * 8], ['TY_ARG_STK_BASE', 512], ['D_CV', 4 * functions],
