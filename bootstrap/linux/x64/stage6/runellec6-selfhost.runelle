@@ -325,7 +325,7 @@ const SYM_HASH_BASE: i64 = 4096         // 65536 buckets
 const SYM_BASE: i64 = 69632             // 32768 * 4 = 131072
 const CONST_BASE: i64 = 200704          // 16384 * 4 = 65536 (lo, hi, ro_off, kind)
 const STRUCT_BASE: i64 = 266240         // 128 * 4 (sym, field_start, field_cnt, exported)
-const SFIELD_BASE: i64 = 266752         // 1024 * 4 (sym, leaf_ty, child_ty, 0)
+const SFIELD_BASE: i64 = 266752         // 1024 * 4 (sym, leaf_ty, child_ty, private depth on first lane)
 const FN_BASE: i64 = 270848             // 8192 * 16 = 131072
 // FN fields: +0 sym, +1 defined, +2 extern, +3 exported, +4 imported_rmi, +5 ret_ty,
 //            +6 flat_pstart, +7 flat_pcnt, +8 src_pstart, +9 src_pcnt, +10 code_off,
@@ -1756,6 +1756,9 @@ fn struct_field_ty(sid: i64, fi: i64) -> i64 {
 }
 // A nested field occupies a contiguous run of scalar lanes. Only the first
 // has a source name and a nominal child type. All ABI passes see scalar lanes.
+fn private_depth(sid: i64) -> i64 {
+  return get(SFIELD_BASE + get(STRUCT_BASE + sid * 4 + 1) * 4 + 3)
+}
 fn child_type(sid: i64, fi: i64) -> i64 {
   return get(SFIELD_BASE + (get(STRUCT_BASE + sid * 4 + 1) + fi) * 4 + 2)
 }
@@ -2435,6 +2438,14 @@ fn parse_using() -> i64 {
     put(F_LOC_CNT, saved)
     return 0
   }
+  let mut sid = -1
+  if get(G_TOK) == TK_IDENT { sid = find_struct(get(G_TOK_VAL)) }
+  if sid >= 0 {
+    chk(struct_field_cnt(sid) == 1 && private_depth(sid) == 1 && struct_field_ty(sid, 0) == TY_HANDLE)
+    next_tok() expect_ch(123)
+    chk(expect_ident() == struct_field_sym(sid, 0))
+    expect_ch(58)
+  }
   let drop = owner_runtime(get(G_R6_FREE_FID), TY_HANDLE, TY_I64)
   put(F_HAS_DEFER, 1)
   put(F_GUARD_ARITH, 1)
@@ -2462,8 +2473,9 @@ fn parse_using() -> i64 {
   chk(get(E_TY) == TY_HANDLE)
   let h = get(E_VR0)
   let saved = get(F_LOC_CNT)
-  let id = loc_add_scalar(name, TY_HANDLE, 0, h)
-  put(LOC_BASE + id * 8 + 7, 1)
+  if sid >= 0 { expect_ch(125) }
+  let id = loc_add_scalar(name, if sid < 0 { TY_HANDLE } else { TY_STRUCT_BASE + sid }, 0, h)
+  put(LOC_BASE + id * 8 + 7, if sid < 0 { 1 } else { 2 })
   let mark = get(F_CLEAN_SP)
   push_cleanup(drop, h, TY_HANDLE)
   parse_block()
@@ -4875,7 +4887,12 @@ fn parse_primary() -> i64 {
     // expression result, a cast, a free call, a tether or a return.
     chk(get(LOC_BASE + lid * 8 + 7) < 3)
     if get(LOC_BASE + lid * 8 + 7) != 0 {
-      let h = get(LOC_BASE + lid * 8 + 3)
+      let owner = LOC_BASE + lid * 8
+      if get(owner + 7) == 2 {
+        expect_ch(46)
+        chk(expect_ident() == struct_field_sym(get(owner + 1) - TY_STRUCT_BASE, 0))
+      }
+      let h = get(owner + 3)
       if get(G_TOK) == 91 { return parse_byte_index(h, 0) }
       expect_ch(46)
       chk(short_name(expect_ident()) == 0x6c656e) // len
@@ -5630,12 +5647,22 @@ fn parse_one_stmt() -> i64 {
     if get(G_TOK) == 46 {
       next_tok()
       let fsym = expect_ident()
+      if get(G_TOK) == 91 {
+        let lid = loc_find(sym)
+        let b = LOC_BASE + lid * 8
+        if lid >= 0 && get(b + 7) == 2 {
+          chk(fsym == struct_field_sym(get(b + 1) - TY_STRUCT_BASE, 0))
+          return parse_byte_index(get(b + 3), 1)
+        }
+      }
       // Only consume names in lookahead. Calls and other expressions
       // rewind below before emitting IR, including method chains.
       let mut second = -1
       let mut third = -1
+      let mut fourth = -1
       if get(G_TOK) == 46 { next_tok() second = expect_ident() }
       if get(G_TOK) == 46 { next_tok() third = expect_ident() }
+      if get(G_TOK) == 46 { next_tok() fourth = expect_ident() }
       if get(G_TOK) == 61 || is_compound() != 0 {
         let lid = loc_find(sym)
         chk(lid >= 0)
@@ -5653,7 +5680,8 @@ fn parse_one_stmt() -> i64 {
           chk(fi >= 0)
           off = off + fi
           second = third
-          third = -1
+          third = fourth
+          fourth = -1
         }
         let ct = child_type(sid, fi)
         let count = if ct == 0 { 1 } else { struct_field_cnt(ct - TY_STRUCT_BASE) }
@@ -8682,6 +8710,7 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
   chk(sid < 128)
   put(G_STRUCT_CNT, sid + 1)
   let fstart = get(G_SFIELD_CNT)
+  let mut depth = 1
   let mut nf = 0
   while get(G_TOK) != 125 {
     chk(nf < 8)
@@ -8701,11 +8730,12 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
       chk(struct_to_enum(child) < 0 && struct_to_clos_sig(child) < 0)
       let count = struct_field_cnt(child)
       chk(count > 0 && nf + count <= 8 && fstart + nf + count <= 1024)
+      let d = private_depth(child) + 1
+      if depth < 2 { depth = 2 }
+      if d > depth { depth = d }
+      chk(depth <= 4)
       let mut j = 0
       while j < count {
-        // The child can contain flat records. A nested grandchild
-        // would put the outer value beyond three declaration levels.
-        chk(nested_type(child_type(child, j)) == 0)
         let leaf = struct_field_ty(child, j)
         chk(leaf > 0 && leaf <= TY_HANDLE)
         put(b + j * 4, -1)
@@ -8737,6 +8767,7 @@ fn parse_struct_decl(is_exp: i64) -> i64 {
       k = k + 1
     }
   }
+  if nf > 0 && is_exp == 0 { put(SFIELD_BASE + fstart * 4 + 3, depth) }
   put(G_SFIELD_CNT, fstart + nf)
   return 0
 }

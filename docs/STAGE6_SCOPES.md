@@ -32,6 +32,35 @@ before that buffer drops and earlier defers run afterwards. A failed
 Loop exits dispose of owners inside the iteration and keep surrounding
 owners live. Fatal process termination never runs these cleanups.
 
+## Scoped buffer records
+
+A private record declared directly in this source with exactly one
+`Handle` field can own a fresh buffer for one lexical block.
+
+```runelle
+struct Packet { data:Handle }
+struct Payload { bytes:Handle }
+
+using p = Packet { data:"abc" } {
+  using q = Payload { bytes:r6_alloc(p.data.len()) } {
+    q.bytes[0] = p.data[1]
+    geis q.bytes[0] == 98
+  }
+}
+```
+
+The constructor must name the declared field and use an ordinary literal
+or `r6_alloc` directly. The same runtime declarations and cleanup order
+as for a single buffer apply. Only byte reads, byte stores and `.len()`
+on that exact field are available. Neither the owner nor its field can
+be copied, captured, passed, explicitly freed or returned. A copied byte
+or length remains usable. Exported, imported, multi-field and nested
+records are ineligible for this scoped binding. Ordinary records still
+copy by value, including their handle identities.
+
+Run `node tests/stage6-owned-records.js <compiler> <runtime.o>` on Linux x64
+to check this boundary, early exits and four-level private record updates.
+
 ## Cleanup on a lexical exit
 
 [scoped-cleanup.runelle](../examples/stage6/ergonomics/scoped-cleanup.runelle)
