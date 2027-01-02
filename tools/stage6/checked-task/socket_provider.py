@@ -31,10 +31,10 @@ def build(work, kit, env):
 
     run(sys.executable, '-I', HERE/'compiler.py', kit/'bin/rc6_3', work/'compiler2', '--socket')
     compiler = work/'compiler2/rc2'
-    pin(work/'compiler2/compiler.runelle', '4b455ba6dbf350afee3dce6a6dad4a43885b3ebb508f9d6fde6fb8ce1856c7a2')
-    pin(compiler, '245ca9b2cdceb6ea22e74a83a3e0ef819dda37bb5ddfee74dad78705ed38d2a8')
+    pin(work/'compiler2/compiler.runelle', 'c7ec7ac00ce10aa1f212598de4e6706d0b03062b41153b6dda457968da5f2776')
+    pin(compiler, '331a69ffee84817063b596bf5f20f6851c512ec0a1ccb6fe9d1903845086425d')
     for i in range(3):
-        pin(work/f'compiler2/{i}.o', 'd04e4ca53e64a1096cae887da022e3dcf60bff1fed1b7c3f2d5df12fb97e3f43')
+        pin(work/f'compiler2/{i}.o', 'ecf54744d56544fc4c1cf95aefc4f0e756e4fca0018cc576f69be73798262797')
     shutil.copy(compiler, out/'rc6-task')
     for suffix in ('o','rmi','runelle'):
         name = 'reactor.'+suffix
@@ -59,6 +59,7 @@ def build(work, kit, env):
                 roles=['task_step','task_cleanup'], context='scalar-snapshot-v1',
                 ownership='single-fresh-loopback-udp', wait='synchronous-disarm-v1',
                 forwarding='local-linear-handle-return-v1', maxForwarders=8,
+                join="same-owner-cancel-snapshot-v1", maxJoinDepth=3,
                 admission='negative caller drop, nonnegative frame drop',
                 linker='--wrap=loop_add_socket_v2',
                 inputs={p.name:digest(p) for p in [*inputs,HERE/'consume.c',work/'compiler2/compiler.runelle']},

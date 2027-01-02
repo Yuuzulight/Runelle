@@ -55,6 +55,20 @@ with tempfile.TemporaryDirectory() as td:
         (forward.replace('finish,65','finish,66'),23),
         (chain(8),0),
     ]
+    join = (here/'join.runelle').read_text()
+    expr = 'if cancel_is_cancelled(tok) == 0 { Route(owner) } else { owner }'
+    nested = 'if cancel_is_cancelled(tok) == 0 { '+expr+' } else { owner }'
+    deep = change(expr, 'if cancel_is_cancelled(tok) == 0 { '+nested+' } else { owner }',join)
+    reverse = change('cancel_is_cancelled(tok) == 0','cancel_is_cancelled(tok) == 1',join)
+    snapshots = [0]*len(clients)
+    for client,expected,reads in [
+        (join,0,1), (reverse,0,1), (deep,0,3),
+        (change('let owner =','cancel(tok) let owner =',deep),90,1),
+        (change('let owner =','cancel(tok) let owner =',reverse),90,1),
+        (change('let status =','cancel(tok) let status =',join),255,1),
+    ]:
+        clients.append((client,expected))
+        snapshots.append(reads)
     shutil.copyfile(profile/'rc6-task',root/'compiler')
     (root/'compiler').chmod(0o500)
     for i,(client,expected) in enumerate(clients):
@@ -73,12 +87,16 @@ with tempfile.TemporaryDirectory() as td:
         invoke(*link,'-o','reference')
         if (root/'reference').read_bytes()!=exe.read_bytes():
             raise AssertionError('link mismatch')
+        if snapshots[i]:
+            invoke('/usr/bin/objcopy','--redefine-sym','cancel_is_cancelled=observe_snapshot',
+                   'client.o','observed.o')
+            link[2] = 'observed.o'
         invoke(*link,here/'client-observe.c','-Wl,--wrap=close,--wrap=task_status,--wrap=open_udp_local_v2',
                '-Wl,--wrap=r6_net_rekey_exclusive_v2,--wrap=r6_net_drop_owned_v2','-o','observe')
         p = invoke(root/'observe',expected=expected)
-        if p.stdout != (b'1 0\n' if expected==90 else b'1 1\n'):
+        if p.stdout != f'1 {int(expected!=90)} {snapshots[i]}\n'.encode():
             raise AssertionError((i,p.stdout))
-    print('PASS',len(clients),'check/run/build and byte replays, 11 token drops and closes, 9 terminal cleanups')
+    print('PASS',len(clients),'check/run/build and byte replays, 17 token drops and closes, 13 terminal cleanups')
     changes = [
         ('open_udp_local_v2()', 'scope'),
         ('let owner','let mut owner'),
@@ -139,6 +157,32 @@ with tempfile.TemporaryDirectory() as td:
         if b'checked-task-socket-v2: admission refused' not in p.stderr:
             raise AssertionError(client)
     print('REFUSED',len(invalid)+1,'forwarding violations')
+    joins = [
+        ('cancel_is_cancelled(tok)','cancel_is_cancelled(owner)'),
+        ('cancel_is_cancelled(tok)','cancel(tok)'),
+        ('== 0 { Route','== 2 { Route'),
+        ('{ Route(owner) }','{ Route(scope) }'),
+        ('{ Route(owner) }','{ owner }'),
+        ('{ Route(owner) }','{ Route(owner) owner }'),
+        ('{ Route(owner) }','{ let alias = owner Route(alias) }'),
+        ('else { owner }','else { scope }'),
+        ('else { owner }','else { Route(tok) }'),
+        ('else { owner }','else { return 90 }'),
+        ('else { owner }','else { open_udp_local_v2() }'),
+        ('else { owner }','else { r6_net_drop_owned_v2(owner) owner }'),
+        ('else { owner }','else { Route(owner) Route(owner) }'),
+        ('else { owner }',''),
+        ('65,routed','65,owner'),
+        ('let idx =','let alias = routed let idx ='),
+        ('let status =','Route(owner) let status ='),
+        ('let status =','Route(routed) let status ='),
+    ]
+    for client in [change(a,b,join) for a,b in joins] + [change(expr,nested,deep)]:
+        src.write_text(client)
+        p = invoke(cli,'check',src,*selector,expected=2)
+        if b'checked-task-socket-v2: admission refused' not in p.stderr:
+            raise AssertionError(client)
+    print('REFUSED',len(joins)+1,'join violations')
     src.write_text(good)
     invoke(cli,'check',src,'--task-profile','checked-task-v1',expected=2)
     invoke(cli,'check',here.parent/'positive.runelle',*selector,expected=2)

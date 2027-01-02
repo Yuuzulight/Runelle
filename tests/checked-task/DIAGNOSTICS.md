@@ -20,9 +20,10 @@ diagnostics SDK. Use absolute, fresh output paths outside the checkout.
 Ordinary check can recover only on explicit request. Both checked selectors
 reject batch options. In the private compiler the checked flag rejects active
 recovery before the ownership prepass. Recovery can only activate in argv[1].
-The checked profile source parsers and the runtime are unchanged.
+The runtime is unchanged. For the later checked socket grammar and receipts,
+see [single-owner joins](socket-v2/INSTALLED.md#checked-single-owner-joins).
 
-Of 122 SDK entries only the compiler pair, CLI and provider manifest differ.
+At the diagnostics baseline, of 122 SDK entries only the compiler pair, CLI and provider manifest differ.
 The installer verifies both sets of pinned records and requires matching
 module bytes, symbols, offsets, signatures, roles and exclusions. Local
 receipts below depend on the reference toolchain and are not release signatures.

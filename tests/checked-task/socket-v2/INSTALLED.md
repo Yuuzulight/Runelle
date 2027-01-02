@@ -1,8 +1,8 @@
 # Linux x64 consuming socket review
 
 This opt-in supplement to the [trusted fixture](README.md) starts at
-31402ec13fb0f9d344379fbe5edb37792e078887. Use the verified R12 SDK from
-[the scalar replay](../R12.md), its matching host toolchain and a new private
+31402ec13fb0f9d344379fbe5edb37792e078887. Use the verified diagnostics SDK from
+[the combined replay](../DIAGNOSTICS.md), its matching host toolchain and a new private
 prefix. Keep the SDK and generated kit immutable. The launcher is the trust
 root, so verify it and the kit receipt independently before use. Local
 digests are build receipts and supply no distribution signature.
@@ -42,7 +42,50 @@ Thereafter only terminal frame cleanup retires the rotated token. The private
 compiler object alone is **not** a complete lowering. Linking it outside the
 pinned launcher omits the refusal obligation.
 
-## Local forwarding contract
+## Checked single-owner joins
+
+Base 85537772009468069bdc3074efd73732bc2a3f83. Install as above, then run
+
+    "$NEW/bin/runelle2" run tests/checked-task/socket-v2/join.runelle --task-profile checked-task-socket-v2
+
+After the issuer zero guard, the right side of the immutable routed binding
+can now be a structured if expression up to three levels deep. Each test
+reads cancel_is_cancelled(tok) and compares with 0 or 1. Each leaf must
+move owner directly or return Last(owner), where Last is the final checked
+forwarder. At least one leaf must reference Last. This retains the prior
+refusal of bypassing the whole helper chain with an unconditional alias.
+
+The checked pass visits both arms with the same live binding. By construction
+each successful leaf consumes that binding once and yields the same unique
+token. The only joined state is one live result with the old name dead.
+The helper-use bit is separate from that invariant. Only the selected
+runtime arm executes. No condition borrows the socket or authorizes transfer.
+Admission still rechecks cancellation and owns the only generation change.
+Neither early exits nor partial moves, raw drops, extra bindings, alternate
+owners or effects in the arms are permitted. This is a local expression rule,
+with no flow analysis across arbitrary statements, loops or module calls.
+
+In the Linux installed replay, 17 clients passed check, run, build and
+byte comparison before observation. Six new cases include reversed tests,
+depth three, pre-cancellation and post-admission cancellation. A separate
+observer redirects only the client's cancellation lookup to count reads.
+The depth-three case saw three reads on the selected path and one when
+pre-cancelled. There were 17 correct-generation drops and closes, 13 task
+cleanups and four caller drops. The socket suite refused 19 join violations,
+46 earlier invalid clients, two selector swaps and ten provider substitutions.
+The scalar suite retained nine cases and 61 refusals. Diagnostics separation
+passed. Windows checked execution remains unsupported.
+
+| Linux review artifact | SHA-256 |
+|---|---|
+| Diagnostics SDK SHA256SUMS | b073e532b445bc848c30fdcef9378a3c7eca691e8ba155f8a689d9a8cc79b999 |
+| Three identical socket compiler objects, 379816 bytes | ecf54744d56544fc4c1cf95aefc4f0e756e4fca0018cc576f69be73798262797 |
+| Socket compiler, 392160 bytes | 331a69ffee84817063b596bf5f20f6851c512ec0a1ccb6fe9d1903845086425d |
+| Socket contract | 6a786a2732733d172bd64576f48577da1479cb670a219af9ef2157974fe4ccda |
+| Dual launcher | ced181ef4c3dce5a288099c64e29cb6220185c95ffea65ccd3dfc0f848f2c884 |
+| Checked SHA256SUMS | 486603bb00b5317d76889400a07aa4c33777eb47eb3dd1d2dbb0a9afcc91564c |
+
+## Historical linear forwarding contract
 
 The forwarding extension starts at 1d606b28705a9142aaa2f171b76e6d04eff7d12f.
 The integrated tree 4ed520018c35b1e250a4087a97ff9b9ed7a37d9b changes
@@ -75,7 +118,7 @@ resource operations inside helpers, recursive calls, multiple live owners
 and cross-module transfer require flow-sensitive summaries and separately
 authenticated contracts. The previous ABI and refusal adapter are unchanged.
 
-## Local receipts
+## Historical linear receipts
 
 | Artifact | SHA-256 |
 |---|---|

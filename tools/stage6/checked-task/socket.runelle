@@ -42,6 +42,26 @@ fn tv_helpers(step:i64,clean:i64)->i64 {
   r6_free(ids)
   return prev
 }
+// A successful expression consumes exactly the incoming binding and
+// yields its unique successor. Both alternatives see the same input.
+// The return value records helper usage, not the runtime branch decision.
+fn tv_move_expr(live:i64,helper:i64,depth:i64)->i64 {
+  if is_kw(KW_IF)!=0 {
+    chk(depth<3)
+    next_tok()
+    tv_unary("cancel_is_cancelled","tok") expect_ch(OP_EQEQ) tv_num(1)
+    expect_ch(123)
+    let left = tv_move_expr(live,helper,depth+1)
+    expect_ch(125) tv_kw(KW_ELSE) expect_ch(123)
+    let right = tv_move_expr(live,helper,depth+1)
+    expect_ch(125)
+    return left | right
+  }
+  let id = expect_ident()
+  if id==live { return 0 }
+  chk(id==helper) tv_loan(live) expect_ch(41)
+  return 1
+}
 fn tv_check()->i64 {
   chk(get(G_SLEN)<=32768 && get(G_IMP_RMI_CNT)==2 && current_target()==0)
   put(G_POS,0) next_tok()
@@ -65,7 +85,7 @@ fn tv_check()->i64 {
   let mut live = tv_id("owner")
   if helper>=0 {
     tv_bind("routed")
-    chk(expect_ident()==helper) tv_loan(live) expect_ch(41)
+    chk(tv_move_expr(live,helper,0)==1)
     live = tv_id("routed")
     chk(step!=live && clean!=live)
   }
