@@ -24,19 +24,38 @@ inline int RAND_bytes(unsigned char* p, int n) {
 // without delete sharing through publication. No path canonicalization.
 class Tree {
     std::vector<std::unique_ptr<win_handle>> pins;
+    fs::path path;
 public:
-    explicit Tree(const fs::path& path) {
+    explicit Tree(const fs::path& name):path(name) {
         check_root(path);
         auto part=path.root_path();
         for(const auto& leaf:path.relative_path()) {
             part/=leaf;
             auto h=std::make_unique<win_handle>(CreateFileW(part.c_str(),
-                FILE_READ_ATTRIBUTES|READ_CONTROL,FILE_SHARE_READ|FILE_SHARE_WRITE,
+                // Attribute-only opens do not participate in delete-share checks.
+                FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES|READ_CONTROL,FILE_SHARE_READ|FILE_SHARE_WRITE,
                 nullptr,OPEN_EXISTING,nofollow,nullptr));
             inspect(h->h,true,part==path);
             pins.push_back(std::move(h));
         }
+        recheck();
+    }
+    void recheck() const {
         check_root(path);
+        auto part=path.root_path();
+        size_t index=0;
+        for(const auto& leaf:path.relative_path()) {
+            part/=leaf;
+            win_handle now(CreateFileW(part.c_str(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES|
+                READ_CONTROL,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,nofollow,nullptr));
+            inspect(now.h,true,part==path);
+            BY_HANDLE_FILE_INFORMATION a{},b{};
+            check(GetFileInformationByHandle(pins.at(index++)->h,&a) &&
+                  GetFileInformationByHandle(now.h,&b) &&
+                  a.dwVolumeSerialNumber==b.dwVolumeSerialNumber &&
+                  a.nFileIndexHigh==b.nFileIndexHigh && a.nFileIndexLow==b.nFileIndexLow,
+                  "directory identity changed");
+        }
     }
 };
 
@@ -112,8 +131,12 @@ inline void publish(const fs::path& root
 #endif
     check(result.read()==expected && receipt(rmi.read(),policy.read())==expected,
           "publication mismatch");
+    base.recheck();
+    inputs.recheck();
+    scratch.recheck();
     check(read_file(sdk/"async.rmi",65536)==a && read_file(sdk/"contract.json",65536)==b,
           "source changed");
+    destination.recheck();
     result.commit(out/"review.txt");
 }
 }

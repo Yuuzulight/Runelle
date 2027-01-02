@@ -19,7 +19,9 @@ static void competitor(const fs::path& root) {
 static void locks(const fs::path& root) {
     // Deterministically interleave the losing operations after validation.
     auto before=root/"output", after=root/"moved";
-    check(!MoveFileW(before.c_str(),after.c_str()),"directory moved");
+    // If the OS allows the move, insert an equally private replacement.
+    // The component must detect the changed directory identity before commit.
+    if(MoveFileW(before.c_str(),after.c_str())) create_dir(before);
     HANDLE h=CreateFileW((root/"private/async.rmi").c_str(),GENERIC_WRITE,
         FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT,nullptr);

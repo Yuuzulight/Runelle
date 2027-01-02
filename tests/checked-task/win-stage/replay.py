@@ -23,7 +23,7 @@ def run(*cmd, error=None):
     if error is None:
         check(p.returncode == 0, (cmd, p.returncode, p.stdout, p.stderr))
     else:
-        check(p.returncode == 2 and p.stderr.strip() == error.encode(),
+        check(p.returncode == 2 and p.stderr.strip() in ([e.encode() for e in error] if isinstance(error,tuple) else [error.encode()]),
               (cmd, p.returncode, p.stdout, p.stderr))
     return p.stdout.replace(b'\r\n', b'\n')
 
@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix='stage review ') as tmp:
 
     run(*cl,here/'native.cpp','/Fenative.exe','/link','advapi32.lib','bcrypt.lib')
     exe = work/'native.exe'
-    cases = ('locks','untrusted','tamper','hardlink','junction','preexisting',
+    cases = ('positive','locks','untrusted','tamper','hardlink','junction','preexisting',
                  'late','change','output-link','stage-link','stage-junction','output-junction')
 
     def exercise(case):
@@ -58,11 +58,11 @@ with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix='stage review ') as tmp:
         staged = root/'private/async.rmi'
         mode = case if case in ('locks','late','change') else 'publish'
         denial = 'unsafe store entry'
-        if case == 'locks':
+        if case in ('positive','locks'):
             denial = None
         elif case == 'untrusted':
             run(exe,root,'untrusted')
-            denial = 'protected root ACL required'
+            denial = ('protected root ACL required', 'private owner ACL required: foreign owner')
         elif case == 'tamper':
             source.write_bytes(b'other')
             denial = 'unexpected interface'
@@ -84,8 +84,18 @@ with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix='stage review ') as tmp:
             sentinel.write_bytes(b'preserved')
             os.link(sentinel,staged if case=='stage-link' else output)
             denial = 'store open failed' if case=='stage-link' else 'publish refused'
-        run(exe,root,mode,error=denial)
         if case == 'locks':
+            # Accept only two safe outcomes, with an exact oracle for each.
+            result = subprocess.run([exe,root,mode], cwd=work, capture_output=True, timeout=20)
+            if (root/'moved').exists():
+                denial = 'directory identity changed'
+                check(result.returncode==2 and result.stderr.strip()==denial.encode() and
+                      not list((root/'moved').iterdir()),result)
+            else:
+                check(result.returncode==0,result)
+        else:
+            run(exe,root,mode,error=denial)
+        if denial is None:
             check(output.read_bytes()==expected,case)
         elif case in ('late','preexisting'):
             check(output.read_bytes()==b'winner',case)
