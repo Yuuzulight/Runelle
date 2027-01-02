@@ -1,0 +1,22 @@
+name: Win64 protected receipt rehearsal
+on:
+  push:
+    branches: [codex/win-protected-stage]
+    paths:
+      - tests/checked-task/win-stage/*.cpp
+      - tests/checked-task/win-stage/*.hpp
+      - tests/checked-task/win-stage/replay.py
+permissions:
+  contents: read
+jobs:
+  ntfs:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - run: python -I tests/checked-task/win-stage/replay.py

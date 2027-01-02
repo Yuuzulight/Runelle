@@ -1,0 +1,18 @@
+RMI1
+HASH fe0c7ce94b227e08
+MODULE s6_async_v1
+ABI msft-x64
+FN loop_new 3 Handle i64 i64 -> Handle
+FN loop_add 5 Handle u64 u64 i64 i64 -> i64
+FN task_context 1 Handle -> i64
+FN task_pc 1 Handle -> i64
+FN task_value 1 Handle -> i64
+FN task_status 1 Handle -> i64
+FN task_yield 2 Handle i64 -> i64
+FN task_sleep 3 Handle i64 i64 -> i64
+FN task_poll 4 Handle i64 Handle i64 -> i64
+FN task_dial_v1 4 Handle i64 Handle i64 -> i64
+FN task_socket_v1 1 Handle -> Handle
+FN task_block 4 Handle i64 u64 i64 -> i64
+FN loop_run 1 Handle -> i64
+END
