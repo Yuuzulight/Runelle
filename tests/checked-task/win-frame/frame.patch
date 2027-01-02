@@ -1,0 +1,22 @@
+--- a/compiler.runelle
++++ b/compiler.runelle
+@@ -7521,2 +7521,7 @@
+ }
++// Called after register allocation, before any change of function state.
++// Any floating VR marks the XMM scratch saves. Keep the full frame then.
++fn win_word_frame() -> i64 {
++  return (get(F_XMM_CS_MASK) | get(F_HAS_VEC) | get(F_SRET_BYTES) | debug_enabled() | get(D_NOOPT)) == 0
++}
+ fn spill_disp(reg_val: i64) -> i64 {
+@@ -7527,2 +7532,3 @@
+   if current_target() == 1 {
++    if win_word_frame() { return -(72 + slot * 8) }
+     return -(240 + slot * 16)
+@@ -8126,4 +8132,5 @@
+   let scalar_sysv = (win64 == 0 && get(F_HAS_VEC) == 0)
+-  let stride = if scalar_sysv { 8 } else { 16 }
+-  let spill_base = if win64 != 0 { 240 } else if scalar_sysv { 56 } else { 80 }
++  let word_win = win64 != 0 && win_word_frame()
++  let stride = if scalar_sysv || word_win { 8 } else { 16 }
++  let spill_base = if word_win { 72 } else if win64 != 0 { 240 } else if scalar_sysv { 56 } else { 80 }
+   let svc_off = if scalar_sysv { -48 } else { -64 }

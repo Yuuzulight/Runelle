@@ -1,0 +1,2 @@
+export fn scalar(x:f64,y:f64)->f64 { return x*y+x }
+export fn vector(x:f64,y:f64)->f64 { let a = v2f64_make(x,y) return v2f64_hsum(a) }

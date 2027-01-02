@@ -1,0 +1,12 @@
+base COFF 405013 text 400313 cap minus text -7097 3a4bd7b0d7c21b5051c104b146f7e43b1431dcac96f0d80ab1fcb0283baeb3b7
+Linux executable 391728 object 380728
+self COFF 389965 text 385265 cap minus text 7951 88b683a601af238fa64c86eecc63f5fec132ea7b7e5a33156eda3c10d52130e6
+same COFF 389621 text 384923 cap minus text 8293 4657cef0775fde75d86d8b817524d15b4547d5cf13b38f8c20370068e77efcd5
+base.obj instructions 88566 frames 551 remapped 11546 overflow branches 3420
+PASS identical FP/vector XMM saves and restores, debug, -O0
+PASS pressure
+PASS abi_probe
+PASS wrap
+new Win64 provider 64ccde79d56e6a2280d1c484df6cb0f58f90d93e1dc611588e205132e197af3c
+PASS provider interfaces, Linux objects, roles, cross-import refusals, Win64 refusal
+PASS frozen Linux installed scalar and socket run
