@@ -1,0 +1,22 @@
+--- a/compiler.runelle
++++ b/compiler.runelle
+@@ -8167,3 +8167,3 @@
+   // Safe parameter unloading (fast direct move when SysV non-leaf has <=6 integer params)
+-  let mut fast_params = (win64 == 0 && get(F_HAS_CALL) != 0 && pcnt <= 6)
++  let mut fast_params = (get(F_HAS_CALL) != 0 && pcnt <= 6 - 2 * win64)
+   let mut pi = 0
+@@ -8180,3 +8180,3 @@
+       if vr_location(vr) != -999999 {
+-        store_gpr_to_vr(vr, sysv_gpr_arg_reg(pi))
++        store_gpr_to_vr(vr, if win64 != 0 { win64_gpr_arg_reg(pi) } else { sysv_gpr_arg_reg(pi) })
+       }
+@@ -8694,3 +8694,3 @@
+       let is_ind = (op == IR_CALL_IND)
+-      let mut all_int = (win64 == 0 && !is_svc && !is_ind && carg_n <= 6)
++      let mut all_int = (!is_svc && !is_ind && carg_n <= 6 - 2 * win64)
+       let mut k = 0
+@@ -8713,3 +8713,3 @@
+         while k < carg_n {
+-          load_vr_to_gpr_copy(get(CALL_ARG_VR_BASE + k), sysv_gpr_arg_reg(k))
++          load_vr_to_gpr_copy(get(CALL_ARG_VR_BASE + k), if win64 != 0 { win64_gpr_arg_reg(k) } else { sysv_gpr_arg_reg(k) })
+           k = k + 1
