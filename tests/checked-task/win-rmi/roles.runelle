@@ -1,0 +1,6 @@
+module role_probe
+export fn abi_probe(frame:Handle,step:fn(Handle)->i64,cleanup:fn(Handle)->i64,ctx:i64,ms:i64)->i64 {
+  let first = step(frame)
+  let second = cleanup(frame)
+  return first + second + ctx - ms
+}

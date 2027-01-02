@@ -1,0 +1,22 @@
+--- a/compiler.runelle
++++ b/compiler.runelle
+@@ -2916,4 +2916,5 @@
+   rmi_b(10)
+-  // ABI sysv-x64
+-  rmi_ascii(0x7673797320494241) rmi_ascii(0xa3436782d)
++  // Private x64 review only. sysv-x64 / msft-x64
++  rmi_ascii(if current_target() == 1 { 0x7466736d20494241 } else { 0x7673797320494241 })
++  rmi_ascii(0xa3436782d)
+   // STRUCT lines
+@@ -3113,3 +3114,6 @@
+   while end < n && is_alnum(r6_get8(h, end)) != 0 { end = end + 1 }
+-  if end + 18 > n || match_bytes(h, end, 14, 0x737973204942410a, 0x0a3436782d76) == 0 { return 0 } // LF ABI sysv-x64 LF
++  let win = current_target() == 1
++  let prefix = if win { 0x66736d204942410a } else { 0x737973204942410a }
++  let suffix = if win { 0x0a3436782d74 } else { 0x0a3436782d76 }
++  if end + 18 > n || match_bytes(h, end, 14, prefix, suffix) == 0 { return 0 }
+   let hash = rmi_hash(h, 27, n - 4)
+@@ -3292,2 +3296,3 @@
+   r6_free(hbuf)
++  if current_target() <= 1 { chk(origin != 0) }
+   return origin
