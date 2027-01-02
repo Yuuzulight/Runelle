@@ -38,9 +38,33 @@ def windows(root, compiler):
     subprocess.run([sys.executable, '-I', installer, prefix, '--registry', 'runtime'],
                    check=True, timeout=300)
     subprocess.run(['node', ROOT/'tests/stage6-registry-ntfs.cjs', prefix], check=True, timeout=180)
+    cli = prefix/'bin/runelle2.exe'
+    first = Path('first.runelle')
+    second = Path('second.runelle')
+    first.write_bytes(b'fn main()->i64 {\n let x 1;\n return (x;\n}\n')
+    second.write_bytes(b'fn main()->i64 {\n return bad\n}\n')
+    result = subprocess.run([cli, 'check', '--keep-going', first, second],
+                            capture_output=True, timeout=30)
+    expected = (b"first.runelle:2:8: error: expected '='\n let x 1;\n       ^\n"
+                b"first.runelle:3:11: error: expected ')'\n return (x;\n          ^\n"
+                b'error: check failed for input 1\n'
+                b'second.runelle:2:9: error: unknown name\n return bad\n        ^\n'
+                b'error: check failed for input 2\n')
+    check(result.returncode == 2 and not result.stdout and
+          result.stderr.replace(b'\r\n', b'\n') == expected,
+          f'installed batch diagnostics: {result.returncode} {result.stderr[:400]!r}')
+    second.write_bytes(b'fn main()->i64 { return 0 }\n')
+    run(cli, 'check', '--keep-going', second)
+    for profile in ('checked-task-v1', 'checked-task-socket-v2'):
+        result = subprocess.run([cli, 'check', second, '--task-profile', profile],
+                                capture_output=True, timeout=30)
+        check(result.returncode == 1 and b'unexpected argument for check: --task-profile' in result.stderr,
+              'unsupported checked selector was not refused')
+    print('PASS installed Windows diagnostics and two unsupported selector refusals')
     for row in (prefix/'SHA256SUMS').read_text().splitlines():
         digest, filename = row.split('  ', 1)
         check(consumer['digest'](prefix / filename) == digest, 'installation changed')
+    print('PASS installed Windows SHA256SUMS', consumer['digest'](prefix/'SHA256SUMS'))
 
 
 def qualify(target, archive, checksum):
