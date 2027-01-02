@@ -200,6 +200,72 @@ test('Stage-6 native CLI (runelle2) & .rmi content-hash incremental DAG build gr
       assert.equal((many.stderr.match(/error: unknown name/g) || []).length, 16);
     });
 
+    await t.test('Opt-in check preserves byte carets and isolates structural failures by input', () => {
+      const file = (name, text) => {
+        const p = path.join(tmp, name);
+        fs.writeFileSync(p, text);
+        return p;
+      };
+      const broken = file('syntax.runelle', 'fn main( -> i64 { return 1 }\n');
+      const second = file('second file.runelle', 'fn main() -> i64 {\r\n\tlet a 1.0;\r\n\tlet b = (2;\r\n\treturn bad\r\n}\r\n');
+      const tail = file('tail.runelle', 'fn main() -> i64 {return (4}\n');
+      const first = "second_file.runelle:2:8: error: expected '='\n\tlet a 1.0; \n\t      ^\n";
+      const old = runCli(['check', second]);
+      assert.equal(old.status, 2);
+      assert.equal(old.stderr, first + 'error: check failed\n');
+      const check = (...args) => runCli(['check', '--keep-going', ...args]);
+      const r = check(broken, second, tail);
+      assert.equal(r.status, 2);
+      assert.equal(r.stdout, '');
+      assert.equal(r.stderr,
+        'syntax.runelle:1:10: error: expected identifier\nfn main( -> i64 { return 1 }\n         ^\n' +
+        'error: check failed for input 1\n' + first +
+        "second_file.runelle:3:12: error: expected ')'\n\tlet b = (2; \n\t          ^\n" +
+        'second_file.runelle:4:9: error: unknown name\n\treturn bad \n\t       ^\n' +
+        'error: check failed for input 2\n' +
+        "tail.runelle:1:28: error: expected ')'\nfn main() -> i64 {return (4}\n                           ^\n" +
+        'error: check failed for input 3\n');
+      const many = file('many.runelle', 'fn main() -> i64 {\n' + Array.from({length: 30}, (_, i) => ' let x' + i + ' 1;\n').join('') + ' return 0\n}\n');
+      const capped = check(many, second);
+      assert.equal(capped.status, 2);
+      assert.equal((capped.stderr.match(/many\.runelle:/g) || []).length, 16);
+      assert.ok(capped.stderr.includes(first));
+      const missing = check(tail, path.join(tmp, 'absent.runelle'), broken);
+      assert.equal(missing.status, 1);
+      assert.match(missing.stderr, /source file not found at input 2\n$/);
+      assert.ok(!missing.stderr.includes(tmp));
+    });
+
+    await t.test('Batch check validates shared options, consumes interfaces and publishes nothing', () => {
+      const lib = path.join(tmp, 'value.runelle');
+      const rmi = path.join(tmp, 'value.rmi');
+      const src = path.join(tmp, 'consumer.runelle');
+      fs.writeFileSync(lib, 'module value\nexport fn answer() -> i64 { return 42 }\n');
+      fs.writeFileSync(src, 'import value\nfn main() -> i64 { return answer() }\n');
+      const build = spawnSync(rc6, [lib, '--lib', '--emit-rmi', rmi, '-o', lib + '.o'], {env: cliEnv, encoding: 'utf8'});
+      assert.equal(build.status, 0, build.stderr);
+      const check = (...args) => runCli(['check', '--keep-going', ...args]);
+      const ok = check(...Array(16).fill(src), '--target', 'x64-elf', '--import-rmi', rmi);
+      assert.equal(ok.status, 0, ok.stderr);
+      assert.equal(ok.stdout + ok.stderr, '');
+      assert.equal(check(src).status, 2);
+      assert.equal(check('--lib', lib).status, 0);
+      for (const args of [[], Array(17).fill(src), [src, '--keep-going'], [src, '--wasm-input'], [src, '--bad']]) {
+        const refusal = check(...args);
+        assert.equal(refusal.status, 1);
+        assert.equal(refusal.stdout, '');
+        assert.ok(!refusal.stderr.includes('consumer.runelle'));
+      }
+      for (const flag of ['-o', '--emit-rmi', '--emit-exe', '--c-abi']) {
+        const out = path.join(tmp, 'preserve');
+        fs.writeFileSync(out, 'original');
+        const result = spawnSync(rc6, ['--diagnose', lib, '--lib', flag, out], {env: cliEnv, encoding: 'utf8'});
+        assert.equal(result.status, 2);
+        assert.equal(result.stdout, '');
+        assert.equal(fs.readFileSync(out, 'utf8'), 'original');
+      }
+    });
+
     await t.test('Native debugger locations and trap frames survive both optimization modes', () => {
       const src = path.join(tmp, 'divide.runelle');
       const text = [

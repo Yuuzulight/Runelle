@@ -13,6 +13,30 @@ write the module or its interface. Other failures, including structural
 errors, may stop at the first diagnostic. Some internal checks report
 `invalid program` at the current token.
 
+## Checking several sources
+
+Use the matching Stage-6 compiler and CLI from the same build. Place
+`--keep-going` immediately after `check`.
+
+```sh
+runelle2 check --keep-going app.runelle tests.runelle --import-rmi value.rmi
+```
+
+The CLI checks 1–16 independent inputs in order. Each has a fresh compiler
+process and a separate 16-diagnostic budget. All inputs share the same
+target, library mode, requested Wasm input capability and explicit imported
+interfaces. The command does not build dependencies or write artifacts.
+Diagnostic names use sanitized basenames. The failure summary gives the
+one-based input position to distinguish files with the same name.
+
+Only this mode also recovers from a missing `=` before a numeric literal in
+a local declaration and a missing grouping `)` before `;` or `}`. The parser
+reports the missing token and leaves the next token for its enclosing rule.
+Other structural errors can end that file early. After a compiler refusal
+(status 2), checking continues with the next input and the batch still
+fails with status 2. Missing files, invalid options and process failures
+stop the command. Plain `check` and `build` keep their original diagnostics.
+
 ## Debug a program
 
 Use a source file named `divide.runelle` in the working directory.

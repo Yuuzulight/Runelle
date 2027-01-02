@@ -5,18 +5,19 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from verify import CONTRACT, OUTER, PROFILE, PROVIDER, R12_OUTER, R12_PROVIDER, staged
+from verify import CONTRACT, PROFILE, anchors, staged
 
 
-def bindings(image, r12=False):
+def bindings(image, r12=False, diagnostics=False):
+    outer, provider = anchors(r12, diagnostics)
     profile = image/PROFILE
     policy = json.loads((profile/'contract.json').read_bytes())
     if policy['status'] != 'declaration-only':
         raise ValueError('expected unimplemented checked profile')
     result = dict(checked=False, selector=['--task-profile', 'checked-task-v1'],
-                  target='x64-elf', abi='sysv-x64', sdk_inventory=R12_OUTER if r12 else OUTER,
+                  target='x64-elf', abi='sysv-x64', sdk_inventory=outer,
                   cli=sha256((image/'bin/runelle2').read_bytes()).hexdigest(),
-                  provider=R12_PROVIDER if r12 else PROVIDER, contract=CONTRACT, profile=policy['profile'],
+                  provider=provider, contract=CONTRACT, profile=policy['profile'],
                   modules={})
     for name, path in [('async', PROFILE/'async.runelle'),
                        ('reactor', Path('stdlib/stage6/reactor.runelle'))]:
@@ -55,9 +56,10 @@ def bindings(image, r12=False):
     return result
 
 
-if sys.argv[2:] not in ([], ['--r12']):
-    raise SystemExit('usage: bindings.py SDK [--r12]')
-r12 = len(sys.argv) == 3
+if sys.argv[2:] not in ([], ['--r12'], ['--diagnostics']):
+    raise SystemExit('usage: bindings.py SDK [--r12 | --diagnostics]')
+r12 = sys.argv[2:] == ['--r12']
+diagnostics = sys.argv[2:] == ['--diagnostics']
 with tempfile.TemporaryDirectory() as folder:
-    with staged(Path(sys.argv[1]), Path(folder)/'provider', r12=r12) as image:
-        print(json.dumps(bindings(image, r12), indent=2, sort_keys=True))
+    with staged(Path(sys.argv[1]), Path(folder)/'provider', r12=r12, diagnostics=diagnostics) as image:
+        print(json.dumps(bindings(image, r12, diagnostics), indent=2, sort_keys=True))

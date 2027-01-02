@@ -11,7 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-REFERENCE = 'ae183c7b6678dca23fa27ee5b21f76f9c83405c8f22571fa86f15ef8cb4926dc'
+REFERENCE = '07bc83405c4cb46a196904497e8ea0d7a5676585be0f7de673ec04e1be5d2ece'
 PROFILE = 'checked-task-v1'
 
 
@@ -28,16 +28,29 @@ def install(sdk, dest):
     require(os.uname().sysname == 'Linux' and os.uname().machine == 'x86_64', 'host')
     require(not dest.exists() and not dest.is_symlink(), 'new prefix required')
     handoff = ROOT/'tests/checked-task-v1'
-    expected = (handoff/'linux-r12-bindings.json').read_bytes()
-    require(sha256(expected).hexdigest()=='08629dedfa84e63735cab56ac4db9c1ca773617eaa39e1011330330141fffdbd', 'binding reference')
-    actual = subprocess.check_output([sys.executable,'-B',handoff/'bindings.py',sdk,'--r12'],
+    historical = (handoff/'linux-r12-bindings.json').read_bytes()
+    require(sha256(historical).hexdigest()=='08629dedfa84e63735cab56ac4db9c1ca773617eaa39e1011330330141fffdbd', 'R12 binding reference')
+    expected = (handoff/'linux-diagnostics-bindings.json').read_bytes()
+    require(sha256(expected).hexdigest()=='d23f8739a9a8ca3458ee2b98495aa14745414b5699051110592a6fa3510837ce', 'binding reference')
+    actual = subprocess.check_output([sys.executable,'-B',handoff/'bindings.py',sdk,'--diagnostics'],
                                      env=dict(PATH='/usr/bin:/bin',LC_ALL='C'),timeout=30)
     require(actual==expected, 'SDK, provider or symbol mismatch')
     bindings = json.loads(expected)
-    ref = ROOT/'tests/async-v1/linux-x64-r12-provider.json'
+    # Only the CLI and receipts change. Verify every original symbol and role.
+    prior = json.loads(historical)
+    for key in ('cli','provider','sdk_inventory'):
+        prior[key] = bindings[key]
+    require(prior==bindings, 'R12 binding drift')
+    base = ROOT/'tests/async-v1/linux-x64-r12-provider.json'
+    require(digest(base)=='ae183c7b6678dca23fa27ee5b21f76f9c83405c8f22571fa86f15ef8cb4926dc', 'R12 provider reference')
+    ref = ROOT/'tests/async-v1/linux-x64-diagnostics-provider.json'
     require(digest(ref) == REFERENCE, 'provider reference')
-    hashes = json.loads(ref.read_bytes())['files']
-    # Only the R12 pair is valid here. Preserve the historical receipts separately.
+    provider = json.loads(ref.read_bytes())
+    hashes = provider['files']
+    original = json.loads(base.read_bytes())
+    for name in ('bin/rc6', 'bin/rc6_3'):
+        original['files'][name] = hashes[name]
+    require(original==provider, 'R12 provider drift')
     for rel in ('bin/rc6', 'bin/rc6_3', 'bin/runelle2.target',
                 'stdlib/stage6/reactor.runelle', 'stdlib/stage6/pool.runelle'):
         require(not (sdk/rel).is_symlink() and digest(sdk/rel) == hashes[rel], rel)

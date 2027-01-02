@@ -8,7 +8,7 @@ import sys
 here = Path(__file__).resolve().parent
 base = here.parents[2]/'bootstrap/linux/x64/stage6'
 src = (base/'runellec6-selfhost.runelle').read_bytes()
-if sha256(src).hexdigest() != '9da448f24b9b4570dc1de83a1a9feae77780c9e47d0cfa72e06147d0fc3a664c':
+if sha256(src).hexdigest() != '1f6b242ec80fba1397b9faa3a392262df0ecbb81f922af1c014142e9612c6844':
     raise SystemExit('re-review compiler hooks')
 text = src.decode()
 # Common reads of fixed offsets in the private compiler only.
@@ -25,7 +25,8 @@ def hook(before, after):
 
 
 hook('  let mut allow_input = 0','  let mut checked_tasks = 0\n  let mut allow_input = 0')
-hook('    if cli_match(ah, 2, 0x672d, 0)', '''    if cli_match(ah, 5, 0x3176742d2d, 0)!=0 { checked_tasks = 1 }
+# Checked admission never permits the ordinary CLI's token recovery.
+hook('    else if cli_match(ah, 2, 0x672d, 0)', '''    else if cli_match(ah, 5, 0x3176742d2d, 0)!=0 { chk(get(D_RECOVER)==0) checked_tasks = 1 }
     else if cli_match(ah, 2, 0x672d, 0)''')
 hook('  // Pass 1: Scan top-level', '''  if checked_tasks!=0 { tv_check() }
   // Pass 1: Scan top-level''')

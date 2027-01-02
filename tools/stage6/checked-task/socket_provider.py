@@ -31,9 +31,10 @@ def build(work, kit, env):
 
     run(sys.executable, '-I', HERE/'compiler.py', kit/'bin/rc6_3', work/'compiler2', '--socket')
     compiler = work/'compiler2/rc2'
-    pin(compiler, '2ce4b607037230a1be76e60ad6fda17696d84fa211073682a4fc840f68358100')
+    pin(work/'compiler2/compiler.runelle', '4b455ba6dbf350afee3dce6a6dad4a43885b3ebb508f9d6fde6fb8ce1856c7a2')
+    pin(compiler, '245ca9b2cdceb6ea22e74a83a3e0ef819dda37bb5ddfee74dad78705ed38d2a8')
     for i in range(3):
-        pin(work/f'compiler2/{i}.o', 'f9e4661813bdc025f47a2991e44c08370ef7204251e3e4981ee2edefb783ba51')
+        pin(work/f'compiler2/{i}.o', 'd04e4ca53e64a1096cae887da022e3dcf60bff1fed1b7c3f2d5df12fb97e3f43')
     shutil.copy(compiler, out/'rc6-task')
     for suffix in ('o','rmi','runelle'):
         name = 'reactor.'+suffix

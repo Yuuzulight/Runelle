@@ -49,8 +49,17 @@ R12_OUTER = '07f34a4e7e55f07bdc065ea5ab2d6a7179566333d73cfc399ef90c1413ba61f3'
 R12_PROVIDER = 'ae183c7b6678dca23fa27ee5b21f76f9c83405c8f22571fa86f15ef8cb4926dc'
 
 
-def snapshot(sdk, *, r12=False):
-    outer_pin, provider_pin = (R12_OUTER, R12_PROVIDER) if r12 else (OUTER, PROVIDER)
+def anchors(r12=False, diagnostics=False):
+    if diagnostics:
+        if r12:
+            raise ValueError('conflicting receipts')
+        return ('b073e532b445bc848c30fdcef9378a3c7eca691e8ba155f8a689d9a8cc79b999',
+                '07bc83405c4cb46a196904497e8ea0d7a5676585be0f7de673ec04e1be5d2ece')
+    return (R12_OUTER, R12_PROVIDER) if r12 else (OUTER, PROVIDER)
+
+
+def snapshot(sdk, *, r12=False, diagnostics=False):
+    outer_pin, provider_pin = anchors(r12, diagnostics)
     with directory(sdk) as root:
         sums = read(root, 'SHA256SUMS')
     if sha256(sums).hexdigest() != outer_pin:
@@ -85,8 +94,8 @@ def snapshot(sdk, *, r12=False):
 
 
 @contextmanager
-def staged(sdk, dest, *, r12=False):
-    files = snapshot(sdk, r12=r12)
+def staged(sdk, dest, *, r12=False, diagnostics=False):
+    files = snapshot(sdk, r12=r12, diagnostics=diagnostics)
     for path, data in files.items():
         out = dest/path
         out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -97,7 +106,7 @@ def staged(sdk, dest, *, r12=False):
     try:
         for d in dirs:
             d.chmod(0o500)
-        if snapshot(dest, r12=r12) != files:
+        if snapshot(dest, r12=r12, diagnostics=diagnostics) != files:
             raise ValueError('staging mismatch')
         yield dest
     finally:
